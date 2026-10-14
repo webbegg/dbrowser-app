@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
+  decodePullRequestListInput,
   isThemeSource,
   type AddProjectResult,
   type AppInfo,
@@ -9,10 +10,12 @@ import {
   type CreateNewProjectResult,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
+  type GitHubAuthStatus,
   type PickFolderOptions,
   type Project,
   type ProjectCloneSnapshot,
-  type ProjectCloneStartInput
+  type ProjectCloneStartInput,
+  type PullRequestListResponse
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
@@ -20,6 +23,9 @@ import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
+import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
+import type { PullRequestService } from '../sourceControl/pullRequestService'
+import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 
 export interface IpcHandlerDependencies {
   readonly settingsStore: SettingsStore
@@ -34,6 +40,10 @@ export interface IpcHandlerDependencies {
   ) => Promise<string | null>
   /** `shell.openPath`: resolves with an error message, or `''` on success. */
   readonly openPath: (path: string) => Promise<string>
+  readonly gitHubAuth: GitHubAuth
+  readonly pullRequests: Pick<PullRequestService, 'list'>
+  /** `shell.openExternal`, only ever handed an allowlisted URL. */
+  readonly openExternal: (url: string) => Promise<void>
   readonly now?: () => Date
 }
 
@@ -82,6 +92,16 @@ function decodeCreateNewProjectInput(value: unknown): CreateNewProjectInput {
     throw new TypeError('Invalid new project input')
   }
   return { name, parentPath }
+}
+
+/** Long enough for any GitHub token kind; the auth service checks the shape. */
+const MAX_TOKEN_INPUT_LENGTH = 1024
+
+function requireToken(value: unknown): string {
+  if (typeof value !== 'string' || value.length > MAX_TOKEN_INPUT_LENGTH) {
+    throw new TypeError('Invalid token')
+  }
+  return value
 }
 
 function decodePickFolderOptions(value: unknown): PickFolderOptions | undefined {
@@ -231,4 +251,41 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       BrowserWindow.fromWebContents(event.sender) ?? null
     )
   )
+
+  // The token goes in and never comes back: every answer is a GitHubAuthStatus.
+  ipcMain.handle(IPC_CHANNELS.getGitHubAuthStatus, (): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.status()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.setGitHubToken, (_event, token: unknown): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.setToken(requireToken(token))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.clearGitHubToken, (): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.clearToken()
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.listPullRequests,
+    (_event, input: unknown): Promise<PullRequestListResponse> =>
+      deps.pullRequests.list(decodePullRequestListInput(input))
+  )
+
+  // A refresh is the reader asking, so it is never a background read.
+  ipcMain.handle(
+    IPC_CHANNELS.refreshPullRequests,
+    (_event, input: unknown): Promise<PullRequestListResponse> =>
+      deps.pullRequests.list(
+        { ...decodePullRequestListInput(input), background: false },
+        { refresh: true }
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {
+    const allowed = toAllowedGitHubUrl(url)
+    if (allowed === null) {
+      throw new TypeError('Only https://github.com/ pages can be opened.')
+    }
+    await deps.openExternal(allowed)
+  })
 }

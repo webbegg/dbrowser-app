@@ -55,7 +55,13 @@ const bridge: DesktopBridge = {
     }
   },
   browseFilesystem: (input) => ipcRenderer.invoke(IPC_CHANNELS.browseFilesystem, input),
-  pickFolder: (options) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, options)
+  pickFolder: (options) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, options),
+  getGitHubAuthStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getGitHubAuthStatus),
+  setGitHubToken: (token) => ipcRenderer.invoke(IPC_CHANNELS.setGitHubToken, token),
+  clearGitHubToken: () => ipcRenderer.invoke(IPC_CHANNELS.clearGitHubToken),
+  listPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.listPullRequests, input),
+  refreshPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshPullRequests, input),
+  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url)
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

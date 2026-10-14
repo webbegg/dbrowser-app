@@ -1,4 +1,4 @@
-import { app, dialog, shell, BrowserWindow, nativeTheme } from 'electron'
+import { app, dialog, safeStorage, shell, BrowserWindow, nativeTheme } from 'electron'
 import { homedir } from 'os'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -12,8 +12,16 @@ import { createProjectStore } from './projects/projectStore'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
+import { runCommand } from './providers/runCommand'
 import { createSettingsStore } from './settings/settingsStore'
 import { installShellEnvironment } from './shell/shellEnvironment'
+import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
+import { createGitHubCredentials } from './sourceControl/github/gitHubCredentials'
+import { createGitHubGraphQlClient } from './sourceControl/github/gitHubGraphQlClient'
+import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
+import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
+import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
+import { createPullRequestService } from './sourceControl/pullRequestService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
 
@@ -39,6 +47,42 @@ const projectCloneTracker = createProjectCloneTracker({
   addProject: (workspaceRoot) => projectService.addProject(workspaceRoot),
   // Clones run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady
+})
+
+// GitHub for the pull request list. The token (Settings, GH_TOKEN /
+// GITHUB_TOKEN, or `gh auth token`) stays in this process; the Settings token
+// is encrypted with safeStorage in its own userData file.
+const gitHubTokenStore = createGitHubTokenStore({
+  directory: app.getPath('userData'),
+  safeStorage
+})
+const gitHubCredentials = createGitHubCredentials({
+  tokenStore: gitHubTokenStore,
+  env: () => process.env,
+  runCommand,
+  // `gh` is found through the login-shell PATH.
+  ready: shellEnvironmentReady
+})
+const gitHubClient = createGitHubGraphQlClient({
+  fetch: (input, init) => fetch(input, init),
+  rateLimit: createGitHubRateLimit()
+})
+const gitHubViewer = createGitHubViewerCache({ client: gitHubClient })
+const gitHubAuth = createGitHubAuth({
+  tokenStore: gitHubTokenStore,
+  credentials: gitHubCredentials,
+  viewer: gitHubViewer
+})
+const pullRequestService = createPullRequestService({
+  listProjects: () => projectService.list(),
+  credentials: gitHubCredentials,
+  resolver: createGitHubRepositoryResolver({
+    runCommand,
+    env: () => process.env,
+    ready: shellEnvironmentReady
+  }),
+  client: gitHubClient,
+  viewer: gitHubViewer
 })
 
 const providerRegistry = createProviderRegistry({
@@ -136,7 +180,10 @@ app.whenReady().then(async () => {
         owner: owner ?? BrowserWindow.getFocusedWindow(),
         defaultPath: resolvePickFolderDefaultPath(options, homedir())
       }),
-    openPath: (path) => shell.openPath(path)
+    openPath: (path) => shell.openPath(path),
+    gitHubAuth,
+    pullRequests: pullRequestService,
+    openExternal: (url) => shell.openExternal(url)
   })
 
   nativeTheme.on('updated', () => {
