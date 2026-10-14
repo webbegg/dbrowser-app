@@ -5,6 +5,8 @@ import {
   type AddProjectResult,
   type AppInfo,
   type ClientSettings,
+  type CreateNewProjectInput,
+  type CreateNewProjectResult,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type PickFolderOptions,
@@ -47,6 +49,17 @@ function decodeBrowseInput(value: unknown): FilesystemBrowseInput {
     throw new TypeError('Invalid browse input')
   }
   return cwd === undefined ? { partialPath } : { partialPath, cwd }
+}
+
+function decodeCreateNewProjectInput(value: unknown): CreateNewProjectInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid new project input')
+  }
+  const { name, parentPath } = value as Record<string, unknown>
+  if (typeof name !== 'string' || typeof parentPath !== 'string') {
+    throw new TypeError('Invalid new project input')
+  }
+  return { name, parentPath }
 }
 
 function decodePickFolderOptions(value: unknown): PickFolderOptions | undefined {
@@ -117,6 +130,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     }
     return deps.projectService.addProject(path)
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.createNewProject,
+    (_event, input: unknown): Promise<CreateNewProjectResult> =>
+      deps.projectService.createNewProject(decodeCreateNewProjectInput(input))
+  )
 
   ipcMain.handle(IPC_CHANNELS.removeProject, (_event, projectId: unknown): Promise<boolean> =>
     deps.projectService.removeProject(requireProjectId(projectId))

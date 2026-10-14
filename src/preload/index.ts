@@ -22,6 +22,7 @@ const bridge: DesktopBridge = {
   refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders),
   listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.listProjects),
   addProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.addProject, path),
+  createNewProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.createNewProject, input),
   removeProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.removeProject, projectId),
   openProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.openProject, projectId),
   revealProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.revealProject, projectId),

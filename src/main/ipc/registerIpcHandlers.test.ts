@@ -71,6 +71,7 @@ beforeEach(() => {
     list: vi.fn(async () => [PROJECT]),
     getProject: vi.fn(async (id: string) => (id === PROJECT.id ? PROJECT : null)),
     addProject: vi.fn(async () => ({ created: true, project: PROJECT })),
+    createNewProject: vi.fn(async () => ({ created: true, project: PROJECT, warning: null })),
     removeProject: vi.fn(async () => true),
     openProject: vi.fn(async () => PROJECT),
     subscribe: (listener) => {
@@ -150,6 +151,24 @@ describe('registerIpcHandlers', () => {
     expect(projectService.addProject).toHaveBeenCalledWith('~/code/app')
     expect(projectService.openProject).toHaveBeenCalledWith(PROJECT.id)
     expect(projectService.removeProject).toHaveBeenCalledWith(PROJECT.id)
+  })
+
+  it('validates and forwards new project requests', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.createNewProject, { name: 'App', parentPath: '~/projects' })
+    ).resolves.toEqual({ created: true, project: PROJECT, warning: null })
+    expect(projectService.createNewProject).toHaveBeenCalledWith({
+      name: 'App',
+      parentPath: '~/projects'
+    })
+
+    await expect(invoke(IPC_CHANNELS.createNewProject, { name: 'App' })).rejects.toThrow(
+      'Invalid new project input'
+    )
+    await expect(invoke(IPC_CHANNELS.createNewProject, 'App')).rejects.toThrow(
+      'Invalid new project input'
+    )
+    expect(projectService.createNewProject).toHaveBeenCalledTimes(1)
   })
 
   it('rejects malformed project arguments', async () => {

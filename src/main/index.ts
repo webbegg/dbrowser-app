@@ -28,7 +28,9 @@ const shellEnvironmentReady = installShellEnvironment({
 const settingsStore = createSettingsStore({ directory: app.getPath('userData') })
 
 const projectService = createProjectService({
-  store: createProjectStore({ directory: app.getPath('userData') })
+  store: createProjectStore({ directory: app.getPath('userData') }),
+  // New projects run `git`; wait for the login-shell PATH so it is found.
+  gitReady: shellEnvironmentReady
 })
 
 const providerRegistry = createProviderRegistry({

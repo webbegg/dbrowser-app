@@ -1,12 +1,13 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * Workspace root normalization and validation: expand `~`, resolve to an
- * absolute path, and require a directory. With `createIfMissing` a missing
- * root is created first (`mkdir -p`), which is how adding a typed path that
- * does not exist yet works. No git or package.json check is made.
+ * absolute path, and require an existing directory. No git or package.json
+ * check is made.
  *
  * The upstream Effect service is rewritten as plain async functions; the
- * file system and home directory are injectable for tests.
+ * file system and home directory are injectable for tests. dbrowser change:
+ * upstream's create-if-missing option is dropped, because adding a folder
+ * never creates it here (only "New project" creates folders).
  */
 import * as nodeFs from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -37,24 +38,12 @@ export class WorkspaceRootNotExistsError extends Error {
   }
 }
 
-export class WorkspaceRootCreateFailedError extends Error {
-  readonly _tag = 'WorkspaceRootCreateFailedError'
-  constructor(
-    readonly workspaceRoot: string,
-    readonly normalizedWorkspaceRoot: string,
-    cause: unknown
-  ) {
-    super(`Failed to create workspace root: ${normalizedWorkspaceRoot}`, { cause })
-    this.name = 'WorkspaceRootCreateFailedError'
-  }
-}
-
 export class WorkspaceRootStatFailedError extends Error {
   readonly _tag = 'WorkspaceRootStatFailedError'
   constructor(
     readonly workspaceRoot: string,
     readonly normalizedWorkspaceRoot: string,
-    readonly phase: 'validate-existing' | 'verify-created',
+    readonly phase: 'validate-existing',
     cause: unknown
   ) {
     super(`Failed to stat workspace root '${normalizedWorkspaceRoot}' during '${phase}'.`, {
@@ -76,18 +65,13 @@ export class WorkspaceRootNotDirectoryError extends Error {
 }
 
 export type WorkspacePathsError =
-  | WorkspaceRootNotExistsError
-  | WorkspaceRootCreateFailedError
-  | WorkspaceRootStatFailedError
-  | WorkspaceRootNotDirectoryError
+  WorkspaceRootNotExistsError | WorkspaceRootStatFailedError | WorkspaceRootNotDirectoryError
 
 export interface WorkspacePathsFileSystem {
   stat(path: string): Promise<{ isDirectory(): boolean }>
-  mkdir(path: string, options: { recursive: true }): Promise<unknown>
 }
 
 export interface NormalizeWorkspaceRootOptions {
-  readonly createIfMissing?: boolean
   readonly homeDirectory?: string
   readonly fs?: WorkspacePathsFileSystem
 }
@@ -106,25 +90,19 @@ export async function normalizeWorkspaceRoot(
     expandHomePath(workspaceRoot.trim(), options.homeDirectory ?? homedir())
   )
 
-  const statWorkspaceRoot = async (
-    phase: WorkspaceRootStatFailedError['phase']
-  ): Promise<{ isDirectory(): boolean } | null> => {
-    try {
-      return await fs.stat(normalizedWorkspaceRoot)
-    } catch (cause) {
-      if (isNotFound(cause)) return null
-      throw new WorkspaceRootStatFailedError(workspaceRoot, normalizedWorkspaceRoot, phase, cause)
+  let workspaceStat: { isDirectory(): boolean } | null
+  try {
+    workspaceStat = await fs.stat(normalizedWorkspaceRoot)
+  } catch (cause) {
+    if (!isNotFound(cause)) {
+      throw new WorkspaceRootStatFailedError(
+        workspaceRoot,
+        normalizedWorkspaceRoot,
+        'validate-existing',
+        cause
+      )
     }
-  }
-
-  let workspaceStat = await statWorkspaceRoot('validate-existing')
-  if (!workspaceStat && options.createIfMissing) {
-    try {
-      await fs.mkdir(normalizedWorkspaceRoot, { recursive: true })
-    } catch (cause) {
-      throw new WorkspaceRootCreateFailedError(workspaceRoot, normalizedWorkspaceRoot, cause)
-    }
-    workspaceStat = await statWorkspaceRoot('verify-created')
+    workspaceStat = null
   }
   if (!workspaceStat) {
     throw new WorkspaceRootNotExistsError(workspaceRoot, normalizedWorkspaceRoot)

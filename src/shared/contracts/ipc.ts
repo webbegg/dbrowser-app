@@ -7,7 +7,12 @@
  */
 
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
-import type { AddProjectResult, Project } from './project'
+import type {
+  AddProjectResult,
+  CreateNewProjectInput,
+  CreateNewProjectResult,
+  Project
+} from './project'
 import type { ServerProvider } from './provider'
 import type { ClientSettings } from './settings'
 
@@ -22,6 +27,7 @@ export const IPC_CHANNELS = {
   refreshProviders: 'desktop:refresh-providers',
   listProjects: 'desktop:list-projects',
   addProject: 'desktop:add-project',
+  createNewProject: 'desktop:create-new-project',
   removeProject: 'desktop:remove-project',
   openProject: 'desktop:open-project',
   revealProject: 'desktop:reveal-project',
@@ -68,10 +74,17 @@ export interface DesktopBridge {
   /** Projects persisted in `<userData>/projects.json`, in the order they were added. */
   listProjects: () => Promise<Project[]>
   /**
-   * Adds a folder as a project (`~` is expanded; a missing folder is created).
-   * A folder that already is a project resolves with that project and `created: false`.
+   * Adds an existing folder as a project (`~` is expanded); a missing folder
+   * rejects with "Folder does not exist". A folder that already is a project
+   * resolves with that project and `created: false`.
    */
   addProject: (path: string) => Promise<AddProjectResult>
+  /**
+   * Creates `<parentPath>/<slug of name>` (suffixed `-2`, `-3`, ... when taken)
+   * as a Git repository with a README and a first commit, and adds it. A
+   * missing `git` or a failed commit still creates the project, with a warning.
+   */
+  createNewProject: (input: CreateNewProjectInput) => Promise<CreateNewProjectResult>
   /** Removes a project from the list; its folder is never touched. */
   removeProject: (projectId: string) => Promise<boolean>
   /** Marks a project opened; resolves `null` for an unknown id. */

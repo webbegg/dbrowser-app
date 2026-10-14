@@ -56,13 +56,13 @@ describe('normalizeWorkspaceRoot', () => {
     expect(error.message).toContain('Workspace root does not exist:')
   })
 
-  it('creates missing directories when createIfMissing is enabled', async () => {
+  it('never creates a missing directory', async () => {
     const missingPath = join(cwd, 'nested', 'new-project')
 
-    const resolved = await normalizeWorkspaceRoot(missingPath, { createIfMissing: true })
-
-    expect(resolved).toBe(missingPath)
-    expect((await stat(resolved)).isDirectory()).toBe(true)
+    await expect(normalizeWorkspaceRoot(missingPath)).rejects.toBeInstanceOf(
+      WorkspaceRootNotExistsError
+    )
+    await expect(stat(join(cwd, 'nested'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('rejects file paths', async () => {
@@ -75,21 +75,11 @@ describe('normalizeWorkspaceRoot', () => {
     expect(error.message).toContain('Workspace root is not a directory:')
   })
 
-  it('does not create anything over an existing file', async () => {
-    const filePath = join(cwd, 'notes')
-    await writeFile(filePath, 'x')
-
-    await expect(
-      normalizeWorkspaceRoot(filePath, { createIfMissing: true })
-    ).rejects.toBeInstanceOf(WorkspaceRootNotDirectoryError)
-  })
-
   it('preserves non-NotFound stat failures while validating the root', async () => {
     const fs: WorkspacePathsFileSystem = {
       stat: async () => {
         throw errnoError('EACCES')
-      },
-      mkdir: async () => undefined
+      }
     }
     const workspaceRoot = ' ./permission-denied '
 
@@ -100,29 +90,6 @@ describe('normalizeWorkspaceRoot', () => {
       workspaceRoot,
       normalizedWorkspaceRoot: resolve(workspaceRoot.trim()),
       phase: 'validate-existing'
-    })
-  })
-
-  it('preserves stat failures while verifying a newly created root', async () => {
-    let statCalls = 0
-    const fs: WorkspacePathsFileSystem = {
-      stat: async () => {
-        statCalls += 1
-        throw errnoError(statCalls === 1 ? 'ENOENT' : 'EACCES')
-      },
-      mkdir: async () => undefined
-    }
-    const workspaceRoot = ' ./created-then-unreadable '
-
-    const error = await normalizeWorkspaceRoot(workspaceRoot, { createIfMissing: true, fs }).catch(
-      (cause) => cause
-    )
-
-    expect(error).toBeInstanceOf(WorkspaceRootStatFailedError)
-    expect(error).toMatchObject({
-      workspaceRoot,
-      normalizedWorkspaceRoot: resolve(workspaceRoot.trim()),
-      phase: 'verify-created'
     })
   })
 })
