@@ -1,0 +1,306 @@
+// Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
+/**
+ * Command palette view model: open state, items, groups, view stack entries,
+ * rows and all-words filtering. Upstream thread, browse, file-picker and
+ * content-search pieces are not ported; projects take the place of threads.
+ */
+import type { ReactNode } from 'react'
+
+import type { KeybindingCommand } from '@shared/keybindings'
+import { normalizeSearchText } from '@renderer/lib/utils'
+
+export const ITEM_ICON_CLASS = 'size-4 text-icon-muted'
+export const ADDON_ICON_CLASS = 'size-4'
+
+export type CommandPaletteOpenIntent =
+  { readonly kind: 'add-project' } | { readonly kind: 'search'; readonly query: string }
+
+export interface CommandPaletteUiState {
+  readonly open: boolean
+  readonly openIntent: CommandPaletteOpenIntent | null
+}
+
+export type CommandPaletteUiAction =
+  | { readonly _tag: 'SetOpen'; readonly open: boolean }
+  | { readonly _tag: 'Toggle' }
+  | { readonly _tag: 'OpenSearch'; readonly query: string }
+  | { readonly _tag: 'OpenAddProject' }
+  | { readonly _tag: 'ClearOpenIntent' }
+
+export function reduceCommandPaletteUiState(
+  state: CommandPaletteUiState,
+  action: CommandPaletteUiAction
+): CommandPaletteUiState {
+  switch (action._tag) {
+    case 'SetOpen':
+      return action.open
+        ? { open: true, openIntent: state.openIntent }
+        : { open: false, openIntent: null }
+    case 'Toggle':
+      return state.open ? { open: false, openIntent: null } : { open: true, openIntent: null }
+    case 'OpenSearch':
+      return { open: true, openIntent: { kind: 'search', query: action.query } }
+    case 'OpenAddProject':
+      return { open: true, openIntent: { kind: 'add-project' } }
+    case 'ClearOpenIntent':
+      return state.openIntent ? { ...state, openIntent: null } : state
+  }
+}
+
+export interface CommandPaletteItem {
+  readonly kind: 'action' | 'submenu'
+  readonly value: string
+  readonly searchTerms: ReadonlyArray<string>
+  readonly title: ReactNode
+  readonly description?: ReactNode
+  readonly timestamp?: string
+  readonly searchRecency?: number
+  readonly icon: ReactNode
+  readonly disabled?: boolean
+  /** Optional content rendered inline before the title text. */
+  readonly titleLeadingContent?: ReactNode
+  /** Optional content rendered inline after the title text (before the timestamp). */
+  readonly titleTrailingContent?: ReactNode
+  readonly shortcutCommand?: KeybindingCommand
+  /** Sorts after every other match in its group. */
+  readonly secondary?: boolean
+}
+
+export interface CommandPaletteActionItem extends CommandPaletteItem {
+  readonly kind: 'action'
+  readonly keepOpen?: boolean
+  readonly run: () => Promise<void>
+}
+
+export interface CommandPaletteSubmenuItem extends CommandPaletteItem {
+  readonly kind: 'submenu'
+  readonly addonIcon: ReactNode
+  readonly groups: ReadonlyArray<CommandPaletteGroup>
+  readonly initialQuery?: string
+}
+
+export interface CommandPaletteGroup {
+  readonly value: string
+  readonly label: string
+  readonly items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>
+}
+
+export interface CommandPaletteView {
+  readonly addonIcon: ReactNode
+  readonly groups: ReadonlyArray<CommandPaletteGroup>
+  readonly initialQuery?: string
+}
+
+export type CommandPaletteRow =
+  | {
+      readonly kind: 'label'
+      readonly key: string
+      readonly label: string
+      readonly first: boolean
+    }
+  | {
+      readonly kind: 'item'
+      readonly key: string
+      readonly item: CommandPaletteActionItem | CommandPaletteSubmenuItem
+      /** Position among enabled items, or null for disabled rows the keyboard skips. */
+      readonly itemIndex: number | null
+    }
+
+/**
+ * Flattens groups into rows. `itemValues` is the highlightable item order the
+ * keyboard navigates; `rowIndexByItemIndex` maps a highlight back to its row.
+ */
+export function buildCommandPaletteRows(groups: ReadonlyArray<CommandPaletteGroup>): {
+  rows: CommandPaletteRow[]
+  itemValues: string[]
+  rowIndexByItemIndex: number[]
+} {
+  const rows: CommandPaletteRow[] = []
+  const itemValues: string[] = []
+  const rowIndexByItemIndex: number[] = []
+  for (const group of groups) {
+    if (group.label) {
+      rows.push({
+        kind: 'label',
+        key: `group:${group.value}`,
+        label: group.label,
+        first: rows.length === 0
+      })
+    }
+    for (const item of group.items) {
+      const itemIndex = item.disabled ? null : itemValues.length
+      if (itemIndex !== null) {
+        itemValues.push(item.value)
+        rowIndexByItemIndex.push(rows.length)
+      }
+      rows.push({ kind: 'item', key: `${group.value}:${item.value}`, item, itemIndex })
+    }
+  }
+  return { rows, itemValues, rowIndexByItemIndex }
+}
+
+/** The enabled item Enter should run for a highlight, whether or not its row is mounted. */
+export function findHighlightedCommandPaletteItem(
+  groups: ReadonlyArray<CommandPaletteGroup>,
+  highlightedItemValue: string | null
+): CommandPaletteActionItem | CommandPaletteSubmenuItem | null {
+  if (highlightedItemValue === null) return null
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (item.value === highlightedItemValue && !item.disabled) return item
+    }
+  }
+  return null
+}
+
+export type CommandPaletteMode = 'root' | 'submenu'
+
+function rankSearchFieldMatch(
+  field: string,
+  normalizedQuery: string,
+  queryTokens: ReadonlyArray<string>
+): number {
+  const normalizedField = normalizeSearchText(field)
+  if (
+    normalizedField.length === 0 ||
+    !queryTokens.every((token) => normalizedField.includes(token))
+  ) {
+    return Number.NEGATIVE_INFINITY
+  }
+  if (normalizedField === normalizedQuery) {
+    return 3
+  }
+  if (normalizedField.startsWith(normalizedQuery)) {
+    return 2
+  }
+  if (normalizedField.includes(normalizedQuery)) {
+    return 1
+  }
+  return 0
+}
+
+function rankCommandPaletteItemMatch(
+  item: CommandPaletteActionItem | CommandPaletteSubmenuItem,
+  normalizedQuery: string,
+  queryTokens: ReadonlyArray<string>
+): number {
+  const terms = item.searchTerms.filter((term) => term.length > 0)
+  if (terms.length === 0) {
+    return 0
+  }
+
+  for (const [index, field] of terms.entries()) {
+    const fieldRank = rankSearchFieldMatch(field, normalizedQuery, queryTokens)
+    if (fieldRank !== Number.NEGATIVE_INFINITY) {
+      if (index === 0 && item.searchRecency !== undefined) {
+        // All non-exact title matches share a tier so recency breaks the tie.
+        return 1_000 + Number(fieldRank === 3)
+      }
+      return 1_000 - index * 100 + fieldRank
+    }
+  }
+
+  return 0
+}
+
+export function filterCommandPaletteGroups(input: {
+  activeGroups: ReadonlyArray<CommandPaletteGroup>
+  query: string
+  isInSubmenu: boolean
+  projectSearchItems: ReadonlyArray<CommandPaletteActionItem>
+  settingsSearchItems?: ReadonlyArray<CommandPaletteActionItem>
+}): CommandPaletteGroup[] {
+  const isActionsFilter = input.query.startsWith('>')
+  const searchQuery = isActionsFilter ? input.query.slice(1) : input.query
+  const normalizedQuery = normalizeSearchText(searchQuery)
+
+  if (normalizedQuery.length === 0) {
+    if (isActionsFilter) {
+      return input.activeGroups.filter((group) => group.value === 'actions')
+    }
+    return [...input.activeGroups]
+  }
+  const queryTokens = normalizedQuery.split(' ')
+
+  let baseGroups = [...input.activeGroups]
+  if (isActionsFilter) {
+    baseGroups = baseGroups.filter((group) => group.value === 'actions')
+  } else if (!input.isInSubmenu) {
+    // Searching lists every project under "Projects", so the root shortlist steps aside.
+    baseGroups = baseGroups.filter((group) => group.value !== 'projects')
+  }
+
+  const searchableGroups = [...baseGroups]
+  if (!input.isInSubmenu && !isActionsFilter) {
+    if (input.projectSearchItems.length > 0) {
+      searchableGroups.push({
+        value: 'projects-search',
+        label: 'Projects',
+        items: input.projectSearchItems
+      })
+    }
+    if (input.settingsSearchItems && input.settingsSearchItems.length > 0) {
+      searchableGroups.push({
+        value: 'settings-search',
+        label: 'Settings',
+        items: input.settingsSearchItems
+      })
+    }
+  }
+
+  return searchableGroups.flatMap((group) => {
+    const items = group.items
+      .flatMap((item, index) => {
+        const haystack = normalizeSearchText(item.searchTerms.join(' '))
+        if (!queryTokens.every((token) => haystack.includes(token))) {
+          return []
+        }
+        return [
+          { item, index, rank: rankCommandPaletteItemMatch(item, normalizedQuery, queryTokens) }
+        ]
+      })
+      .toSorted(
+        (left, right) =>
+          Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false) ||
+          right.rank - left.rank ||
+          (right.item.searchRecency ?? 0) - (left.item.searchRecency ?? 0) ||
+          left.index - right.index
+      )
+      .map((entry) => entry.item)
+
+    if (items.length === 0) {
+      return []
+    }
+
+    return [{ value: group.value, label: group.label, items }]
+  })
+}
+
+export function getCommandPaletteMode(input: {
+  currentView: CommandPaletteView | null
+}): CommandPaletteMode {
+  return input.currentView ? 'submenu' : 'root'
+}
+
+export function buildRootGroups(input: {
+  actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>
+  projectItems: ReadonlyArray<CommandPaletteActionItem>
+}): CommandPaletteGroup[] {
+  const groups: CommandPaletteGroup[] = []
+  if (input.actionItems.length > 0) {
+    groups.push({ value: 'actions', label: 'Actions', items: input.actionItems })
+  }
+  if (input.projectItems.length > 0) {
+    groups.push({ value: 'projects', label: 'Projects', items: input.projectItems })
+  }
+  return groups
+}
+
+export function getCommandPaletteInputPlaceholder(mode: CommandPaletteMode): string {
+  switch (mode) {
+    case 'root':
+      return 'Search commands and projects...'
+    case 'submenu':
+      return 'Search...'
+  }
+}
