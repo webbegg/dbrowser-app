@@ -10,6 +10,7 @@ import {
   capturePosixEnvironmentCommand,
   extractEnvironment,
   installShellEnvironment,
+  LOGIN_SHELL_TIMEOUT_MS,
   listLoginShellCandidates,
   mergePathEntries,
   type RunShellCommand,
@@ -113,7 +114,7 @@ describe('installShellEnvironment', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]?.command).toBe('/bin/zsh')
     expect(calls[0]?.args[0]).toBe('-ilc')
-    expect(calls[0]?.timeoutMs).toBe(5000)
+    expect(calls[0]?.timeoutMs).toBe(LOGIN_SHELL_TIMEOUT_MS)
     expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin:/Users/test/.local/bin')
     expect(env.SSH_AUTH_SOCK).toBe('/tmp/secretive.sock')
     expect(env.HOMEBREW_PREFIX).toBe('/opt/homebrew')
@@ -234,7 +235,7 @@ describe('installShellEnvironment', () => {
     ])
     expect(calls[2]?.args).toEqual(['getenv', 'PATH'])
     expect(calls[2]?.timeoutMs).toBe(2000)
-    expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin')
+    expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin:/usr/local/bin')
   })
 
   it('keeps the inherited PATH when every probe fails', async () => {
@@ -243,7 +244,38 @@ describe('installShellEnvironment', () => {
 
     await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
 
-    expect(env.PATH).toBe('/usr/bin:/bin')
+    expect(env.PATH).toBe('/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin')
+  })
+
+  it('appends well-known user bin directories when the login shell gives no PATH', async () => {
+    const env: NodeJS.ProcessEnv = { SHELL: '/bin/zsh', HOME: '/Users/test', PATH: '/usr/bin' }
+    const { run } = fakeRunner(({ command }) =>
+      command === '/bin/launchctl' ? '/usr/bin:/bin' : { output: '', exitCode: 1 }
+    )
+
+    await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
+
+    expect(env.PATH).toBe(
+      '/usr/bin:/bin:/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin'
+    )
+  })
+
+  it('does not append fallback directories when the login shell returns a PATH', async () => {
+    const env: NodeJS.ProcessEnv = { SHELL: '/bin/zsh', HOME: '/Users/test', PATH: '/usr/bin' }
+    const { run } = fakeRunner(() => envOutput({ PATH: '/custom/bin:/usr/bin' }))
+
+    await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
+
+    expect(env.PATH).toBe('/custom/bin:/usr/bin')
+  })
+
+  it('gives slow interactive login shells enough time to print the environment', async () => {
+    const env: NodeJS.ProcessEnv = { SHELL: '/bin/zsh', PATH: '/usr/bin' }
+    const { run, calls } = fakeRunner(() => envOutput({ PATH: '/usr/bin' }))
+
+    await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
+
+    expect(calls[0]?.timeoutMs).toBeGreaterThanOrEqual(15_000)
   })
 
   it('does nothing on Windows', async () => {

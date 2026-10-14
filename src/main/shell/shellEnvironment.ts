@@ -61,7 +61,10 @@ export const LOGIN_SHELL_ENV_NAMES = [
 
 const LOCALE_ENV_NAMES = ['LANG', 'LC_ALL', 'LC_CTYPE'] as const
 const FALLBACK_LC_CTYPE = 'en_US.UTF-8'
-export const LOGIN_SHELL_TIMEOUT_MS = 5_000
+// Interactive login shells with heavy rc files can take 8-13s to print the
+// environment (measured on a dev machine), so wait longer than upstream's 5s.
+// Only the agent probes wait for this; window creation never does.
+export const LOGIN_SHELL_TIMEOUT_MS = 15_000
 export const LAUNCHCTL_TIMEOUT_MS = 2_000
 const PROCESS_TERMINATE_GRACE_MS = 1_000
 const MAX_OUTPUT_BYTES = 1024 * 1024
@@ -103,6 +106,20 @@ export function listLoginShellCandidates(
   }
 
   return candidates
+}
+
+/**
+ * Directories where agent CLIs are commonly installed but which `launchctl`'s
+ * PATH lacks. Appended (lowest priority) only when the login shell gave no PATH.
+ */
+export function knownUserBinDirectories(
+  platform: NodeJS.Platform,
+  home: string | undefined
+): string[] {
+  const homeBin = home ? [`${home}/.local/bin`] : []
+  if (platform === 'darwin') return [...homeBin, '/opt/homebrew/bin', '/usr/local/bin']
+  if (platform === 'linux') return homeBin
+  return []
 }
 
 /** Merges PATH values in order, dropping empty and repeated entries. */
@@ -285,9 +302,10 @@ async function installPosixEnvironment(
     platform === 'darwin' && !shellEnvironment.PATH
       ? await readLaunchctlPath(runCommand)
       : undefined
+  const shellPath = trimNonEmpty(shellEnvironment.PATH)
   const mergedPath = mergePathEntries(
-    trimNonEmpty(shellEnvironment.PATH) ?? launchctlPath,
-    readEnvPath(env),
+    mergePathEntries(shellPath ?? launchctlPath, readEnvPath(env), platform),
+    shellPath ? undefined : knownUserBinDirectories(platform, env.HOME).join(':'),
     platform
   )
 
