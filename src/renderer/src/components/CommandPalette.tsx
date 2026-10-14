@@ -12,24 +12,36 @@
  * Cmd/Ctrl+Enter adds the highlighted folder (or the typed path) as a
  * project (dbrowser change: fuzzy ranking and these keys replace upstream's
  * prefix filter and Enter-adds), and "Open in Finder" adds a folder picked
- * natively. The Local folder source opens it on `~/`.
+ * natively. The Local folder source opens it on `~/`; a typed folder that
+ * does not exist is an error, never created.
+ *
+ * The New project source turns the input into a name field, then (dbrowser
+ * change: the location is asked every time) reuses the folder browser to pick
+ * the parent folder, where Cmd/Ctrl+Enter creates the Git repository.
  *
  * Built on the upstream palette's chrome, view model and keyboard handling;
  * its thread, file and content-search flows are not part of this shell.
  */
 import { useNavigate, useParams } from '@tanstack/react-router'
-import { ArrowLeftIcon, CornerLeftUpIcon, FolderIcon, FolderPlusIcon } from 'lucide-react'
+import {
+  ArrowLeftIcon,
+  CornerLeftUpIcon,
+  FolderGit2Icon,
+  FolderIcon,
+  FolderPlusIcon
+} from 'lucide-react'
 import {
   useCallback,
   useEffect,
   useMemo,
   useReducer,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode
 } from 'react'
 
-import type { DesktopBridge, Project } from '@shared/contracts'
+import type { DesktopBridge, FilesystemBrowseInput, Project } from '@shared/contracts'
 import {
   createBrowseNavigationCoordinator,
   filterFilesystemBrowseEntries,
@@ -88,6 +100,20 @@ import {
   resolveLocalFolderKeyAction,
   type LocalFolderKeyAction
 } from './addProject/localFolderBrowse.logic'
+import {
+  NEW_PROJECT_CREATE_LABEL,
+  NEW_PROJECT_DEFAULT_PARENT_QUERY,
+  NEW_PROJECT_NAME_PLACEHOLDER,
+  backFromNewProjectLocation,
+  chooseNewProjectParentQuery,
+  continueNewProject,
+  getNewProjectLocationPreview,
+  getNewProjectNameState,
+  newProjectWarningTitle,
+  resolveNewProjectKeyAction,
+  type NewProjectFlow,
+  type NewProjectKeyAction
+} from './addProject/newProject.logic'
 import { Button } from './ui/button'
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from './ui/command'
 import { Kbd, KbdGroup } from './ui/kbd'
@@ -184,6 +210,7 @@ function OpenCommandPaletteDialog(props: {
   const toggleRightPanel = useRightPanelStore((store) => store.toggleVisibility)
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
   const addProjectToList = useProjectsStore((state) => state.addProject)
+  const createNewProjectInList = useProjectsStore((state) => state.createNewProject)
   const currentProjectId = useParams({
     strict: false,
     select: (params) => params.projectId ?? null
@@ -209,6 +236,10 @@ function OpenCommandPaletteDialog(props: {
   const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false)
 
   const [viewStack, setViewStack] = useState<CommandPaletteView[]>([])
+  // The New project steps, while its view is on top of the stack.
+  const [newProjectFlow, setNewProjectFlow] = useState<NewProjectFlow | null>(null)
+  const [isCreatingNewProject, setIsCreatingNewProject] = useState(false)
+  const newProjectSubmittingRef = useRef(false)
   const [query, setQuery] = useState(openIntent?.kind === 'search' ? openIntent.query : '')
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null)
 
@@ -219,12 +250,14 @@ function OpenCommandPaletteDialog(props: {
     [browseNavigation]
   )
 
+  const browseInputFor = useCallback(
+    (partialPath: string): FilesystemBrowseInput =>
+      currentProjectCwd ? { partialPath, cwd: currentProjectCwd } : { partialPath },
+    [currentProjectCwd]
+  )
   const prefetchBrowsePath = useCallback(
-    (partialPath: string): Promise<void> =>
-      browseCache.load(
-        currentProjectCwd ? { partialPath, cwd: currentProjectCwd } : { partialPath }
-      ),
-    [browseCache, currentProjectCwd]
+    (partialPath: string): Promise<void> => browseCache.load(browseInputFor(partialPath)),
+    [browseCache, browseInputFor]
   )
 
   const pushPaletteView = useCallback(
@@ -263,6 +296,15 @@ function OpenCommandPaletteDialog(props: {
     )
   }, [browseNavigation, prefetchBrowsePath, pushPaletteView])
 
+  // The New project source: the input becomes a name field (step 1).
+  const startNewProject = useCallback((): void => {
+    setNewProjectFlow({ step: 'name' })
+    pushPaletteView({
+      addonIcon: <FolderGit2Icon className={ADDON_ICON_CLASS} />,
+      groups: []
+    })
+  }, [pushPaletteView])
+
   const openProject = useCallback(
     async (project: Pick<Project, 'id'>): Promise<void> => {
       await navigate({ to: '/projects/$projectId', params: { projectId: project.id } })
@@ -273,7 +315,9 @@ function OpenCommandPaletteDialog(props: {
   const handlers = useMemo<RootActionHandlers>(
     () => ({
       addProject: {
-        ...(canBrowseFilesystem ? { onLocalFolder: startAddProjectBrowse } : {}),
+        ...(canBrowseFilesystem
+          ? { onNewProject: startNewProject, onLocalFolder: startAddProjectBrowse }
+          : {}),
         onSetupProvider: () => {
           setOpen(false)
           void navigate({ to: '/settings' })
@@ -296,6 +340,7 @@ function OpenCommandPaletteDialog(props: {
       setAppearanceMode,
       setOpen,
       startAddProjectBrowse,
+      startNewProject,
       toggleRightPanel
     ]
   )
@@ -331,7 +376,10 @@ function OpenCommandPaletteDialog(props: {
     () => getFilesystemBrowsePath(query, platform, canBrowseFilesystem),
     [canBrowseFilesystem, platform, query]
   )
-  const isBrowsing = browsePath.isBrowsing
+  // A project name that looks like a path ("~/x") is still just a name.
+  const isNewProjectNameStep = newProjectFlow?.step === 'name'
+  const isNewProjectLocationStep = newProjectFlow?.step === 'location'
+  const isBrowsing = !isNewProjectNameStep && browsePath.isBrowsing
   const mode = getCommandPaletteMode({ currentView, isBrowsing })
   const isSubmenu = mode === 'submenu' || mode === 'submenu-browse'
   const isActionsOnly = query.startsWith('>')
@@ -361,9 +409,20 @@ function OpenCommandPaletteDialog(props: {
 
   function popView(): void {
     browseNavigation.invalidate()
+    setNewProjectFlow(null)
     setViewStack((previousViews) => previousViews.slice(0, -1))
     setHighlightedItemValue(null)
     setQuery('')
+  }
+
+  /** New project, location step → name step, with the name back in the input. */
+  function backToNewProjectName(): void {
+    if (newProjectFlow?.step !== 'location') return
+    const transition = backFromNewProjectLocation(newProjectFlow)
+    browseNavigation.invalidate()
+    setNewProjectFlow(transition.flow)
+    setHighlightedItemValue(null)
+    setQuery(transition.query)
   }
 
   function handleQueryChange(nextQuery: string, reason: string): void {
@@ -371,9 +430,77 @@ function OpenCommandPaletteDialog(props: {
     if (reason === 'item-press') return
     browseNavigation.invalidate()
     setHighlightedItemValue(null)
+    if (nextQuery === '' && isNewProjectLocationStep) {
+      backToNewProjectName()
+      return
+    }
     setQuery(nextQuery)
     if (nextQuery === '' && currentView?.initialQuery) {
       popView()
+    }
+  }
+
+  /** New project, name step → location step, browsing `~/projects/` (or `~/`). */
+  async function continueToNewProjectLocation(): Promise<void> {
+    if (newProjectFlow?.step !== 'name') return
+    let parentQuery = NEW_PROJECT_DEFAULT_PARENT_QUERY
+    await browseNavigation.run(
+      async () => {
+        const defaultDirectory = getBrowseDirectoryPath(NEW_PROJECT_DEFAULT_PARENT_QUERY)
+        await prefetchBrowsePath(defaultDirectory)
+        const listed = browseCache.read(browseInputFor(defaultDirectory))?.status === 'success'
+        parentQuery = chooseNewProjectParentQuery(listed)
+        if (!listed) await prefetchBrowsePath(getBrowseDirectoryPath(parentQuery))
+      },
+      () => {
+        const transition = continueNewProject(newProjectFlow, query, parentQuery)
+        if (transition === null) return
+        setNewProjectFlow(transition.flow)
+        setHighlightedItemValue(null)
+        setQuery(transition.query)
+        setBrowseGeneration((generation) => generation + 1)
+      }
+    )
+  }
+
+  async function handleCreateNewProject(rawParentPath: string): Promise<void> {
+    if (newProjectFlow?.step !== 'location' || newProjectSubmittingRef.current) return
+    const checked = checkAddProjectPath(rawParentPath, { platform, currentProjectCwd })
+    if (!checked.ok) {
+      if (checked.error) {
+        toastManager.add({
+          type: 'error',
+          title: 'Failed to create project',
+          description: checked.error
+        })
+      }
+      return
+    }
+    newProjectSubmittingRef.current = true
+    setIsCreatingNewProject(true)
+    try {
+      const { project, warning } = await createNewProjectInList({
+        name: newProjectFlow.name,
+        parentPath: checked.path
+      })
+      if (warning) {
+        toastManager.add({
+          type: 'warning',
+          title: newProjectWarningTitle(warning),
+          description: warning.message
+        })
+      }
+      setOpen(false)
+      await openProject(project)
+    } catch (cause) {
+      toastManager.add({
+        type: 'error',
+        title: 'Failed to create project',
+        description: ipcErrorMessage(cause)
+      })
+    } finally {
+      newProjectSubmittingRef.current = false
+      setIsCreatingNewProject(false)
     }
   }
 
@@ -449,6 +576,7 @@ function OpenCommandPaletteDialog(props: {
   const browseAddPath = resolveBrowseAddPath({
     query,
     highlightedRow: highlightedBrowseRow,
+    exactEntry: exactBrowseEntry,
     typedPath: resolvedAddProjectPath
   })
   const submitState = getBrowseSubmitState({
@@ -476,16 +604,18 @@ function OpenCommandPaletteDialog(props: {
     browseTo
   }).filter((group) => group.items.length > 0)
 
-  const displayedGroups = isBrowsing
-    ? relativePathNeedsActiveProject
-      ? []
-      : browseGroups
-    : filterCommandPaletteGroups({
-        activeGroups: currentView?.groups ?? rootGroups,
-        query,
-        isInSubmenu: isSubmenu,
-        projectSearchItems
-      })
+  const displayedGroups = isNewProjectNameStep
+    ? []
+    : isBrowsing
+      ? relativePathNeedsActiveProject
+        ? []
+        : browseGroups
+      : filterCommandPaletteGroups({
+          activeGroups: currentView?.groups ?? rootGroups,
+          query,
+          isInSubmenu: isSubmenu,
+          projectSearchItems
+        })
   const displayedHighlightedValue = isBrowsing
     ? highlightedBrowseRow === null
       ? null
@@ -524,7 +654,12 @@ function OpenCommandPaletteDialog(props: {
     if (!pickedPath) {
       return
     }
-    await handleAddProject(pickedPath)
+    // In the New project location step the picked folder is the parent.
+    if (isNewProjectLocationStep) {
+      await handleCreateNewProject(pickedPath)
+    } else {
+      await handleAddProject(pickedPath)
+    }
   }
 
   function executeItem(item: CommandPaletteActionItem | CommandPaletteSubmenuItem): void {
@@ -574,18 +709,68 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
+  function runNewProjectKeyAction(action: NewProjectKeyAction): void {
+    switch (action.kind) {
+      case 'continue':
+        void continueToNewProjectLocation()
+        return
+      case 'exit':
+        popView()
+        return
+      case 'back':
+        backToNewProjectName()
+        return
+      case 'create':
+        void handleCreateNewProject(action.parentPath)
+        return
+      case 'open':
+      case 'up':
+        runLocalFolderKeyAction(action)
+        return
+      case 'none':
+        return
+    }
+  }
+
   function handleKeyDown(event: BaseUIKeyboardEvent): void {
+    const isComposing = event.nativeEvent.isComposing || event.keyCode === 229
+    const otherModifier =
+      event.shiftKey || event.altKey || (useMetaForMod ? event.ctrlKey : event.metaKey)
+
+    // New project: Enter continues from the name; in the parent folder step
+    // Enter browses and the primary modifier + Enter creates the project.
+    if (newProjectFlow !== null && !isComposing) {
+      const action = resolveNewProjectKeyAction({
+        flow: newProjectFlow,
+        key: event.key,
+        primaryModifier: isPrimaryModifierPressed(event),
+        otherModifier,
+        query,
+        canSubmitBrowsePath: submitState.canSubmitBrowsePath,
+        highlightedRow: highlightedBrowseRow,
+        exactEntry: exactBrowseEntry,
+        typedPath: resolvedAddProjectPath
+      })
+      if (action !== null) {
+        event.preventBaseUIHandler?.()
+        event.preventDefault()
+        event.stopPropagation()
+        runNewProjectKeyAction(action)
+        return
+      }
+    }
+
     // Folder browser: Enter opens the highlighted row, the primary modifier +
     // Enter adds a project. Base UI's own Enter handling is always suppressed.
-    if (isBrowsing && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    if (isBrowsing && !isComposing) {
       const action = resolveLocalFolderKeyAction({
         key: event.key,
         primaryModifier: isPrimaryModifierPressed(event),
-        otherModifier:
-          event.shiftKey || event.altKey || (useMetaForMod ? event.ctrlKey : event.metaKey),
+        otherModifier,
         canSubmitBrowsePath: submitState.canSubmitBrowsePath,
         query,
         highlightedRow: highlightedBrowseRow,
+        exactEntry: exactBrowseEntry,
         typedPath: resolvedAddProjectPath
       })
       if (action !== null) {
@@ -608,7 +793,7 @@ function OpenCommandPaletteDialog(props: {
 
     // Run the tracked highlight directly so Base UI does not also select the
     // row and copy its value into the input.
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    if (event.key === 'Enter' && !isComposing) {
       const highlightedItem = findHighlightedCommandPaletteItem(
         displayedGroups,
         highlightedItemValue
@@ -622,38 +807,38 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
-  const inputAccessory = isBrowsing ? (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="outline"
-            size="xs"
-            tabIndex={-1}
-            className="absolute inset-e-2.5 top-1/2 -translate-y-1/2"
-            aria-label={`${submitState.submitActionLabel} (${submitState.addShortcutLabel})`}
-            disabled={relativePathNeedsActiveProject}
-            onMouseDown={(event) => {
-              event.preventDefault()
-            }}
-            onClick={() => {
-              if (relativePathNeedsActiveProject) {
-                return
-              }
-              void handleAddProject(browseAddPath)
-            }}
-          />
-        }
-      >
-        <span>{submitState.submitActionLabel}</span>
-        <KbdGroup className="pointer-events-none -me-0.5">
-          <Kbd>{submitState.addShortcutLabel}</Kbd>
-        </KbdGroup>
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        {`${submitState.submitActionLabel} (${submitState.addShortcutLabel})`}
-      </TooltipPopup>
-    </Tooltip>
+  const newProjectNameState = getNewProjectNameState(query)
+  const browseSubmit = isNewProjectLocationStep
+    ? {
+        label: isCreatingNewProject ? 'Creating' : NEW_PROJECT_CREATE_LABEL,
+        disabled: relativePathNeedsActiveProject || isCreatingNewProject,
+        run: () => handleCreateNewProject(browseAddPath)
+      }
+    : {
+        label: 'Add',
+        disabled: relativePathNeedsActiveProject,
+        run: () => handleAddProject(browseAddPath)
+      }
+
+  const inputAccessory = isNewProjectNameStep ? (
+    <InputAccessoryButton
+      label="Continue"
+      shortcutLabel="Enter"
+      disabled={!newProjectNameState.canContinue}
+      onClick={() => {
+        void continueToNewProjectLocation()
+      }}
+    />
+  ) : isBrowsing ? (
+    <InputAccessoryButton
+      label={browseSubmit.label}
+      shortcutLabel={submitState.addShortcutLabel}
+      disabled={browseSubmit.disabled}
+      onClick={() => {
+        if (browseSubmit.disabled) return
+        void browseSubmit.run()
+      }}
+    />
   ) : null
 
   const footerTrailing = canOpenProjectFromFileManager ? (
@@ -669,41 +854,62 @@ function OpenCommandPaletteDialog(props: {
 
   const emptyStateMessage = relativePathNeedsActiveProject
     ? 'Relative paths require an active project.'
-    : submitState.willCreateProjectPath
-      ? `Press ${submitState.addShortcutLabel} to create this folder and add it as a project.`
-      : isBrowsing
-        ? `No matching folders. Press ${submitState.addShortcutLabel} to add the typed path as a project.`
-        : undefined
+    : submitState.isMissingPath
+      ? 'Folder does not exist.'
+      : isNewProjectLocationStep
+        ? `No folders here. Press ${submitState.addShortcutLabel} to create the project here.`
+        : isBrowsing
+          ? `No matching folders. Press ${submitState.addShortcutLabel} to add the typed path as a project.`
+          : undefined
+
+  const newProjectPreview = isNewProjectNameStep
+    ? newProjectNameState
+    : newProjectFlow?.step === 'location'
+      ? getNewProjectLocationPreview({ name: newProjectFlow.name, parentPath: browseAddPath })
+      : null
+
+  const footerSecondaryAction =
+    isBrowsing && submitState.footerAddLabel !== undefined
+      ? {
+          shortcutLabel: submitState.addShortcutLabel,
+          label: isNewProjectLocationStep ? NEW_PROJECT_CREATE_LABEL : submitState.footerAddLabel
+        }
+      : undefined
 
   return (
     <CommandPaletteContent
       // Remounting when folder rows appear or vanish resets Base UI's highlight,
       // so `..` (listed last) never inherits the auto-highlight.
-      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${hasBrowseFolderRows}`}
+      key={`${viewStack.length}-${newProjectFlow?.step ?? 'none'}-${browseGeneration}-${isBrowsing}-${hasBrowseFolderRows}`}
       aria-label="Command palette"
-      autoHighlight={isBrowsing ? (hasBrowseFolderRows ? 'always' : false) : 'always'}
-      footerActionLabel={isBrowsing ? submitState.footerActionLabel : 'Select'}
-      {...(isBrowsing && submitState.footerAddLabel !== undefined
-        ? {
-            footerSecondaryAction: {
-              shortcutLabel: submitState.addShortcutLabel,
-              label: submitState.footerAddLabel
-            }
-          }
-        : {})}
+      autoHighlight={
+        isNewProjectNameStep
+          ? false
+          : isBrowsing
+            ? hasBrowseFolderRows
+              ? 'always'
+              : false
+            : 'always'
+      }
+      footerActionLabel={
+        isNewProjectNameStep ? 'Continue' : isBrowsing ? submitState.footerActionLabel : 'Select'
+      }
+      {...(footerSecondaryAction ? { footerSecondaryAction } : {})}
       footerTrailing={footerTrailing}
       inputAccessory={inputAccessory}
       inputProps={{
         // The submit button is absolutely positioned over the field, so the
         // inner input must reserve enough room for the full action label.
-        ...(isBrowsing
+        ...(isBrowsing || isNewProjectNameStep
           ? {
               className: browseInputEndPaddingClass({
-                willCreateProjectPath: submitState.willCreateProjectPath
+                wideSubmitLabel: isNewProjectLocationStep
               })
             }
           : {}),
-        placeholder: getCommandPaletteInputPlaceholder(mode),
+        placeholder: isNewProjectNameStep
+          ? NEW_PROJECT_NAME_PLACEHOLDER
+          : getCommandPaletteInputPlaceholder(mode),
         ...(isSubmenu
           ? {
               startAddon: (
@@ -711,7 +917,7 @@ function OpenCommandPaletteDialog(props: {
                   type="button"
                   className="flex cursor-pointer items-center"
                   aria-label="Back"
-                  onClick={popView}
+                  onClick={isNewProjectLocationStep ? backToNewProjectName : popView}
                 >
                   <ArrowLeftIcon />
                 </button>
@@ -730,21 +936,74 @@ function OpenCommandPaletteDialog(props: {
       showBackHint={isSubmenu}
       value={query}
     >
+      {newProjectPreview !== null ? (
+        <div className="p-2 pb-0">
+          <div className="flex min-h-8 items-center gap-2 rounded-sm px-2 py-1.5">
+            <FolderGit2Icon className={ITEM_ICON_CLASS} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-foreground text-sm">
+                {newProjectPreview.previewTitle}
+              </span>
+              <span className="truncate text-muted-foreground/85 text-xs">
+                {newProjectPreview.previewDescription}
+              </span>
+            </span>
+          </div>
+        </div>
+      ) : null}
       {isBrowsePending && browseResult === null ? (
         <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
           Loading folders...
         </div>
       ) : null}
-      <CommandPaletteResults
-        groups={displayedGroups}
-        highlightedItemValue={displayedHighlightedValue}
-        isActionsOnly={isActionsOnly}
-        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-        onExecuteItem={executeItem}
-        {...(emptyStateMessage === undefined || (isBrowsePending && browseResult === null)
-          ? {}
-          : { emptyStateMessage })}
-      />
+      {isNewProjectNameStep ? null : (
+        <CommandPaletteResults
+          groups={displayedGroups}
+          highlightedItemValue={displayedHighlightedValue}
+          isActionsOnly={isActionsOnly}
+          keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+          onExecuteItem={executeItem}
+          {...(emptyStateMessage === undefined || (isBrowsePending && browseResult === null)
+            ? {}
+            : { emptyStateMessage })}
+        />
+      )}
     </CommandPaletteContent>
+  )
+}
+
+/** The submit button laid over the end of the palette input, with its shortcut. */
+function InputAccessoryButton(props: {
+  readonly label: string
+  readonly shortcutLabel: string
+  readonly disabled: boolean
+  readonly onClick: () => void
+}): React.JSX.Element {
+  const description = `${props.label} (${props.shortcutLabel})`
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="outline"
+            size="xs"
+            tabIndex={-1}
+            className="absolute inset-e-2.5 top-1/2 -translate-y-1/2"
+            aria-label={description}
+            disabled={props.disabled}
+            onMouseDown={(event) => {
+              event.preventDefault()
+            }}
+            onClick={props.onClick}
+          />
+        }
+      >
+        <span>{props.label}</span>
+        <KbdGroup className="pointer-events-none -me-0.5">
+          <Kbd>{props.shortcutLabel}</Kbd>
+        </KbdGroup>
+      </TooltipTrigger>
+      <TooltipPopup side="top">{description}</TooltipPopup>
+    </Tooltip>
   )
 }

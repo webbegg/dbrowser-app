@@ -19,12 +19,14 @@ import { BROWSE_UP_VALUE, browseEntryValue } from './addProject/localFolderBrows
 export const ITEM_ICON_CLASS = 'size-4 text-icon-muted'
 export const ADDON_ICON_CLASS = 'size-4'
 
-/** End padding that keeps typed text clear of the browse submit button over the input. */
-export function browseInputEndPaddingClass(input: {
-  readonly willCreateProjectPath: boolean
-}): string {
-  return input.willCreateProjectPath
-    ? '*:data-[slot=autocomplete-input]:pe-44!'
+/**
+ * End padding that keeps typed text clear of the browse submit button over the
+ * input. dbrowser change: the wide case fits "Create project here" (New
+ * project) instead of upstream's "Create & Add".
+ */
+export function browseInputEndPaddingClass(input: { readonly wideSubmitLabel: boolean }): string {
+  return input.wideSubmitLabel
+    ? '*:data-[slot=autocomplete-input]:pe-52!'
     : '*:data-[slot=autocomplete-input]:pe-30!'
 }
 

@@ -423,10 +423,10 @@ describe('palette view model', () => {
 
   it('reserves room in the input for the browse submit button label', () => {
     // The button always shows the modifier chip now ("Add ⌘ Enter").
-    expect(browseInputEndPaddingClass({ willCreateProjectPath: true })).toBe(
-      '*:data-[slot=autocomplete-input]:pe-44!'
+    expect(browseInputEndPaddingClass({ wideSubmitLabel: true })).toBe(
+      '*:data-[slot=autocomplete-input]:pe-52!'
     )
-    expect(browseInputEndPaddingClass({ willCreateProjectPath: false })).toBe(
+    expect(browseInputEndPaddingClass({ wideSubmitLabel: false })).toBe(
       '*:data-[slot=autocomplete-input]:pe-30!'
     )
   })
