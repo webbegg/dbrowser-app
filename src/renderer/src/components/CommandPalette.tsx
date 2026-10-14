@@ -6,10 +6,13 @@
  * query, or the back arrow, pops a view.
  *
  * Typing a path (`~/`, `/`, `./`) switches the input into the upstream folder
- * browser: the "Directories" group lists the typed directory's children (with
- * `..`), selecting one navigates into it, Enter adds the typed path as a
- * project, and "Open in Finder" adds a folder picked natively. The Local
- * folder source opens it on `~/`.
+ * browser: the "Directories" group lists the typed directory's children,
+ * fuzzy-ranked by the typed leaf (with `..` after them while no leaf is
+ * typed). The best match is highlighted; Enter opens the highlighted row,
+ * Cmd/Ctrl+Enter adds the highlighted folder (or the typed path) as a
+ * project (dbrowser change: fuzzy ranking and these keys replace upstream's
+ * prefix filter and Enter-adds), and "Open in Finder" adds a folder picked
+ * natively. The Local folder source opens it on `~/`.
  *
  * Built on the upstream palette's chrome, view model and keyboard handling;
  * its thread, file and content-search flows are not part of this shell.
@@ -77,8 +80,13 @@ import {
   getAddProjectInitialQuery,
   getBrowseSubmitState,
   getFileManagerInitialPath,
+  BROWSE_UP_VALUE,
+  browseEntryValue,
   resolveAddProjectPath,
-  shouldSubmitBrowsePath
+  resolveBrowseAddPath,
+  resolveBrowseHighlightedRow,
+  resolveLocalFolderKeyAction,
+  type LocalFolderKeyAction
 } from './addProject/localFolderBrowse.logic'
 import { Button } from './ui/button'
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from './ui/command'
@@ -342,7 +350,11 @@ function OpenCommandPaletteDialog(props: {
   )
   const browseResult = browse.result
   const isBrowsePending = hasBrowseTarget && browse.isPending
-  const { visibleEntries: visibleBrowseEntries, exactEntry: exactBrowseEntry } = useMemo(
+  const {
+    visibleEntries: visibleBrowseEntries,
+    exactEntry: exactBrowseEntry,
+    matchPositions: browseMatchPositions
+  } = useMemo(
     () => filterFilesystemBrowseEntries(browseResult?.entries ?? [], browsePath.filterQuery),
     [browsePath.filterQuery, browseResult]
   )
@@ -423,13 +435,28 @@ function OpenCommandPaletteDialog(props: {
     browseParentPath: browseResult?.parentPath ?? null,
     exactEntry: exactBrowseEntry
   })
-  const hasHighlightedBrowseItem = highlightedItemValue?.startsWith('browse:') ?? false
+  const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp
+  const hasBrowseFolderRows = !relativePathNeedsActiveProject && visibleBrowseEntries.length > 0
+  // The row Enter acts on: the tracked highlight, else the best folder match.
+  const highlightedBrowseRow =
+    isBrowsing && !relativePathNeedsActiveProject
+      ? resolveBrowseHighlightedRow({
+          entries: visibleBrowseEntries,
+          showsParentEntry: canBrowseUp && browsePath.filterQuery.length === 0,
+          highlightedValue: highlightedItemValue
+        })
+      : null
+  const browseAddPath = resolveBrowseAddPath({
+    query,
+    highlightedRow: highlightedBrowseRow,
+    typedPath: resolvedAddProjectPath
+  })
   const submitState = getBrowseSubmitState({
     isBrowsing,
     relativePathNeedsActiveProject,
     isBrowsePending,
     query,
-    hasHighlightedBrowseItem,
+    highlightedRowKind: highlightedBrowseRow?.kind ?? null,
     hasBrowseResult: browseResult !== null,
     hasExactEntry: exactBrowseEntry !== null,
     isMac: useMetaForMod
@@ -440,7 +467,9 @@ function OpenCommandPaletteDialog(props: {
   const browseGroups = buildBrowseGroups({
     browseEntries: visibleBrowseEntries,
     browseQuery: query,
-    canBrowseUp: !relativePathNeedsActiveProject && browsePath.canBrowseUp,
+    filterQuery: browsePath.filterQuery,
+    matchPositions: browseMatchPositions,
+    canBrowseUp,
     upIcon: <CornerLeftUpIcon className={ITEM_ICON_CLASS} />,
     directoryIcon: <FolderIcon className={ITEM_ICON_CLASS} />,
     browseUp,
@@ -457,6 +486,13 @@ function OpenCommandPaletteDialog(props: {
         isInSubmenu: isSubmenu,
         projectSearchItems
       })
+  const displayedHighlightedValue = isBrowsing
+    ? highlightedBrowseRow === null
+      ? null
+      : highlightedBrowseRow.kind === 'up'
+        ? BROWSE_UP_VALUE
+        : browseEntryValue(highlightedBrowseRow.entry)
+    : highlightedItemValue
 
   const fileManagerName = getLocalFileManagerName(platform)
   const canOpenProjectFromFileManager = isBrowsing && bridge?.pickFolder !== undefined
@@ -522,19 +558,43 @@ function OpenCommandPaletteDialog(props: {
     return useMetaForMod ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
   }
 
+  function runLocalFolderKeyAction(action: LocalFolderKeyAction): void {
+    switch (action.kind) {
+      case 'open':
+        void browseTo(action.name)
+        return
+      case 'up':
+        void browseUp()
+        return
+      case 'add':
+        void handleAddProject(action.path)
+        return
+      case 'none':
+        return
+    }
+  }
+
   function handleKeyDown(event: BaseUIKeyboardEvent): void {
-    if (
-      shouldSubmitBrowsePath({
+    // Folder browser: Enter opens the highlighted row, the primary modifier +
+    // Enter adds a project. Base UI's own Enter handling is always suppressed.
+    if (isBrowsing && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      const action = resolveLocalFolderKeyAction({
         key: event.key,
+        primaryModifier: isPrimaryModifierPressed(event),
+        otherModifier:
+          event.shiftKey || event.altKey || (useMetaForMod ? event.ctrlKey : event.metaKey),
         canSubmitBrowsePath: submitState.canSubmitBrowsePath,
-        hasHighlightedBrowseItem,
-        primaryModifier: isPrimaryModifierPressed(event)
+        query,
+        highlightedRow: highlightedBrowseRow,
+        typedPath: resolvedAddProjectPath
       })
-    ) {
-      event.preventBaseUIHandler?.()
-      event.preventDefault()
-      void handleAddProject(resolvedAddProjectPath)
-      return
+      if (action !== null) {
+        event.preventBaseUIHandler?.()
+        event.preventDefault()
+        event.stopPropagation()
+        runLocalFolderKeyAction(action)
+        return
+      }
     }
 
     if (event.key === 'Backspace' && query === '' && isSubmenu) {
@@ -580,7 +640,7 @@ function OpenCommandPaletteDialog(props: {
               if (relativePathNeedsActiveProject) {
                 return
               }
-              void handleAddProject(resolvedAddProjectPath)
+              void handleAddProject(browseAddPath)
             }}
           />
         }
@@ -610,17 +670,27 @@ function OpenCommandPaletteDialog(props: {
   const emptyStateMessage = relativePathNeedsActiveProject
     ? 'Relative paths require an active project.'
     : submitState.willCreateProjectPath
-      ? 'Press Enter to create this folder and add it as a project.'
+      ? `Press ${submitState.addShortcutLabel} to create this folder and add it as a project.`
       : isBrowsing
-        ? 'No matching folders.'
+        ? `No matching folders. Press ${submitState.addShortcutLabel} to add the typed path as a project.`
         : undefined
 
   return (
     <CommandPaletteContent
-      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}`}
+      // Remounting when folder rows appear or vanish resets Base UI's highlight,
+      // so `..` (listed last) never inherits the auto-highlight.
+      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${hasBrowseFolderRows}`}
       aria-label="Command palette"
-      autoHighlight={isBrowsing ? false : 'always'}
+      autoHighlight={isBrowsing ? (hasBrowseFolderRows ? 'always' : false) : 'always'}
       footerActionLabel={isBrowsing ? submitState.footerActionLabel : 'Select'}
+      {...(isBrowsing && submitState.footerAddLabel !== undefined
+        ? {
+            footerSecondaryAction: {
+              shortcutLabel: submitState.addShortcutLabel,
+              label: submitState.footerAddLabel
+            }
+          }
+        : {})}
       footerTrailing={footerTrailing}
       inputAccessory={inputAccessory}
       inputProps={{
@@ -629,8 +699,7 @@ function OpenCommandPaletteDialog(props: {
         ...(isBrowsing
           ? {
               className: browseInputEndPaddingClass({
-                willCreateProjectPath: submitState.willCreateProjectPath,
-                hasHighlightedBrowseItem
+                willCreateProjectPath: submitState.willCreateProjectPath
               })
             }
           : {}),
@@ -668,7 +737,7 @@ function OpenCommandPaletteDialog(props: {
       ) : null}
       <CommandPaletteResults
         groups={displayedGroups}
-        highlightedItemValue={highlightedItemValue}
+        highlightedItemValue={displayedHighlightedValue}
         isActionsOnly={isActionsOnly}
         keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
         onExecuteItem={executeItem}

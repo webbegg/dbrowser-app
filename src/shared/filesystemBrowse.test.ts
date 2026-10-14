@@ -38,11 +38,34 @@ describe('filesystem browse model', () => {
     ]
     expect(filterFilesystemBrowseEntries(entries, 'co')).toEqual({
       visibleEntries: entries.slice(1, 3),
-      exactEntry: null
+      exactEntry: null,
+      matchPositions: new Map([
+        ['/Users/test/Code', [0, 1]],
+        ['/Users/test/codething', [0, 1]]
+      ])
     })
-    expect(filterFilesystemBrowseEntries(entries, '').visibleEntries).toEqual(entries.slice(1))
+    expect(filterFilesystemBrowseEntries(entries, '')).toEqual({
+      visibleEntries: entries.slice(1),
+      exactEntry: null,
+      matchPositions: new Map()
+    })
     expect(filterFilesystemBrowseEntries(entries, '.').visibleEntries).toEqual(entries.slice(0, 1))
     expect(filterFilesystemBrowseEntries(entries, 'Code').exactEntry).toEqual(entries[1])
+  })
+
+  it('ranks the listed folders fuzzily by name, best match first', () => {
+    const entries = [
+      { name: 'dashboard-app', fullPath: '/p/dashboard-app' },
+      { name: 'notes', fullPath: '/p/notes' },
+      { name: 'dbrowser-app', fullPath: '/p/dbrowser-app' },
+      { name: '.dbapp', fullPath: '/p/.dbapp' }
+    ]
+    const { visibleEntries, matchPositions } = filterFilesystemBrowseEntries(entries, 'dbapp')
+    expect(visibleEntries.map((entry) => entry.name)).toEqual(['dbrowser-app', 'dashboard-app'])
+    expect(matchPositions.get('/p/dbrowser-app')).toEqual([0, 1, 9, 10, 11])
+    expect(
+      filterFilesystemBrowseEntries(entries, '.db').visibleEntries.map((entry) => entry.name)
+    ).toEqual(['.dbapp'])
   })
 })
 

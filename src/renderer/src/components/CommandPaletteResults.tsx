@@ -1,7 +1,10 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 // Only the unvirtualized list is ported: the virtualized variant needs a list
 // virtualizer that is not installed, and dbrowser's palette lists are short.
+// dbrowser change: plain-text titles render their fuzzy-matched characters
+// emphasized (`HighlightedText`).
 import { ChevronRightIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
 
 import { shortcutLabelForCommand, type ResolvedKeybindingsConfig } from '@shared/keybindings'
 import {
@@ -9,6 +12,7 @@ import {
   type CommandPaletteGroup,
   type CommandPaletteSubmenuItem
 } from './CommandPalette.logic'
+import { HighlightedText } from './HighlightedText'
 import {
   CommandCollection,
   CommandGroup,
@@ -25,6 +29,14 @@ interface CommandPaletteResultsProps {
   isActionsOnly: boolean
   keybindings: ResolvedKeybindingsConfig
   onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void
+}
+
+function renderItemTitle(item: CommandPaletteActionItem | CommandPaletteSubmenuItem): ReactNode {
+  return typeof item.title === 'string' ? (
+    <HighlightedText text={item.title} positions={item.titleMatchPositions} />
+  ) : (
+    item.title
+  )
 }
 
 function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActionsOnly: boolean }) {
@@ -77,14 +89,14 @@ function DisabledCommandPaletteResultRow(props: {
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
             {props.item.titleLeadingContent}
-            <span className="truncate">{props.item.title}</span>
+            <span className="truncate">{renderItemTitle(props.item)}</span>
           </span>
           <span className="min-w-0 text-muted-foreground/70 text-xs">{props.item.description}</span>
         </span>
       ) : (
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-foreground">
           {props.item.titleLeadingContent}
-          <span className="truncate">{props.item.title}</span>
+          <span className="truncate">{renderItemTitle(props.item)}</span>
         </span>
       )}
       {props.item.titleTrailingContent}
@@ -120,14 +132,14 @@ function CommandPaletteResultRow(props: {
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
             {props.item.titleLeadingContent}
-            <span className="truncate">{props.item.title}</span>
+            <span className="truncate">{renderItemTitle(props.item)}</span>
           </span>
           <span className="min-w-0 text-muted-foreground/70 text-xs">{props.item.description}</span>
         </span>
       ) : (
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-foreground">
           {props.item.titleLeadingContent}
-          <span className="truncate">{props.item.title}</span>
+          <span className="truncate">{renderItemTitle(props.item)}</span>
         </span>
       )}
       {props.item.titleTrailingContent}
