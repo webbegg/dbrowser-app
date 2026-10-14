@@ -43,6 +43,7 @@ export default defineConfig(
       'src/renderer/src/components/AnimatedHeight.tsx',
       'src/renderer/src/components/MorphIcon.tsx',
       'src/renderer/src/components/AppSidebarLayout.tsx',
+      'src/renderer/src/components/CommandBlock.tsx',
       'src/renderer/src/components/CommandPaletteContent.tsx',
       'src/renderer/src/components/CommandPaletteResults.tsx',
       'src/renderer/src/components/PanelLayoutControls.tsx',
