@@ -3,7 +3,7 @@
  * Path-shape helpers shared by the main process and the renderer. Pure string
  * functions: no `node:path`, so they behave the same in both processes and
  * for paths from other platforms. Only the project-path subset of the
- * upstream module is ported.
+ * upstream module (and the new-project folder name) is ported.
  */
 
 export function isWindowsDrivePath(value: string): boolean {
@@ -58,4 +58,24 @@ export function normalizeProjectPathForComparison(value: string): string {
     return normalized.replaceAll('/', '\\').toLowerCase()
   }
   return normalized
+}
+
+// Windows refuses these as file names, with or without an extension.
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/
+
+/**
+ * Folder name for a project started from just a name ("Pinball Stats" becomes
+ * "pinball-stats"). The main process creates it; the renderer shows it before.
+ */
+export function newProjectFolderName(name: string): string {
+  const slug = name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 64)
+    .replace(/-+$/, '')
+  if (slug.length === 0) return 'project'
+  return WINDOWS_RESERVED_NAME.test(slug) ? `${slug}-project` : slug
 }
