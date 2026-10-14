@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { IPC_CHANNELS, type DesktopBridge } from '@shared/contracts'
+import { IPC_CHANNELS, type DesktopBridge, type Project } from '@shared/contracts'
 
 const bridge: DesktopBridge = {
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getAppInfo),
@@ -19,7 +19,23 @@ const bridge: DesktopBridge = {
   setOnboardingCompleted: (completed) =>
     ipcRenderer.invoke(IPC_CHANNELS.setOnboardingCompleted, completed),
   getProviders: () => ipcRenderer.invoke(IPC_CHANNELS.getProviders),
-  refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders)
+  refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders),
+  listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.listProjects),
+  addProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.addProject, path),
+  removeProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.removeProject, projectId),
+  openProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.openProject, projectId),
+  revealProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.revealProject, projectId),
+  onProjectsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, projects: Project[]): void => {
+      listener(projects)
+    }
+    ipcRenderer.on(IPC_CHANNELS.projectsChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.projectsChanged, handler)
+    }
+  },
+  browseFilesystem: (input) => ipcRenderer.invoke(IPC_CHANNELS.browseFilesystem, input),
+  pickFolder: (options) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, options)
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

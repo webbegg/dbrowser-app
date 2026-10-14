@@ -6,6 +6,8 @@
  * convention of the upstream desktop IPC channels.
  */
 
+import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type { AddProjectResult, Project } from './project'
 import type { ServerProvider } from './provider'
 import type { ClientSettings } from './settings'
 
@@ -17,7 +19,15 @@ export const IPC_CHANNELS = {
   getClientSettings: 'desktop:get-client-settings',
   setOnboardingCompleted: 'desktop:set-onboarding-completed',
   getProviders: 'desktop:get-providers',
-  refreshProviders: 'desktop:refresh-providers'
+  refreshProviders: 'desktop:refresh-providers',
+  listProjects: 'desktop:list-projects',
+  addProject: 'desktop:add-project',
+  removeProject: 'desktop:remove-project',
+  openProject: 'desktop:open-project',
+  revealProject: 'desktop:reveal-project',
+  projectsChanged: 'desktop:projects-changed',
+  browseFilesystem: 'desktop:browse-filesystem',
+  pickFolder: 'desktop:pick-folder'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -55,4 +65,23 @@ export interface DesktopBridge {
   getProviders: () => Promise<ServerProvider[]>
   /** Re-probes every provider. */
   refreshProviders: () => Promise<ServerProvider[]>
+  /** Projects persisted in `<userData>/projects.json`, in the order they were added. */
+  listProjects: () => Promise<Project[]>
+  /**
+   * Adds a folder as a project (`~` is expanded; a missing folder is created).
+   * A folder that already is a project resolves with that project and `created: false`.
+   */
+  addProject: (path: string) => Promise<AddProjectResult>
+  /** Removes a project from the list; its folder is never touched. */
+  removeProject: (projectId: string) => Promise<boolean>
+  /** Marks a project opened; resolves `null` for an unknown id. */
+  openProject: (projectId: string) => Promise<Project | null>
+  /** Shows a project's folder in the OS file manager. */
+  revealProject: (projectId: string) => Promise<void>
+  /** Pushed after every project list change; returns the unsubscribe function. */
+  onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
+  /** Lists the child directories of a typed path for the add-project folder browser. */
+  browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
+  /** Opens the native folder picker; resolves `null` when cancelled. */
+  pickFolder: (options?: PickFolderOptions) => Promise<string | null>
 }

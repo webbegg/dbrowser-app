@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
-  nativeTheme: { themeSource: 'system' as string }
+  nativeTheme: { themeSource: 'system' as string },
+  windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: unknown } }>
 }))
 
 vi.mock('electron', () => ({
   app: { getName: () => 'dbrowser', getVersion: () => '1.0.0' },
-  BrowserWindow: { fromWebContents: () => null },
+  BrowserWindow: { fromWebContents: () => null, getAllWindows: () => electron.windows },
   nativeTheme: electron.nativeTheme,
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
@@ -17,10 +18,16 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { DEFAULT_CLIENT_SETTINGS, IPC_CHANNELS, type ClientSettings } from '@shared/contracts'
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  IPC_CHANNELS,
+  type ClientSettings,
+  type Project
+} from '@shared/contracts'
+import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
-import { registerIpcHandlers } from './registerIpcHandlers'
+import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
 
@@ -30,8 +37,19 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   return Promise.resolve().then(() => handler({}, ...args))
 }
 
+const PROJECT: Project = {
+  id: 'project-1',
+  title: 'app',
+  workspaceRoot: '/repo/app',
+  createdAt: NOW.toISOString(),
+  lastOpenedAt: NOW.toISOString()
+}
+
 let updates: Array<Partial<ClientSettings>>
 let registry: ProviderRegistry
+let projectListeners: Array<(projects: Project[]) => void>
+let projectService: ProjectService
+let deps: IpcHandlerDependencies
 
 beforeEach(() => {
   electron.handlers.clear()
@@ -47,7 +65,29 @@ beforeEach(() => {
     }
   }
   registry = { getProviders: vi.fn(async () => []), refreshProviders: vi.fn(async () => []) }
-  registerIpcHandlers({ settingsStore, providerRegistry: registry, now: () => NOW })
+  projectListeners = []
+  electron.windows = []
+  projectService = {
+    list: vi.fn(async () => [PROJECT]),
+    getProject: vi.fn(async (id: string) => (id === PROJECT.id ? PROJECT : null)),
+    addProject: vi.fn(async () => ({ created: true, project: PROJECT })),
+    removeProject: vi.fn(async () => true),
+    openProject: vi.fn(async () => PROJECT),
+    subscribe: (listener) => {
+      projectListeners.push(listener)
+      return () => undefined
+    }
+  }
+  deps = {
+    settingsStore,
+    providerRegistry: registry,
+    projectService,
+    browseFilesystem: vi.fn(async () => ({ parentPath: '/repo', entries: [] })),
+    pickFolder: vi.fn(async () => '/picked'),
+    openPath: vi.fn(async () => ''),
+    now: () => NOW
+  }
+  registerIpcHandlers(deps)
 })
 
 describe('registerIpcHandlers', () => {
@@ -96,5 +136,80 @@ describe('registerIpcHandlers', () => {
 
     expect(registry.getProviders).toHaveBeenCalledTimes(1)
     expect(registry.refreshProviders).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists, adds, opens and removes projects through the project service', async () => {
+    await expect(invoke(IPC_CHANNELS.listProjects)).resolves.toEqual([PROJECT])
+    await expect(invoke(IPC_CHANNELS.addProject, '~/code/app')).resolves.toEqual({
+      created: true,
+      project: PROJECT
+    })
+    await expect(invoke(IPC_CHANNELS.openProject, PROJECT.id)).resolves.toEqual(PROJECT)
+    await expect(invoke(IPC_CHANNELS.removeProject, PROJECT.id)).resolves.toBe(true)
+
+    expect(projectService.addProject).toHaveBeenCalledWith('~/code/app')
+    expect(projectService.openProject).toHaveBeenCalledWith(PROJECT.id)
+    expect(projectService.removeProject).toHaveBeenCalledWith(PROJECT.id)
+  })
+
+  it('rejects malformed project arguments', async () => {
+    await expect(invoke(IPC_CHANNELS.addProject, 42)).rejects.toThrow('Invalid project path')
+    await expect(invoke(IPC_CHANNELS.removeProject, null)).rejects.toThrow('Invalid project id')
+    await expect(invoke(IPC_CHANNELS.openProject, {})).rejects.toThrow('Invalid project id')
+    await expect(invoke(IPC_CHANNELS.revealProject, 1)).rejects.toThrow('Invalid project id')
+    expect(projectService.addProject).not.toHaveBeenCalled()
+  })
+
+  it('reveals only known projects in the file manager', async () => {
+    await invoke(IPC_CHANNELS.revealProject, PROJECT.id)
+    expect(deps.openPath).toHaveBeenCalledWith(PROJECT.workspaceRoot)
+
+    await expect(invoke(IPC_CHANNELS.revealProject, 'missing')).rejects.toThrow('Project not found')
+    vi.mocked(deps.openPath).mockResolvedValueOnce('No application can open it')
+    await expect(invoke(IPC_CHANNELS.revealProject, PROJECT.id)).rejects.toThrow(
+      'No application can open it'
+    )
+  })
+
+  it('pushes project list changes to every open window', () => {
+    const send = vi.fn()
+    const destroyedSend = vi.fn()
+    electron.windows = [
+      { isDestroyed: () => false, webContents: { send } },
+      { isDestroyed: () => true, webContents: { send: destroyedSend } }
+    ]
+
+    for (const listener of projectListeners) listener([PROJECT])
+
+    expect(send).toHaveBeenCalledWith(IPC_CHANNELS.projectsChanged, [PROJECT])
+    expect(destroyedSend).not.toHaveBeenCalled()
+  })
+
+  it('validates and forwards filesystem browse requests', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.browseFilesystem, { partialPath: '~/', cwd: '/repo' })
+    ).resolves.toEqual({ parentPath: '/repo', entries: [] })
+    expect(deps.browseFilesystem).toHaveBeenCalledWith({ partialPath: '~/', cwd: '/repo' })
+
+    await expect(invoke(IPC_CHANNELS.browseFilesystem, { partialPath: 3 })).rejects.toThrow(
+      'Invalid browse input'
+    )
+    await expect(
+      invoke(IPC_CHANNELS.browseFilesystem, { partialPath: '~/', cwd: 3 })
+    ).rejects.toThrow('Invalid browse input')
+  })
+
+  it('opens the folder picker with a sanitized initial path', async () => {
+    await expect(invoke(IPC_CHANNELS.pickFolder, { initialPath: '~/code' })).resolves.toBe(
+      '/picked'
+    )
+    await invoke(IPC_CHANNELS.pickFolder)
+    await invoke(IPC_CHANNELS.pickFolder, { initialPath: 5 })
+
+    expect(vi.mocked(deps.pickFolder).mock.calls.map((call) => call[0])).toEqual([
+      { initialPath: '~/code' },
+      undefined,
+      undefined
+    ])
   })
 })

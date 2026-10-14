@@ -1,14 +1,58 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
-import { IPC_CHANNELS, isThemeSource, type AppInfo, type ClientSettings } from '@shared/contracts'
+import {
+  IPC_CHANNELS,
+  isThemeSource,
+  type AddProjectResult,
+  type AppInfo,
+  type ClientSettings,
+  type FilesystemBrowseInput,
+  type FilesystemBrowseResult,
+  type PickFolderOptions,
+  type Project
+} from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
+import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
 
 export interface IpcHandlerDependencies {
   readonly settingsStore: SettingsStore
   readonly providerRegistry: ProviderRegistry
+  readonly projectService: ProjectService
+  readonly browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
+  /** Opens the native folder picker attached to `owner` (when given). */
+  readonly pickFolder: (
+    options: PickFolderOptions | undefined,
+    owner: BrowserWindow | null
+  ) => Promise<string | null>
+  /** `shell.openPath`: resolves with an error message, or `''` on success. */
+  readonly openPath: (path: string) => Promise<string>
   readonly now?: () => Date
+}
+
+function requireProjectId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError('Invalid project id')
+  }
+  return value
+}
+
+function decodeBrowseInput(value: unknown): FilesystemBrowseInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid browse input')
+  }
+  const { partialPath, cwd } = value as Record<string, unknown>
+  if (typeof partialPath !== 'string' || (cwd !== undefined && typeof cwd !== 'string')) {
+    throw new TypeError('Invalid browse input')
+  }
+  return cwd === undefined ? { partialPath } : { partialPath, cwd }
+}
+
+function decodePickFolderOptions(value: unknown): PickFolderOptions | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { initialPath } = value as Record<string, unknown>
+  return typeof initialPath === 'string' ? { initialPath } : undefined
 }
 
 export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
@@ -63,5 +107,56 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.refreshProviders, (): Promise<ServerProvider[]> =>
     deps.providerRegistry.refreshProviders()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.listProjects, (): Promise<Project[]> => deps.projectService.list())
+
+  ipcMain.handle(IPC_CHANNELS.addProject, (_event, path: unknown): Promise<AddProjectResult> => {
+    if (typeof path !== 'string') {
+      throw new TypeError('Invalid project path')
+    }
+    return deps.projectService.addProject(path)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.removeProject, (_event, projectId: unknown): Promise<boolean> =>
+    deps.projectService.removeProject(requireProjectId(projectId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.openProject, (_event, projectId: unknown): Promise<Project | null> =>
+    deps.projectService.openProject(requireProjectId(projectId))
+  )
+
+  // Takes a project id rather than a path so the renderer cannot open arbitrary paths.
+  ipcMain.handle(IPC_CHANNELS.revealProject, async (_event, projectId: unknown): Promise<void> => {
+    const project = await deps.projectService.getProject(requireProjectId(projectId))
+    if (!project) {
+      throw new Error('Project not found')
+    }
+    const error = await deps.openPath(project.workspaceRoot)
+    if (error) {
+      throw new Error(error)
+    }
+  })
+
+  // Every window gets the new list, including changes made from the main
+  // process (a finished clone), so renderers never poll.
+  deps.projectService.subscribe((projects) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.projectsChanged, projects)
+    }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.browseFilesystem,
+    (_event, input: unknown): Promise<FilesystemBrowseResult> =>
+      deps.browseFilesystem(decodeBrowseInput(input))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.pickFolder, (event, options: unknown): Promise<string | null> =>
+    deps.pickFolder(
+      decodePickFolderOptions(options),
+      BrowserWindow.fromWebContents(event.sender) ?? null
+    )
   )
 }

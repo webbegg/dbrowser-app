@@ -1,15 +1,20 @@
-import { app, shell, BrowserWindow, nativeTheme } from 'electron'
+import { app, dialog, shell, BrowserWindow, nativeTheme } from 'electron'
+import { homedir } from 'os'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
+import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createProjectService } from './projects/projectService'
+import { createProjectStore } from './projects/projectStore'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
 import { createSettingsStore } from './settings/settingsStore'
 import { installShellEnvironment } from './shell/shellEnvironment'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
+import { browseWorkspaceEntries } from './workspace/workspaceEntries'
 
 // Repair PATH from the login shell before the first provider probe. It runs in
 // the background: window creation never waits for it, only the probes do.
@@ -21,6 +26,10 @@ const shellEnvironmentReady = installShellEnvironment({
 })
 
 const settingsStore = createSettingsStore({ directory: app.getPath('userData') })
+
+const projectService = createProjectService({
+  store: createProjectStore({ directory: app.getPath('userData') })
+})
 
 const providerRegistry = createProviderRegistry({
   ready: shellEnvironmentReady,
@@ -105,7 +114,19 @@ app.whenReady().then(async () => {
   const settings = await settingsStore.load()
   nativeTheme.themeSource = settings.appearanceMode
 
-  registerIpcHandlers({ settingsStore, providerRegistry })
+  registerIpcHandlers({
+    settingsStore,
+    providerRegistry,
+    projectService,
+    browseFilesystem: (input) => browseWorkspaceEntries(input),
+    pickFolder: (options, owner) =>
+      pickFolder({
+        dialog,
+        owner: owner ?? BrowserWindow.getFocusedWindow(),
+        defaultPath: resolvePickFolderDefaultPath(options, homedir())
+      }),
+    openPath: (path) => shell.openPath(path)
+  })
 
   nativeTheme.on('updated', () => {
     for (const window of BrowserWindow.getAllWindows()) {

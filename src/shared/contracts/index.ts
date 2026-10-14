@@ -1,3 +1,5 @@
+export * from './filesystem'
 export * from './ipc'
+export * from './project'
 export * from './provider'
 export * from './settings'
