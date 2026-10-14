@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
+import { AgentsSettings } from '@renderer/components/settings/AgentsSettings'
 import { AppearanceSettings } from '@renderer/components/settings/AppearanceSettings'
 import { OpenSourceLicenses } from '@renderer/components/settings/OpenSourceLicenses'
 
@@ -38,6 +39,13 @@ function SettingsRoute(): React.JSX.Element {
     <WorkspacePage title="Settings">
       <SettingsSection id="appearance" title="Appearance">
         <AppearanceSettings />
+      </SettingsSection>
+      <SettingsSection
+        id="agents"
+        title="Agents"
+        description="Coding agents dbrowser can work with."
+      >
+        <AgentsSettings />
       </SettingsSection>
       <SettingsSection
         id="open-source-licenses"
