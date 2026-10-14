@@ -1,13 +1,28 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import type { AppInfo } from '@shared/contracts'
 
 function Versions(): React.JSX.Element {
-  const [versions] = useState(window.electron.process.versions)
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    window.desktopBridge.getAppInfo().then((info) => {
+      if (!cancelled) setAppInfo(info)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  if (!appInfo) return <ul className="versions" />
 
   return (
     <ul className="versions">
-      <li className="electron-version">Electron v{versions.electron}</li>
-      <li className="chrome-version">Chromium v{versions.chrome}</li>
-      <li className="node-version">Node v{versions.node}</li>
+      <li>
+        {appInfo.name} v{appInfo.version}
+      </li>
+      <li className="electron-version">Electron v{appInfo.electronVersion}</li>
+      <li>{appInfo.platform}</li>
     </ul>
   )
 }

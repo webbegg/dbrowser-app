@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest'
+
+import { IPC_CHANNELS } from './ipc'
+
+describe('IPC_CHANNELS', () => {
+  const channels = Object.values(IPC_CHANNELS)
+
+  it('defines at least one channel', () => {
+    expect(channels.length).toBeGreaterThan(0)
+  })
+
+  it('prefixes every channel with "desktop:" and a kebab-case name', () => {
+    for (const channel of channels) {
+      expect(channel).toMatch(/^desktop:[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    }
+  })
+
+  it('assigns a unique channel name to every key', () => {
+    expect(new Set(channels).size).toBe(channels.length)
+  })
+
+  it('exposes the app info channel', () => {
+    expect(IPC_CHANNELS.getAppInfo).toBe('desktop:get-app-info')
+  })
+})
