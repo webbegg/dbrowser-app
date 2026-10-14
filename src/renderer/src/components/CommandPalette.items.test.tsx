@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { CommandPaletteActionItem, CommandPaletteSubmenuItem } from './CommandPalette.logic'
+import type { Project } from '@shared/contracts'
 import {
   ADD_PROJECT_PROVIDER_SOURCES,
+  RECENT_PROJECT_LIMIT,
   buildAddProjectSourceGroups,
+  buildProjectItems,
   buildRootActionItems,
   type RootActionHandlers
 } from './CommandPalette.items'
@@ -167,5 +170,48 @@ describe('buildAddProjectSourceGroups', () => {
     }
     expect(providers[0]?.description).toBe('Clone GitHub owner/repo')
     expect(providers[3]?.description).toBe('Clone Azure DevOps project/repository')
+  })
+})
+
+describe('buildProjectItems', () => {
+  function project(id: string, lastOpenedAt: string): Project {
+    return {
+      id,
+      title: `Project ${id}`,
+      workspaceRoot: `/repo/${id}`,
+      createdAt: '2026-10-01T00:00:00.000Z',
+      lastOpenedAt
+    }
+  }
+
+  it('lists projects by most recently opened, searchable by title and path', () => {
+    const items = buildProjectItems(
+      [project('a', '2026-10-02T00:00:00.000Z'), project('b', '2026-10-03T00:00:00.000Z')],
+      { onOpenProject: vi.fn() }
+    )
+
+    expect(items.map((item) => item.value)).toEqual(['project:b', 'project:a'])
+    expect(items[0]).toMatchObject({
+      title: 'Project b',
+      description: '/repo/b',
+      searchTerms: ['Project b', '/repo/b'],
+      searchRecency: Date.parse('2026-10-03T00:00:00.000Z')
+    })
+  })
+
+  it('marks the current project and opens a project when run', async () => {
+    const onOpenProject = vi.fn()
+    const items = buildProjectItems([project('a', '2026-10-02T00:00:00.000Z')], {
+      onOpenProject,
+      currentProjectId: 'a'
+    })
+
+    expect(items[0]?.titleTrailingContent).toBeTruthy()
+    await items[0]?.run()
+    expect(onOpenProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+  })
+
+  it('keeps a short recent list for the root view', () => {
+    expect(RECENT_PROJECT_LIMIT).toBe(5)
   })
 })

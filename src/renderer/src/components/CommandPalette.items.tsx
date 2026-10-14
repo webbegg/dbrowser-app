@@ -5,6 +5,7 @@
  * view model can be tested without rendering.
  */
 import {
+  FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
   GitPullRequestArrowIcon,
@@ -22,6 +23,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 
+import type { Project } from '@shared/contracts'
 import type { ThemePreferenceMode } from '@renderer/lib/themePalette'
 import { Button } from './ui/button'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip'
@@ -137,6 +139,41 @@ export function buildAddProjectSourceGroups(
   }
 
   return [{ value: 'sources', label: 'Sources', items }]
+}
+
+/** How many recently opened projects the root palette lists before searching. */
+export const RECENT_PROJECT_LIMIT = 5
+
+/** Project rows for quick switching, most recently opened first. */
+export function buildProjectItems(
+  projects: ReadonlyArray<Project>,
+  handlers: {
+    readonly onOpenProject: (project: Project) => void | Promise<void>
+    readonly currentProjectId?: string | null
+  }
+): CommandPaletteActionItem[] {
+  return projects
+    .map((project) => ({ project, openedAt: Date.parse(project.lastOpenedAt) || 0 }))
+    .toSorted((left, right) => right.openedAt - left.openedAt)
+    .map(({ project, openedAt }) => ({
+      kind: 'action',
+      value: `project:${project.id}`,
+      searchTerms: [project.title, project.workspaceRoot],
+      title: project.title,
+      description: project.workspaceRoot,
+      searchRecency: openedAt,
+      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+      ...(handlers.currentProjectId === project.id
+        ? {
+            titleTrailingContent: (
+              <span className="shrink-0 text-muted-foreground/70 text-xs">Current</span>
+            )
+          }
+        : {}),
+      run: async () => {
+        await handlers.onOpenProject(project)
+      }
+    }))
 }
 
 const APPEARANCE_OPTIONS: ReadonlyArray<{

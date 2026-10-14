@@ -5,11 +5,17 @@
  * and submenus such as the add-project "Sources" view. Backspace on an empty
  * query, or the back arrow, pops a view.
  *
+ * Typing a path (`~/`, `/`, `./`) switches the input into the upstream folder
+ * browser: the "Directories" group lists the typed directory's children (with
+ * `..`), selecting one navigates into it, Enter adds the typed path as a
+ * project, and "Open in Finder" adds a folder picked natively. The Local
+ * folder source opens it on `~/`.
+ *
  * Built on the upstream palette's chrome, view model and keyboard handling;
- * its thread, file, browse and clone flows are not part of this shell.
+ * its thread, file and content-search flows are not part of this shell.
  */
-import { useNavigate } from '@tanstack/react-router'
-import { ArrowLeftIcon } from 'lucide-react'
+import { useNavigate, useParams } from '@tanstack/react-router'
+import { ArrowLeftIcon, CornerLeftUpIcon, FolderIcon, FolderPlusIcon } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -20,13 +26,30 @@ import {
   type ReactNode
 } from 'react'
 
+import type { DesktopBridge, Project } from '@shared/contracts'
+import {
+  createBrowseNavigationCoordinator,
+  filterFilesystemBrowseEntries,
+  getFilesystemBrowsePath
+} from '@shared/filesystemBrowse'
 import { DEFAULT_RESOLVED_KEYBINDINGS, resolveShortcutCommand } from '@shared/keybindings'
+import {
+  appendBrowsePathSegment,
+  getBrowseDirectoryPath,
+  isExplicitRelativeProjectPath
+} from '@shared/projectPaths'
 import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
 import { useTheme } from '@renderer/hooks/useTheme'
+import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
+import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { requestSidebarToggle } from './AppSidebarLayout'
 import { CommandPaletteContent } from './CommandPaletteContent'
 import {
+  ADDON_ICON_CLASS,
+  ITEM_ICON_CLASS,
+  browseInputEndPaddingClass,
+  buildBrowseGroups,
   buildRootGroups,
   filterCommandPaletteGroups,
   findHighlightedCommandPaletteItem,
@@ -38,10 +61,30 @@ import {
   type CommandPaletteSubmenuItem,
   type CommandPaletteView
 } from './CommandPalette.logic'
-import { buildRootActionItems, type RootActionHandlers } from './CommandPalette.items'
+import {
+  RECENT_PROJECT_LIMIT,
+  buildProjectItems,
+  buildRootActionItems,
+  type RootActionHandlers
+} from './CommandPalette.items'
 import { CommandPaletteResults } from './CommandPaletteResults'
-import { CommandDialog, CommandDialogPopup } from './ui/command'
+import {
+  createFilesystemBrowseCache,
+  useFilesystemBrowse
+} from './addProject/filesystemBrowseCache'
+import {
+  checkAddProjectPath,
+  getAddProjectInitialQuery,
+  getBrowseSubmitState,
+  getFileManagerInitialPath,
+  resolveAddProjectPath,
+  shouldSubmitBrowsePath
+} from './addProject/localFolderBrowse.logic'
+import { Button } from './ui/button'
+import { CommandDialog, CommandDialogPopup, CommandFooterAction } from './ui/command'
+import { Kbd, KbdGroup } from './ui/kbd'
 import { toastManager } from './ui/toast'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip'
 
 type BaseUIKeyboardEvent = ReactKeyboardEvent<HTMLInputElement> & {
   preventBaseUIHandler?: () => void
@@ -113,6 +156,16 @@ export function CommandPalette({ children }: { children: ReactNode }): React.JSX
   )
 }
 
+type BrowseBridge = Pick<DesktopBridge, 'browseFilesystem' | 'pickFolder'>
+
+function readBrowseBridge(): Partial<BrowseBridge> | undefined {
+  return typeof window === 'undefined'
+    ? undefined
+    : (window as Partial<Pick<Window, 'desktopBridge'>>).desktopBridge
+}
+
+const NO_PROJECTS: ReadonlyArray<Project> = []
+
 function OpenCommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null
   readonly setOpen: (open: boolean) => void
@@ -121,10 +174,98 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate()
   const { appearanceMode, setAppearanceMode } = useTheme()
   const toggleRightPanel = useRightPanelStore((store) => store.toggleVisibility)
+  const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
+  const addProjectToList = useProjectsStore((state) => state.addProject)
+  const currentProjectId = useParams({
+    strict: false,
+    select: (params) => params.projectId ?? null
+  })
+  // Relative paths (`./`, `../`) resolve against the project being viewed.
+  const currentProjectCwd =
+    projects.find((project) => project.id === currentProjectId)?.workspaceRoot ?? null
+  const platform = navigator.platform
+  const useMetaForMod = isMacPlatform(platform)
+
+  const [bridge] = useState(readBrowseBridge)
+  const canBrowseFilesystem = bridge?.browseFilesystem !== undefined
+  const [browseCache] = useState(() =>
+    createFilesystemBrowseCache((input) => {
+      if (!bridge?.browseFilesystem) {
+        return Promise.reject(new Error('Folder browsing needs the desktop app.'))
+      }
+      return bridge.browseFilesystem(input)
+    })
+  )
+  const [browseNavigation] = useState(createBrowseNavigationCoordinator)
+  const [browseGeneration, setBrowseGeneration] = useState(0)
+  const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false)
+
+  const [viewStack, setViewStack] = useState<CommandPaletteView[]>([])
+  const [query, setQuery] = useState(openIntent?.kind === 'search' ? openIntent.query : '')
+  const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null)
+
+  useEffect(
+    () => () => {
+      browseNavigation.invalidate()
+    },
+    [browseNavigation]
+  )
+
+  const prefetchBrowsePath = useCallback(
+    (partialPath: string): Promise<void> =>
+      browseCache.load(
+        currentProjectCwd ? { partialPath, cwd: currentProjectCwd } : { partialPath }
+      ),
+    [browseCache, currentProjectCwd]
+  )
+
+  const pushPaletteView = useCallback(
+    (view: CommandPaletteView): void => {
+      browseNavigation.invalidate()
+      setViewStack((previousViews) => [
+        ...previousViews,
+        {
+          addonIcon: view.addonIcon,
+          groups: view.groups,
+          ...(view.initialQuery ? { initialQuery: view.initialQuery } : {})
+        }
+      ])
+      setHighlightedItemValue(null)
+      setQuery(view.initialQuery ?? '')
+    },
+    // The compiler lint infers the highlight setter as a dependency here.
+    [browseNavigation, setHighlightedItemValue]
+  )
+
+  // The Local folder source: a view whose query starts as the base directory,
+  // pushed once that directory's listing is in, so it never opens empty.
+  const startAddProjectBrowse = useCallback(async (): Promise<void> => {
+    const initialQuery = getAddProjectInitialQuery()
+    const initialBrowsePath = getBrowseDirectoryPath(initialQuery)
+    await browseNavigation.run(
+      () =>
+        initialBrowsePath.length > 0 ? prefetchBrowsePath(initialBrowsePath) : Promise.resolve(),
+      () => {
+        pushPaletteView({
+          addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+          groups: [],
+          initialQuery
+        })
+      }
+    )
+  }, [browseNavigation, prefetchBrowsePath, pushPaletteView])
+
+  const openProject = useCallback(
+    async (project: Pick<Project, 'id'>): Promise<void> => {
+      await navigate({ to: '/projects/$projectId', params: { projectId: project.id } })
+    },
+    [navigate]
+  )
 
   const handlers = useMemo<RootActionHandlers>(
     () => ({
       addProject: {
+        ...(canBrowseFilesystem ? { onLocalFolder: startAddProjectBrowse } : {}),
         onSetupProvider: () => {
           setOpen(false)
           void navigate({ to: '/settings' })
@@ -140,49 +281,74 @@ function OpenCommandPaletteDialog(props: {
       },
       ...(import.meta.env.DEV ? { openDesignSystem: () => navigate({ to: '/design-system' }) } : {})
     }),
-    [appearanceMode, navigate, setAppearanceMode, setOpen, toggleRightPanel]
+    [
+      appearanceMode,
+      canBrowseFilesystem,
+      navigate,
+      setAppearanceMode,
+      setOpen,
+      startAddProjectBrowse,
+      toggleRightPanel
+    ]
   )
   const rootActionItems = useMemo(() => buildRootActionItems(handlers), [handlers])
+  const projectSearchItems = useMemo(
+    () => buildProjectItems(projects, { onOpenProject: openProject, currentProjectId }),
+    [currentProjectId, openProject, projects]
+  )
   const rootGroups = useMemo(
-    () => buildRootGroups({ actionItems: rootActionItems, projectItems: [] }),
-    [rootActionItems]
+    () =>
+      buildRootGroups({
+        actionItems: rootActionItems,
+        projectItems: projectSearchItems.slice(0, RECENT_PROJECT_LIMIT)
+      }),
+    [projectSearchItems, rootActionItems]
   )
 
-  const [viewStack, setViewStack] = useState<CommandPaletteView[]>(() => {
-    if (openIntent?.kind !== 'add-project') return []
+  // The add-project intent starts on the Sources view (set during render, once,
+  // because the view's items need the handlers defined above).
+  const [pendingAddProjectIntent, setPendingAddProjectIntent] = useState(
+    openIntent?.kind === 'add-project'
+  )
+  if (pendingAddProjectIntent) {
+    setPendingAddProjectIntent(false)
     const addProject = rootActionItems.find((item) => item.value === 'action:add-project')
-    return addProject?.kind === 'submenu'
-      ? [{ addonIcon: addProject.addonIcon, groups: addProject.groups }]
-      : []
-  })
-  const [query, setQuery] = useState(openIntent?.kind === 'search' ? openIntent.query : '')
-  const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null)
-
-  const currentView = viewStack.at(-1) ?? null
-  const mode = getCommandPaletteMode({ currentView })
-  const isSubmenu = mode === 'submenu'
-  const isActionsOnly = query.startsWith('>')
-  const displayedGroups = filterCommandPaletteGroups({
-    activeGroups: currentView?.groups ?? rootGroups,
-    query,
-    isInSubmenu: isSubmenu,
-    projectSearchItems: []
-  })
-
-  function pushView(item: CommandPaletteSubmenuItem): void {
-    setViewStack((previousViews) => [
-      ...previousViews,
-      {
-        addonIcon: item.addonIcon,
-        groups: item.groups,
-        ...(item.initialQuery ? { initialQuery: item.initialQuery } : {})
-      }
-    ])
-    setHighlightedItemValue(null)
-    setQuery(item.initialQuery ?? '')
+    if (addProject?.kind === 'submenu') {
+      setViewStack([{ addonIcon: addProject.addonIcon, groups: addProject.groups }])
+    }
   }
 
+  const currentView = viewStack.at(-1) ?? null
+  const browsePath = useMemo(
+    () => getFilesystemBrowsePath(query, platform, canBrowseFilesystem),
+    [canBrowseFilesystem, platform, query]
+  )
+  const isBrowsing = browsePath.isBrowsing
+  const mode = getCommandPaletteMode({ currentView, isBrowsing })
+  const isSubmenu = mode === 'submenu' || mode === 'submenu-browse'
+  const isActionsOnly = query.startsWith('>')
+
+  const relativePathNeedsActiveProject =
+    isExplicitRelativeProjectPath(query.trim()) && currentProjectCwd === null
+  const hasBrowseTarget =
+    isBrowsing && browsePath.directoryPath.length > 0 && !relativePathNeedsActiveProject
+  const browse = useFilesystemBrowse(
+    browseCache,
+    hasBrowseTarget
+      ? currentProjectCwd
+        ? { partialPath: browsePath.directoryPath, cwd: currentProjectCwd }
+        : { partialPath: browsePath.directoryPath }
+      : null
+  )
+  const browseResult = browse.result
+  const isBrowsePending = hasBrowseTarget && browse.isPending
+  const { visibleEntries: visibleBrowseEntries, exactEntry: exactBrowseEntry } = useMemo(
+    () => filterFilesystemBrowseEntries(browseResult?.entries ?? [], browsePath.filterQuery),
+    [browsePath.filterQuery, browseResult]
+  )
+
   function popView(): void {
+    browseNavigation.invalidate()
     setViewStack((previousViews) => previousViews.slice(0, -1))
     setHighlightedItemValue(null)
     setQuery('')
@@ -191,11 +357,138 @@ function OpenCommandPaletteDialog(props: {
   function handleQueryChange(nextQuery: string, reason: string): void {
     // Pressing a row would otherwise copy its value into the input.
     if (reason === 'item-press') return
+    browseNavigation.invalidate()
     setHighlightedItemValue(null)
     setQuery(nextQuery)
     if (nextQuery === '' && currentView?.initialQuery) {
       popView()
     }
+  }
+
+  async function handleAddProject(rawPath: string): Promise<void> {
+    const checked = checkAddProjectPath(rawPath, { platform, currentProjectCwd })
+    if (!checked.ok) {
+      if (checked.error) {
+        toastManager.add({
+          type: 'error',
+          title: 'Failed to add project',
+          description: checked.error
+        })
+      }
+      return
+    }
+    try {
+      // An existing project for this folder comes back as-is and just opens.
+      const { project } = await addProjectToList(checked.path)
+      setOpen(false)
+      await openProject(project)
+    } catch (cause) {
+      toastManager.add({
+        type: 'error',
+        title: 'Failed to add project',
+        description: ipcErrorMessage(cause)
+      })
+    }
+  }
+
+  async function browseTo(name: string): Promise<void> {
+    const nextQuery = appendBrowsePathSegment(query, name)
+    await browseNavigation.run(
+      () => prefetchBrowsePath(getBrowseDirectoryPath(nextQuery)),
+      () => {
+        setHighlightedItemValue(null)
+        setQuery(nextQuery)
+        setBrowseGeneration((generation) => generation + 1)
+      }
+    )
+  }
+
+  async function browseUp(): Promise<void> {
+    const parentPath = browsePath.parentPath
+    if (parentPath === null) {
+      return
+    }
+    await browseNavigation.run(
+      () => prefetchBrowsePath(parentPath),
+      () => {
+        setHighlightedItemValue(null)
+        setQuery(parentPath)
+        setBrowseGeneration((generation) => generation + 1)
+      }
+    )
+  }
+
+  const resolvedAddProjectPath = resolveAddProjectPath({
+    query,
+    browseParentPath: browseResult?.parentPath ?? null,
+    exactEntry: exactBrowseEntry
+  })
+  const hasHighlightedBrowseItem = highlightedItemValue?.startsWith('browse:') ?? false
+  const submitState = getBrowseSubmitState({
+    isBrowsing,
+    relativePathNeedsActiveProject,
+    isBrowsePending,
+    query,
+    hasHighlightedBrowseItem,
+    hasBrowseResult: browseResult !== null,
+    hasExactEntry: exactBrowseEntry !== null,
+    isMac: useMetaForMod
+  })
+
+  // Upstream shows the group even when it is empty; dropping an empty
+  // Directories group lets the empty-state message below show instead.
+  const browseGroups = buildBrowseGroups({
+    browseEntries: visibleBrowseEntries,
+    browseQuery: query,
+    canBrowseUp: !relativePathNeedsActiveProject && browsePath.canBrowseUp,
+    upIcon: <CornerLeftUpIcon className={ITEM_ICON_CLASS} />,
+    directoryIcon: <FolderIcon className={ITEM_ICON_CLASS} />,
+    browseUp,
+    browseTo
+  }).filter((group) => group.items.length > 0)
+
+  const displayedGroups = isBrowsing
+    ? relativePathNeedsActiveProject
+      ? []
+      : browseGroups
+    : filterCommandPaletteGroups({
+        activeGroups: currentView?.groups ?? rootGroups,
+        query,
+        isInSubmenu: isSubmenu,
+        projectSearchItems
+      })
+
+  const fileManagerName = getLocalFileManagerName(platform)
+  const canOpenProjectFromFileManager = isBrowsing && bridge?.pickFolder !== undefined
+  const fileManagerInitialPath = canOpenProjectFromFileManager
+    ? getFileManagerInitialPath({
+        query,
+        browseParentPath: browseResult?.parentPath ?? null,
+        browseDirectoryPath: browsePath.directoryPath,
+        currentProjectCwd
+      })
+    : undefined
+
+  async function handleOpenProjectFromFileManager(): Promise<void> {
+    if (!canOpenProjectFromFileManager || isPickingProjectFolder || !bridge?.pickFolder) {
+      return
+    }
+    setIsPickingProjectFolder(true)
+    let pickedPath: string | null = null
+    try {
+      pickedPath = await bridge.pickFolder(
+        fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : undefined
+      )
+    } catch {
+      // Ignore picker failures and leave the palette open.
+      setIsPickingProjectFolder(false)
+      return
+    }
+    setIsPickingProjectFolder(false)
+    if (!pickedPath) {
+      return
+    }
+    await handleAddProject(pickedPath)
   }
 
   function executeItem(item: CommandPaletteActionItem | CommandPaletteSubmenuItem): void {
@@ -204,7 +497,11 @@ function OpenCommandPaletteDialog(props: {
     }
 
     if (item.kind === 'submenu') {
-      pushView(item)
+      pushPaletteView({
+        addonIcon: item.addonIcon,
+        groups: item.groups,
+        ...(item.initialQuery ? { initialQuery: item.initialQuery } : {})
+      })
       return
     }
 
@@ -221,7 +518,25 @@ function OpenCommandPaletteDialog(props: {
     })
   }
 
+  function isPrimaryModifierPressed(event: ReactKeyboardEvent<HTMLInputElement>): boolean {
+    return useMetaForMod ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+  }
+
   function handleKeyDown(event: BaseUIKeyboardEvent): void {
+    if (
+      shouldSubmitBrowsePath({
+        key: event.key,
+        canSubmitBrowsePath: submitState.canSubmitBrowsePath,
+        hasHighlightedBrowseItem,
+        primaryModifier: isPrimaryModifierPressed(event)
+      })
+    ) {
+      event.preventBaseUIHandler?.()
+      event.preventDefault()
+      void handleAddProject(resolvedAddProjectPath)
+      return
+    }
+
     if (event.key === 'Backspace' && query === '' && isSubmenu) {
       event.preventDefault()
       popView()
@@ -247,13 +562,78 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
+  const inputAccessory = isBrowsing ? (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="outline"
+            size="xs"
+            tabIndex={-1}
+            className="absolute inset-e-2.5 top-1/2 -translate-y-1/2"
+            aria-label={`${submitState.submitActionLabel} (${submitState.addShortcutLabel})`}
+            disabled={relativePathNeedsActiveProject}
+            onMouseDown={(event) => {
+              event.preventDefault()
+            }}
+            onClick={() => {
+              if (relativePathNeedsActiveProject) {
+                return
+              }
+              void handleAddProject(resolvedAddProjectPath)
+            }}
+          />
+        }
+      >
+        <span>{submitState.submitActionLabel}</span>
+        <KbdGroup className="pointer-events-none -me-0.5">
+          <Kbd>{submitState.addShortcutLabel}</Kbd>
+        </KbdGroup>
+      </TooltipTrigger>
+      <TooltipPopup side="top">
+        {`${submitState.submitActionLabel} (${submitState.addShortcutLabel})`}
+      </TooltipPopup>
+    </Tooltip>
+  ) : null
+
+  const footerTrailing = canOpenProjectFromFileManager ? (
+    <CommandFooterAction
+      disabled={isPickingProjectFolder}
+      onClick={() => {
+        void handleOpenProjectFromFileManager()
+      }}
+    >
+      {`Open in ${fileManagerName}`}
+    </CommandFooterAction>
+  ) : null
+
+  const emptyStateMessage = relativePathNeedsActiveProject
+    ? 'Relative paths require an active project.'
+    : submitState.willCreateProjectPath
+      ? 'Press Enter to create this folder and add it as a project.'
+      : isBrowsing
+        ? 'No matching folders.'
+        : undefined
+
   return (
     <CommandPaletteContent
-      key={viewStack.length}
+      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}`}
       aria-label="Command palette"
-      autoHighlight="always"
-      footerActionLabel="Select"
+      autoHighlight={isBrowsing ? false : 'always'}
+      footerActionLabel={isBrowsing ? submitState.footerActionLabel : 'Select'}
+      footerTrailing={footerTrailing}
+      inputAccessory={inputAccessory}
       inputProps={{
+        // The submit button is absolutely positioned over the field, so the
+        // inner input must reserve enough room for the full action label.
+        ...(isBrowsing
+          ? {
+              className: browseInputEndPaddingClass({
+                willCreateProjectPath: submitState.willCreateProjectPath,
+                hasHighlightedBrowseItem
+              })
+            }
+          : {}),
         placeholder: getCommandPaletteInputPlaceholder(mode),
         ...(isSubmenu
           ? {
@@ -268,7 +648,9 @@ function OpenCommandPaletteDialog(props: {
                 </button>
               )
             }
-          : {}),
+          : isBrowsing
+            ? { startAddon: <FolderPlusIcon /> }
+            : {}),
         onKeyDown: handleKeyDown
       }}
       mode="none"
@@ -279,12 +661,20 @@ function OpenCommandPaletteDialog(props: {
       showBackHint={isSubmenu}
       value={query}
     >
+      {isBrowsePending && browseResult === null ? (
+        <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
+          Loading folders...
+        </div>
+      ) : null}
       <CommandPaletteResults
         groups={displayedGroups}
         highlightedItemValue={highlightedItemValue}
         isActionsOnly={isActionsOnly}
         keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
         onExecuteItem={executeItem}
+        {...(emptyStateMessage === undefined || (isBrowsePending && browseResult === null)
+          ? {}
+          : { emptyStateMessage })}
       />
     </CommandPaletteContent>
   )
