@@ -1,7 +1,6 @@
 /**
- * Temporary design-system preview for visual verification of the ported ui
- * primitives and themes. The app shell (router, sidebar, command palette)
- * replaces this screen.
+ * Development-only preview of the ported ui primitives and themes, reachable
+ * from the command palette ("Open design system").
  */
 import {
   ArrowDownIcon,
@@ -9,17 +8,13 @@ import {
   FolderIcon,
   GitBranchIcon,
   LinkIcon,
-  MonitorIcon,
-  MoonIcon,
   PlusIcon,
   RefreshCwIcon,
-  SearchIcon,
-  SunIcon
+  SearchIcon
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import type { AppInfo } from '@shared/contracts'
-import type { BuiltInThemeId } from '@shared/theme/themePalettes'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button, type ButtonSize, type ButtonVariant } from '@renderer/components/ui/button'
 import {
@@ -53,9 +48,7 @@ import {
 } from '@renderer/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@renderer/components/ui/input-group'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
-import { Toggle, ToggleGroup } from '@renderer/components/ui/toggle-group'
-import { useTheme } from '@renderer/hooks/useTheme'
-import type { ThemePreferenceMode } from '@renderer/lib/themePalette'
+import { ThemeSwitcher } from '@renderer/components/settings/AppearanceSettings'
 
 const BUTTON_VARIANTS: ReadonlyArray<ButtonVariant> = [
   'default',
@@ -125,47 +118,6 @@ function Section({ title, children }: { title: string; children: ReactNode }): R
       </h2>
       {children}
     </section>
-  )
-}
-
-function ThemeSwitcher(): React.JSX.Element {
-  const { appearanceMode, setAppearanceMode, theme, setTheme, themes } = useTheme()
-
-  return (
-    <div className="flex flex-wrap items-center gap-3">
-      <ToggleGroup
-        aria-label="Appearance"
-        value={[appearanceMode]}
-        onValueChange={(next) => {
-          const [mode] = next as ThemePreferenceMode[]
-          if (mode) setAppearanceMode(mode)
-        }}
-      >
-        <Toggle value="system" aria-label="System">
-          <MonitorIcon /> System
-        </Toggle>
-        <Toggle value="light" aria-label="Light">
-          <SunIcon /> Light
-        </Toggle>
-        <Toggle value="dark" aria-label="Dark">
-          <MoonIcon /> Dark
-        </Toggle>
-      </ToggleGroup>
-      <ToggleGroup
-        aria-label="Theme"
-        value={[theme]}
-        onValueChange={(next) => {
-          const [id] = next as BuiltInThemeId[]
-          if (id) setTheme(id)
-        }}
-      >
-        {themes.map((definition) => (
-          <Toggle key={definition.id} value={definition.id}>
-            {definition.label}
-          </Toggle>
-        ))}
-      </ToggleGroup>
-    </div>
   )
 }
 
@@ -255,119 +207,112 @@ function useAppInfo(): AppInfo | null {
   return info
 }
 
-function App(): React.JSX.Element {
+export function DesignSystemShowcase(): React.JSX.Element {
   const appInfo = useAppInfo()
 
   return (
-    <div className="h-full overflow-y-auto">
-      <main className="mx-auto flex max-w-4xl flex-col gap-8 p-8">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <h1 className="font-semibold text-2xl">Design system</h1>
-            <p className="text-muted-foreground text-sm">
-              {appInfo
-                ? `${appInfo.name} ${appInfo.version} · Electron ${appInfo.electronVersion} · ${appInfo.platform}`
-                : 'Preview of the ported ui primitives.'}
-            </p>
-          </div>
-          <ThemeSwitcher />
-        </header>
+    <div className="flex flex-col gap-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <p className="text-muted-foreground text-sm">
+            {appInfo
+              ? `${appInfo.name} ${appInfo.version} · Electron ${appInfo.electronVersion} · ${appInfo.platform}`
+              : 'Preview of the ported ui primitives.'}
+          </p>
+        </div>
+        <ThemeSwitcher />
+      </header>
 
-        <Section title="Buttons">
-          <div className="flex flex-wrap items-center gap-2">
-            {BUTTON_VARIANTS.map((variant) => (
-              <Button key={variant} variant={variant}>
-                {variant}
-              </Button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {BUTTON_SIZES.map((size) => (
-              <Button key={size} variant="outline" size={size}>
-                <PlusIcon /> {size}
-              </Button>
-            ))}
-            <Button variant="outline" size="icon" aria-label="Refresh">
-              <RefreshCwIcon />
+      <Section title="Buttons">
+        <div className="flex flex-wrap items-center gap-2">
+          {BUTTON_VARIANTS.map((variant) => (
+            <Button key={variant} variant={variant}>
+              {variant}
             </Button>
-            <Button variant="warning-outline" size="micro">
-              Setup Required
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {BUTTON_SIZES.map((size) => (
+            <Button key={size} variant="outline" size={size}>
+              <PlusIcon /> {size}
             </Button>
-          </div>
-        </Section>
+          ))}
+          <Button variant="outline" size="icon" aria-label="Refresh">
+            <RefreshCwIcon />
+          </Button>
+          <Button variant="warning-outline" size="micro">
+            Setup Required
+          </Button>
+        </div>
+      </Section>
 
-        <Section title="Input group">
-          <InputGroup className="max-w-md">
-            <InputGroupAddon>
-              <SearchIcon />
-            </InputGroupAddon>
-            <InputGroupInput type="search" placeholder="Search pull requests, or label:bug" />
-          </InputGroup>
-        </Section>
+      <Section title="Input group">
+        <InputGroup className="max-w-md">
+          <InputGroupAddon>
+            <SearchIcon />
+          </InputGroupAddon>
+          <InputGroupInput type="search" placeholder="Search pull requests, or label:bug" />
+        </InputGroup>
+      </Section>
 
-        <Section title="Badges and keys">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge>default</Badge>
-            <Badge variant="secondary">secondary</Badge>
-            <Badge variant="outline">outline</Badge>
-            <Badge variant="success">success</Badge>
-            <Badge variant="info">info</Badge>
-            <Badge variant="warning">warning</Badge>
-            <Badge variant="error">error</Badge>
-            <KbdGroup>
-              <Kbd>⌘</Kbd>
-              <Kbd>K</Kbd>
-            </KbdGroup>
-            <Kbd>Esc</Kbd>
-          </div>
-        </Section>
+      <Section title="Badges and keys">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge>default</Badge>
+          <Badge variant="secondary">secondary</Badge>
+          <Badge variant="outline">outline</Badge>
+          <Badge variant="success">success</Badge>
+          <Badge variant="info">info</Badge>
+          <Badge variant="warning">warning</Badge>
+          <Badge variant="error">error</Badge>
+          <KbdGroup>
+            <Kbd>⌘</Kbd>
+            <Kbd>K</Kbd>
+          </KbdGroup>
+          <Kbd>Esc</Kbd>
+        </div>
+      </Section>
 
-        <Section title="Dialog">
-          <Dialog>
-            <DialogTrigger render={<Button variant="outline" className="w-fit" />}>
-              Open dialog
-            </DialogTrigger>
-            <DialogPopup>
-              <DialogHeader>
-                <DialogTitle>Remove project?</DialogTitle>
-                <DialogDescription>
-                  The folder stays on disk; only the sidebar entry is removed.
-                </DialogDescription>
-              </DialogHeader>
-              <DialogPanel>
-                <p className="text-sm">Dialog panels hold the scrollable body content.</p>
-              </DialogPanel>
-              <DialogFooter>
-                <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
-                <DialogClose render={<Button variant="destructive" />}>Remove</DialogClose>
-              </DialogFooter>
-            </DialogPopup>
-          </Dialog>
-        </Section>
+      <Section title="Dialog">
+        <Dialog>
+          <DialogTrigger render={<Button variant="outline" className="w-fit" />}>
+            Open dialog
+          </DialogTrigger>
+          <DialogPopup>
+            <DialogHeader>
+              <DialogTitle>Remove project?</DialogTitle>
+              <DialogDescription>
+                The folder stays on disk; only the sidebar entry is removed.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <p className="text-sm">Dialog panels hold the scrollable body content.</p>
+            </DialogPanel>
+            <DialogFooter>
+              <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
+              <DialogClose render={<Button variant="destructive" />}>Remove</DialogClose>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      </Section>
 
-        <Section title="Command palette">
-          <PalettePreview />
-        </Section>
+      <Section title="Command palette">
+        <PalettePreview />
+      </Section>
 
-        <Section title="Empty state">
-          <Empty className="rounded-2xl border">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <GitBranchIcon />
-              </EmptyMedia>
-              <EmptyTitle>No pull requests</EmptyTitle>
-              <EmptyDescription>
-                Open pull requests for your projects show up here.
-              </EmptyDescription>
-            </EmptyHeader>
-            <Button size="sm" variant="outline">
-              <RefreshCwIcon /> Check again
-            </Button>
-          </Empty>
-        </Section>
-      </main>
+      <Section title="Empty state">
+        <Empty className="rounded-2xl border">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <GitBranchIcon />
+            </EmptyMedia>
+            <EmptyTitle>No pull requests</EmptyTitle>
+            <EmptyDescription>Open pull requests for your projects show up here.</EmptyDescription>
+          </EmptyHeader>
+          <Button size="sm" variant="outline">
+            <RefreshCwIcon /> Check again
+          </Button>
+        </Empty>
+      </Section>
     </div>
   )
 }
-
-export default App

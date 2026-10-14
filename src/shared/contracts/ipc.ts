@@ -8,7 +8,9 @@
 
 export const IPC_CHANNELS = {
   getAppInfo: 'desktop:get-app-info',
-  setThemeSource: 'desktop:set-theme-source'
+  setThemeSource: 'desktop:set-theme-source',
+  getWindowFullscreenState: 'desktop:get-window-fullscreen-state',
+  windowFullscreenStateChanged: 'desktop:window-fullscreen-state-changed'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -34,4 +36,8 @@ export interface DesktopBridge {
   getAppInfo: () => Promise<AppInfo>
   /** Syncs native UI (menus, dialogs, scrollbars) with the renderer's appearance mode. */
   setThemeSource: (source: ThemeSource) => Promise<void>
+  /** Whether the window is in native fullscreen (macOS hides the traffic lights there). */
+  getWindowFullscreenState: () => boolean
+  /** Subscribes to fullscreen changes; returns the unsubscribe function. */
+  onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => () => void
 }

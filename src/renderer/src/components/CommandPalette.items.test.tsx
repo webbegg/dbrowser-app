@@ -1,0 +1,171 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { CommandPaletteActionItem, CommandPaletteSubmenuItem } from './CommandPalette.logic'
+import {
+  ADD_PROJECT_PROVIDER_SOURCES,
+  buildAddProjectSourceGroups,
+  buildRootActionItems,
+  type RootActionHandlers
+} from './CommandPalette.items'
+
+function handlers(overrides: Partial<RootActionHandlers> = {}): RootActionHandlers {
+  return {
+    addProject: { onSetupProvider: vi.fn() },
+    goToPullRequests: vi.fn(),
+    openSettings: vi.fn(),
+    toggleSidebar: vi.fn(),
+    toggleRightPanel: vi.fn(),
+    appearanceMode: 'dark',
+    setAppearanceMode: vi.fn(),
+    ...overrides
+  }
+}
+
+function asSubmenu(
+  item: CommandPaletteActionItem | CommandPaletteSubmenuItem | undefined
+): CommandPaletteSubmenuItem {
+  if (item?.kind !== 'submenu') throw new Error(`Expected a submenu, got ${item?.kind}`)
+  return item
+}
+
+function asAction(
+  item: CommandPaletteActionItem | CommandPaletteSubmenuItem | undefined
+): CommandPaletteActionItem {
+  if (item?.kind !== 'action') throw new Error(`Expected an action, got ${item?.kind}`)
+  return item
+}
+
+describe('buildRootActionItems', () => {
+  it('lists the shell actions in order', () => {
+    expect(buildRootActionItems(handlers()).map((item) => item.value)).toEqual([
+      'action:add-project',
+      'action:pull-requests',
+      'action:settings',
+      'action:toggle-sidebar',
+      'action:toggle-right-panel',
+      'action:appearance'
+    ])
+  })
+
+  it('offers the design system only when a handler is provided', () => {
+    const items = buildRootActionItems(handlers({ openDesignSystem: vi.fn() }))
+    expect(items.at(-1)?.value).toBe('action:design-system')
+  })
+
+  it('shows the bound shortcut for keyboard-reachable actions', () => {
+    const shortcuts = Object.fromEntries(
+      buildRootActionItems(handlers()).map((item) => [item.value, item.shortcutCommand])
+    )
+    expect(shortcuts).toMatchObject({
+      'action:settings': 'settings.open',
+      'action:toggle-sidebar': 'sidebar.toggle',
+      'action:toggle-right-panel': 'rightPanel.toggle'
+    })
+  })
+
+  it('runs the matching handler for each action', async () => {
+    const h = handlers({ openDesignSystem: vi.fn() })
+    const items = buildRootActionItems(h)
+    const byValue = new Map(items.map((item) => [item.value, item]))
+
+    await asAction(byValue.get('action:pull-requests')).run()
+    await asAction(byValue.get('action:settings')).run()
+    await asAction(byValue.get('action:toggle-sidebar')).run()
+    await asAction(byValue.get('action:toggle-right-panel')).run()
+    await asAction(byValue.get('action:design-system')).run()
+
+    expect(h.goToPullRequests).toHaveBeenCalledTimes(1)
+    expect(h.openSettings).toHaveBeenCalledTimes(1)
+    expect(h.toggleSidebar).toHaveBeenCalledTimes(1)
+    expect(h.toggleRightPanel).toHaveBeenCalledTimes(1)
+    expect(h.openDesignSystem).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the add-project sources as a submenu', () => {
+    const addProject = asSubmenu(buildRootActionItems(handlers())[0])
+    expect(addProject.title).toBe('Add project')
+    expect(addProject.groups.map((group) => group.label)).toEqual(['Sources'])
+    expect(addProject.searchTerms).toEqual(expect.arrayContaining(['folder', 'clone', 'GitHub']))
+  })
+
+  it('switches appearance from a submenu that marks the current mode', async () => {
+    const h = handlers({ appearanceMode: 'light' })
+    const appearance = asSubmenu(buildRootActionItems(h).at(-1))
+    const items = appearance.groups.flatMap((group) => group.items)
+
+    expect(items.map((item) => item.value)).toEqual([
+      'appearance:system',
+      'appearance:light',
+      'appearance:dark'
+    ])
+    expect(items.map((item) => item.description ?? null)).toEqual([null, 'Current', null])
+
+    await asAction(items[2]).run()
+    expect(h.setAppearanceMode).toHaveBeenCalledWith('dark')
+  })
+})
+
+describe('buildAddProjectSourceGroups', () => {
+  it('lists local folder and Git URL first, then providers that need setup', () => {
+    const [sources] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
+    expect(sources?.value).toBe('sources')
+    expect(sources?.items.map((item) => item.title)).toEqual([
+      'Local folder',
+      'Git URL',
+      'GitHub repository',
+      'GitLab repository',
+      'Bitbucket repository',
+      'Azure DevOps repository',
+      'Forgejo / Gitea repository'
+    ])
+    expect(ADD_PROJECT_PROVIDER_SOURCES.map((source) => source.id)).toEqual([
+      'github',
+      'gitlab',
+      'bitbucket',
+      'azure-devops',
+      'forgejo'
+    ])
+  })
+
+  it('keeps local and URL sources selectable and open in the palette', () => {
+    const [sources] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
+    const [local, url] = (sources?.items ?? []).map(asAction)
+    expect(local?.disabled).toBeFalsy()
+    expect(local?.keepOpen).toBe(true)
+    expect(local?.description).toBe('Browse a folder on disk')
+    expect(url?.disabled).toBeFalsy()
+    expect(url?.keepOpen).toBe(true)
+    expect(url?.description).toBe('Clone from a remote URL')
+  })
+
+  it('runs local and URL handlers when provided and does nothing otherwise', async () => {
+    const onLocalFolder = vi.fn()
+    const onGitUrl = vi.fn()
+    const [wired] = buildAddProjectSourceGroups({
+      onSetupProvider: vi.fn(),
+      onLocalFolder,
+      onGitUrl
+    })
+    await asAction(wired?.items[0]).run()
+    await asAction(wired?.items[1]).run()
+    expect(onLocalFolder).toHaveBeenCalledTimes(1)
+    expect(onGitUrl).toHaveBeenCalledTimes(1)
+
+    const [unwired] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
+    await expect(asAction(unwired?.items[0]).run()).resolves.toBeUndefined()
+  })
+
+  it('disables provider rows behind a Setup Required button', () => {
+    const [sources] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
+    const providers = (sources?.items ?? []).slice(2)
+    expect(providers).toHaveLength(5)
+    for (const provider of providers) {
+      expect(provider.disabled).toBe(true)
+      expect(provider.value).toMatch(/:not-ready$/)
+      expect(provider.searchTerms).toContain('setup required')
+      expect(provider.titleTrailingContent).toBeTruthy()
+    }
+    expect(providers[0]?.description).toBe('Clone GitHub owner/repo')
+    expect(providers[3]?.description).toBe('Clone Azure DevOps project/repository')
+  })
+})

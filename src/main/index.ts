@@ -1,20 +1,30 @@
-import { app, shell, BrowserWindow } from 'electron'
+import { app, shell, BrowserWindow, nativeTheme } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { DEFAULT_DARK_CANVAS_HEX } from '@shared/theme/themePalettes'
+import { IPC_CHANNELS } from '@shared/contracts'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
+
+// Keeps the native background and the Windows/Linux controls overlay in step
+// with the system appearance (and with the renderer's theme source, which
+// drives nativeTheme.shouldUseDarkColors).
+function syncWindowAppearance(window: BrowserWindow): void {
+  if (window.isDestroyed()) return
+  const { backgroundColor, titleBarOverlay } = getWindowAppearance(
+    nativeTheme.shouldUseDarkColors,
+    process.platform
+  )
+  window.setBackgroundColor(backgroundColor)
+  if (titleBarOverlay) {
+    window.setTitleBarOverlay(titleBarOverlay)
+  }
+}
 
 function createWindow(): void {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
-    width: 900,
-    height: 670,
-    show: false,
-    autoHideMenuBar: true,
-    // Default theme's dark canvas, oklch(0.22813 0.020366 307.469) -> #1f1a24,
-    // so the window never flashes white before the renderer paints.
-    backgroundColor: DEFAULT_DARK_CANVAS_HEX,
+    ...getMainWindowChromeOptions(nativeTheme.shouldUseDarkColors, process.platform),
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -25,6 +35,13 @@ function createWindow(): void {
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
   })
+
+  const sendFullscreenState = (fullscreen: boolean): void => {
+    if (mainWindow.isDestroyed()) return
+    mainWindow.webContents.send(IPC_CHANNELS.windowFullscreenStateChanged, fullscreen)
+  }
+  mainWindow.on('enter-full-screen', () => sendFullscreenState(true))
+  mainWindow.on('leave-full-screen', () => sendFullscreenState(false))
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
@@ -55,6 +72,12 @@ app.whenReady().then(() => {
   })
 
   registerIpcHandlers()
+
+  nativeTheme.on('updated', () => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      syncWindowAppearance(window)
+    }
+  })
 
   createWindow()
 
