@@ -343,6 +343,23 @@ describe('createProjectCloneTracker', () => {
     ).rejects.toThrow('Enter a Git clone URL.')
   })
 
+  it('claims the destination while a retry prepares it, so a new clone cannot race it', async () => {
+    const clones = tracker()
+    await clones.start({ remoteUrl: 'octocat/app', parentPath: join(root, 'projects') })
+    ;(await waitForRun()).exit(128)
+    await clones.whenSettled('clone-1')
+
+    const racingStart = clones.start({ remoteUrl: 'other/app', parentPath: join(root, 'projects') })
+    const retry = clones.retry('clone-1')
+
+    await expect(racingStart).rejects.toThrow(
+      'A clone into this destination is already in progress.'
+    )
+    await expect(retry).resolves.toBe(true)
+    await waitForRun(2)
+    expect(runs).toHaveLength(2)
+  })
+
   it('refuses a second clone into a destination that is being cloned', async () => {
     const clones = tracker()
     await clones.start({ remoteUrl: 'octocat/app', parentPath: join(root, 'projects') })

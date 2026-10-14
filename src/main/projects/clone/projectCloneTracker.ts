@@ -407,12 +407,19 @@ export function createProjectCloneTracker(
       tracked.busy = true
       try {
         if (!tracked.cloned) {
-          if (isDestinationTaken(tracked.snapshot.destinationPath)) {
+          const destinationPath = tracked.snapshot.destinationPath
+          if (isDestinationTaken(destinationPath)) {
             throw new Error('A clone into this destination is already in progress.')
           }
-          ;({ existedBefore: tracked.existedBefore } = await prepareCloneDestination(
-            tracked.snapshot.destinationPath
-          ))
+          // Claim it like start() does, so a new clone cannot slip in while
+          // the destination is being prepared.
+          claimedDestinations.add(destinationPath)
+          try {
+            ;({ existedBefore: tracked.existedBefore } =
+              await prepareCloneDestination(destinationPath))
+          } finally {
+            claimedDestinations.delete(destinationPath)
+          }
         }
         clearRetention(cloneId)
         tracked.cancelRequested = false
