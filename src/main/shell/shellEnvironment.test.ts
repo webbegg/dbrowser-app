@@ -255,9 +255,7 @@ describe('installShellEnvironment', () => {
 
     await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
 
-    expect(env.PATH).toBe(
-      '/usr/bin:/bin:/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin'
-    )
+    expect(env.PATH).toBe('/usr/bin:/bin:/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin')
   })
 
   it('does not append fallback directories when the login shell returns a PATH', async () => {
