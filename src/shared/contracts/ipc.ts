@@ -13,6 +13,7 @@ import type {
   CreateNewProjectResult,
   Project
 } from './project'
+import type { ProjectCloneSnapshot, ProjectCloneStartInput } from './projectClone'
 import type { ServerProvider } from './provider'
 import type { ClientSettings } from './settings'
 
@@ -32,6 +33,12 @@ export const IPC_CHANNELS = {
   openProject: 'desktop:open-project',
   revealProject: 'desktop:reveal-project',
   projectsChanged: 'desktop:projects-changed',
+  startProjectClone: 'desktop:start-project-clone',
+  cancelProjectClone: 'desktop:cancel-project-clone',
+  retryProjectClone: 'desktop:retry-project-clone',
+  dismissProjectClone: 'desktop:dismiss-project-clone',
+  listProjectClones: 'desktop:list-project-clones',
+  projectClonesChanged: 'desktop:project-clones-changed',
   browseFilesystem: 'desktop:browse-filesystem',
   pickFolder: 'desktop:pick-folder'
 } as const
@@ -93,6 +100,23 @@ export interface DesktopBridge {
   revealProject: (projectId: string) => Promise<void>
   /** Pushed after every project list change; returns the unsubscribe function. */
   onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
+  /**
+   * Validates a Git URL and its destination (`<parentPath>/<repo>`, which must
+   * not exist or be an empty directory) and starts cloning in the background;
+   * rejects before cloning when either is unusable. The project is added once
+   * the clone succeeds (the snapshot's `projectId`).
+   */
+  startProjectClone: (input: ProjectCloneStartInput) => Promise<ProjectCloneSnapshot>
+  /** Ends a running clone and removes its partial checkout; `false` when not running. */
+  cancelProjectClone: (cloneId: string) => Promise<boolean>
+  /** Re-runs a failed or cancelled clone with the same request; `false` otherwise. */
+  retryProjectClone: (cloneId: string) => Promise<boolean>
+  /** Forgets a clone that is not running; `false` otherwise. */
+  dismissProjectClone: (cloneId: string) => Promise<boolean>
+  /** Every tracked clone (running, recently done, failed or cancelled). */
+  listProjectClones: () => Promise<ProjectCloneSnapshot[]>
+  /** Pushed after every clone change (progress is throttled); returns the unsubscribe function. */
+  onProjectClonesChanged: (listener: (clones: ProjectCloneSnapshot[]) => void) => () => void
   /** Lists the child directories of a typed path for the add-project folder browser. */
   browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
   /** Opens the native folder picker; resolves `null` when cancelled. */

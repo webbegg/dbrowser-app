@@ -10,10 +10,13 @@ import {
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type PickFolderOptions,
-  type Project
+  type Project,
+  type ProjectCloneSnapshot,
+  type ProjectCloneStartInput
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
+import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
@@ -22,6 +25,7 @@ export interface IpcHandlerDependencies {
   readonly settingsStore: SettingsStore
   readonly providerRegistry: ProviderRegistry
   readonly projectService: ProjectService
+  readonly projectCloneTracker: ProjectCloneTracker
   readonly browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
   /** Opens the native folder picker attached to `owner` (when given). */
   readonly pickFolder: (
@@ -38,6 +42,24 @@ function requireProjectId(value: unknown): string {
     throw new TypeError('Invalid project id')
   }
   return value
+}
+
+function requireCloneId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError('Invalid clone id')
+  }
+  return value
+}
+
+function decodeCloneStartInput(value: unknown): ProjectCloneStartInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid clone input')
+  }
+  const { remoteUrl, parentPath } = value as Record<string, unknown>
+  if (typeof remoteUrl !== 'string' || typeof parentPath !== 'string') {
+    throw new TypeError('Invalid clone input')
+  }
+  return { remoteUrl, parentPath }
 }
 
 function decodeBrowseInput(value: unknown): FilesystemBrowseInput {
@@ -163,6 +185,37 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     for (const window of BrowserWindow.getAllWindows()) {
       if (window.isDestroyed()) continue
       window.webContents.send(IPC_CHANNELS.projectsChanged, projects)
+    }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.startProjectClone,
+    (_event, input: unknown): Promise<ProjectCloneSnapshot> =>
+      deps.projectCloneTracker.start(decodeCloneStartInput(input))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.cancelProjectClone, (_event, cloneId: unknown): Promise<boolean> =>
+    deps.projectCloneTracker.cancel(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.retryProjectClone, (_event, cloneId: unknown): Promise<boolean> =>
+    deps.projectCloneTracker.retry(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.dismissProjectClone, (_event, cloneId: unknown): boolean =>
+    deps.projectCloneTracker.dismiss(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.listProjectClones, (): ProjectCloneSnapshot[] =>
+    deps.projectCloneTracker.list()
+  )
+
+  // Clones run detached from the window that started them; every window
+  // follows them (the tracker throttles progress).
+  deps.projectCloneTracker.subscribe((clones) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.projectClonesChanged, clones)
     }
   })
 

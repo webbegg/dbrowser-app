@@ -6,6 +6,7 @@ import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
@@ -30,6 +31,13 @@ const settingsStore = createSettingsStore({ directory: app.getPath('userData') }
 const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
+  gitReady: shellEnvironmentReady
+})
+
+const projectCloneTracker = createProjectCloneTracker({
+  // The project is added (deduped, persisted, pushed to windows) once git succeeds.
+  addProject: (workspaceRoot) => projectService.addProject(workspaceRoot),
+  // Clones run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady
 })
 
@@ -120,6 +128,7 @@ app.whenReady().then(async () => {
     settingsStore,
     providerRegistry,
     projectService,
+    projectCloneTracker,
     browseFilesystem: (input) => browseWorkspaceEntries(input),
     pickFolder: (options, owner) =>
       pickFolder({
@@ -152,6 +161,11 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
+})
+
+// A running `git clone` would outlive the app; end it (git removes its partial checkout).
+app.on('will-quit', () => {
+  projectCloneTracker.dispose()
 })
 
 // In this file you can include the rest of your app's specific main process

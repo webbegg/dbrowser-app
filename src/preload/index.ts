@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { IPC_CHANNELS, type DesktopBridge, type Project } from '@shared/contracts'
+import {
+  IPC_CHANNELS,
+  type DesktopBridge,
+  type Project,
+  type ProjectCloneSnapshot
+} from '@shared/contracts'
 
 const bridge: DesktopBridge = {
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getAppInfo),
@@ -33,6 +38,20 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.projectsChanged, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.projectsChanged, handler)
+    }
+  },
+  startProjectClone: (input) => ipcRenderer.invoke(IPC_CHANNELS.startProjectClone, input),
+  cancelProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.cancelProjectClone, cloneId),
+  retryProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.retryProjectClone, cloneId),
+  dismissProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.dismissProjectClone, cloneId),
+  listProjectClones: () => ipcRenderer.invoke(IPC_CHANNELS.listProjectClones),
+  onProjectClonesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, clones: ProjectCloneSnapshot[]): void => {
+      listener(clones)
+    }
+    ipcRenderer.on(IPC_CHANNELS.projectClonesChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.projectClonesChanged, handler)
     }
   },
   browseFilesystem: (input) => ipcRenderer.invoke(IPC_CHANNELS.browseFilesystem, input),
