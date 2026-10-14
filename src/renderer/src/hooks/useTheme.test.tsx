@@ -74,6 +74,15 @@ describe('useTheme', () => {
     expect(document.documentElement.dataset.themeId).toBe('ocean')
   })
 
+  it('replaces the pre-paint inline text color when the appearance changes', async () => {
+    await renderHook()
+    document.documentElement.style.color = 'rgb(1, 2, 3)'
+    await act(async () => {
+      latest?.setAppearanceMode('light')
+    })
+    expect(document.documentElement.style.color).not.toBe('rgb(1, 2, 3)')
+  })
+
   it('syncs the appearance mode to the native shell through the desktop bridge', async () => {
     const setThemeSource = vi.fn().mockResolvedValue(undefined)
     Object.assign(window, { desktopBridge: { setThemeSource } })

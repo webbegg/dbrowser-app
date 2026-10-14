@@ -122,10 +122,12 @@ function applyTheme(snapshot: ThemeSnapshot, { suppressTransitions = false } = {
   if (suppressTransitions) root.classList.add('no-transitions')
   applyThemePalette(theme, resolvedTheme, root)
   root.classList.toggle('dark', resolvedTheme === 'dark')
-  // The pre-paint script set an inline background; keep it on the active chrome color.
+  // The pre-paint script set an inline background and text color; keep both on the active palette.
   const palette = getBuiltInTheme(theme)
-  const chrome = palette ? getThemeColorsForAppearance(palette, resolvedTheme)?.chrome : null
-  if (chrome) root.style.backgroundColor = chrome
+  const colors = palette ? getThemeColorsForAppearance(palette, resolvedTheme) : null
+  if (colors?.chrome) root.style.backgroundColor = colors.chrome
+  root.style.removeProperty('color')
+  if (colors?.text) root.style.color = colors.text
   lastAppliedTheme = { theme, resolvedTheme }
   syncDesktopTheme(appearanceMode)
 
