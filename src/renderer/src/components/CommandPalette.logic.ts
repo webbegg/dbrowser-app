@@ -1,16 +1,33 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * Command palette view model: open state, items, groups, view stack entries,
- * rows and all-words filtering. Upstream thread, browse, file-picker and
- * content-search pieces are not ported; projects take the place of threads.
+ * rows, all-words filtering and the folder-browse groups. Upstream thread,
+ * file-picker and content-search pieces are not ported; projects take the
+ * place of threads.
  */
 import type { ReactNode } from 'react'
 
+import type { FilesystemBrowseEntry } from '@shared/contracts/filesystem'
+import { filterFilesystemBrowseEntries } from '@shared/filesystemBrowse'
 import type { KeybindingCommand } from '@shared/keybindings'
 import { normalizeSearchText } from '@renderer/lib/utils'
 
 export const ITEM_ICON_CLASS = 'size-4 text-icon-muted'
 export const ADDON_ICON_CLASS = 'size-4'
+
+/** End padding that keeps typed text clear of the browse submit button over the input. */
+export function browseInputEndPaddingClass(input: {
+  readonly willCreateProjectPath: boolean
+  readonly hasHighlightedBrowseItem: boolean
+}): string {
+  if (input.willCreateProjectPath) {
+    return '*:data-[slot=autocomplete-input]:pe-38!'
+  }
+  if (input.hasHighlightedBrowseItem) {
+    return '*:data-[slot=autocomplete-input]:pe-30!'
+  }
+  return '*:data-[slot=autocomplete-input]:pe-24!'
+}
 
 export type CommandPaletteOpenIntent =
   { readonly kind: 'add-project' } | { readonly kind: 'search'; readonly query: string }
@@ -153,7 +170,7 @@ export function findHighlightedCommandPaletteItem(
   return null
 }
 
-export type CommandPaletteMode = 'root' | 'submenu'
+export type CommandPaletteMode = 'root' | 'root-browse' | 'submenu' | 'submenu-browse'
 
 function rankSearchFieldMatch(
   field: string,
@@ -276,10 +293,81 @@ export function filterCommandPaletteGroups(input: {
   })
 }
 
+export function buildBrowseGroups(input: {
+  browseEntries: ReadonlyArray<FilesystemBrowseEntry>
+  browseQuery: string
+  canBrowseUp: boolean
+  upIcon: ReactNode
+  directoryIcon: ReactNode
+  browseUp: () => void | Promise<void>
+  browseTo: (name: string) => void | Promise<void>
+}): CommandPaletteGroup[] {
+  const items: CommandPaletteActionItem[] = []
+
+  if (input.canBrowseUp) {
+    items.push({
+      kind: 'action',
+      value: 'browse:up',
+      searchTerms: [input.browseQuery, '..'],
+      title: '..',
+      icon: input.upIcon,
+      keepOpen: true,
+      run: async () => {
+        await input.browseUp()
+      }
+    })
+  }
+
+  for (const entry of input.browseEntries) {
+    items.push({
+      kind: 'action',
+      value: `browse:${entry.fullPath}`,
+      searchTerms: [input.browseQuery, entry.fullPath, entry.name],
+      title: entry.name,
+      icon: input.directoryIcon,
+      keepOpen: true,
+      run: async () => {
+        await input.browseTo(entry.name)
+      }
+    })
+  }
+
+  return [{ value: 'directories', label: 'Directories', items }]
+}
+
+/**
+ * Browse filtering for a destination whose folder name stays pinned to the
+ * end of the path (the clone flow): typing the pinned name keeps its sibling
+ * folders visible, and an existing pinned folder still counts as exact.
+ */
+export function filterPinnedBrowseEntries(input: {
+  browseEntries: ReadonlyArray<FilesystemBrowseEntry>
+  filterQuery: string
+  pinnedDirectoryName: string
+  caseSensitive: boolean
+}): ReturnType<typeof filterFilesystemBrowseEntries> {
+  const namesMatch = (left: string, right: string): boolean =>
+    input.caseSensitive ? left === right : left.toLowerCase() === right.toLowerCase()
+  const visibleFilterQuery = namesMatch(input.filterQuery, input.pinnedDirectoryName)
+    ? ''
+    : input.filterQuery
+  const { visibleEntries } = filterFilesystemBrowseEntries(input.browseEntries, visibleFilterQuery)
+  const exactEntry =
+    input.filterQuery.length > 0
+      ? (input.browseEntries.find((entry) => namesMatch(entry.name, input.filterQuery)) ?? null)
+      : null
+  return { visibleEntries, exactEntry }
+}
+
 export function getCommandPaletteMode(input: {
   currentView: CommandPaletteView | null
+  /** Whether the query is a filesystem path; upstream requires it, here it defaults to false. */
+  isBrowsing?: boolean
 }): CommandPaletteMode {
-  return input.currentView ? 'submenu' : 'root'
+  if (input.currentView) {
+    return input.isBrowsing ? 'submenu-browse' : 'submenu'
+  }
+  return input.isBrowsing ? 'root-browse' : 'root'
 }
 
 export function buildRootGroups(input: {
@@ -300,7 +388,11 @@ export function getCommandPaletteInputPlaceholder(mode: CommandPaletteMode): str
   switch (mode) {
     case 'root':
       return 'Search commands and projects...'
+    case 'root-browse':
+      return 'Enter project path (e.g. ~/projects/my-app)'
     case 'submenu':
       return 'Search...'
+    case 'submenu-browse':
+      return 'Enter path (e.g. ~/projects/my-app)'
   }
 }
