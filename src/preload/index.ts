@@ -14,7 +14,12 @@ const bridge: DesktopBridge = {
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.windowFullscreenStateChanged, handler)
     }
-  }
+  },
+  getClientSettings: () => ipcRenderer.invoke(IPC_CHANNELS.getClientSettings),
+  setOnboardingCompleted: (completed) =>
+    ipcRenderer.invoke(IPC_CHANNELS.setOnboardingCompleted, completed),
+  getProviders: () => ipcRenderer.invoke(IPC_CHANNELS.getProviders),
+  refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders)
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

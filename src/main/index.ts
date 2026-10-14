@@ -4,7 +4,31 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { checkClaudeProviderStatus } from './providers/claudeProvider'
+import { checkCodexProviderStatus } from './providers/codexProvider'
+import { createProviderRegistry } from './providers/providerRegistry'
+import { createSettingsStore } from './settings/settingsStore'
+import { installShellEnvironment } from './shell/shellEnvironment'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
+
+// Repair PATH from the login shell before the first provider probe. It runs in
+// the background: window creation never waits for it, only the probes do.
+const shellEnvironmentReady = installShellEnvironment({
+  env: process.env,
+  platform: process.platform
+}).catch((cause: unknown) => {
+  console.warn('Could not read the login shell environment.', cause)
+})
+
+const settingsStore = createSettingsStore({ directory: app.getPath('userData') })
+
+const providerRegistry = createProviderRegistry({
+  ready: shellEnvironmentReady,
+  probes: {
+    claudeAgent: () => checkClaudeProviderStatus(),
+    codex: () => checkCodexProviderStatus({ clientVersion: app.getVersion() })
+  }
+})
 
 // Keeps the native background and the Windows/Linux controls overlay in step
 // with the system appearance (and with the renderer's theme source, which
@@ -17,7 +41,12 @@ function syncWindowAppearance(window: BrowserWindow): void {
   )
   window.setBackgroundColor(backgroundColor)
   if (titleBarOverlay) {
-    window.setTitleBarOverlay(titleBarOverlay)
+    try {
+      window.setTitleBarOverlay(titleBarOverlay)
+    } catch (cause) {
+      // Throws on windows created without a titleBarOverlay.
+      console.warn('Could not update the title bar overlay.', cause)
+    }
   }
 }
 
@@ -60,7 +89,7 @@ function createWindow(): void {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
@@ -71,7 +100,12 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  registerIpcHandlers()
+  // Apply the last appearance before the window exists so its native
+  // background matches the renderer's first paint.
+  const settings = await settingsStore.load()
+  nativeTheme.themeSource = settings.appearanceMode
+
+  registerIpcHandlers({ settingsStore, providerRegistry })
 
   nativeTheme.on('updated', () => {
     for (const window of BrowserWindow.getAllWindows()) {

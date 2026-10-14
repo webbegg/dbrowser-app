@@ -6,11 +6,18 @@
  * convention of the upstream desktop IPC channels.
  */
 
+import type { ServerProvider } from './provider'
+import type { ClientSettings } from './settings'
+
 export const IPC_CHANNELS = {
   getAppInfo: 'desktop:get-app-info',
   setThemeSource: 'desktop:set-theme-source',
   getWindowFullscreenState: 'desktop:get-window-fullscreen-state',
-  windowFullscreenStateChanged: 'desktop:window-fullscreen-state-changed'
+  windowFullscreenStateChanged: 'desktop:window-fullscreen-state-changed',
+  getClientSettings: 'desktop:get-client-settings',
+  setOnboardingCompleted: 'desktop:set-onboarding-completed',
+  getProviders: 'desktop:get-providers',
+  refreshProviders: 'desktop:refresh-providers'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -40,4 +47,12 @@ export interface DesktopBridge {
   getWindowFullscreenState: () => boolean
   /** Subscribes to fullscreen changes; returns the unsubscribe function. */
   onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => () => void
+  /** Settings persisted by the main process in `<userData>/settings.json`. */
+  getClientSettings: () => Promise<ClientSettings>
+  /** Marks onboarding finished (`true`, stamps the current time) or resets it (`false`). */
+  setOnboardingCompleted: (completed: boolean) => Promise<ClientSettings>
+  /** Last provider snapshots; probes the providers that have none or were not installed. */
+  getProviders: () => Promise<ServerProvider[]>
+  /** Re-probes every provider. */
+  refreshProviders: () => Promise<ServerProvider[]>
 }
