@@ -2,6 +2,7 @@ import { app, shell, BrowserWindow } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import { DEFAULT_DARK_CANVAS_HEX } from '@shared/theme/themePalettes'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 
 function createWindow(): void {
@@ -11,6 +12,9 @@ function createWindow(): void {
     height: 670,
     show: false,
     autoHideMenuBar: true,
+    // Default theme's dark canvas, oklch(0.22813 0.020366 307.469) -> #1f1a24,
+    // so the window never flashes white before the renderer paints.
+    backgroundColor: DEFAULT_DARK_CANVAS_HEX,
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

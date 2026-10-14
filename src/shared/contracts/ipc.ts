@@ -1,12 +1,14 @@
+// Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * IPC contract shared by the main process, the preload script and the renderer.
  *
  * Channel names use the `desktop:` prefix and kebab-case, following the naming
- * convention of t3code's desktop IPC channels (MIT, see LICENSES/t3code-MIT.txt).
+ * convention of the upstream desktop IPC channels.
  */
 
 export const IPC_CHANNELS = {
-  getAppInfo: 'desktop:get-app-info'
+  getAppInfo: 'desktop:get-app-info',
+  setThemeSource: 'desktop:set-theme-source'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -18,9 +20,18 @@ export interface AppInfo {
   electronVersion: string
 }
 
+/** Values accepted by Electron's `nativeTheme.themeSource`. */
+export type ThemeSource = 'system' | 'light' | 'dark'
+
+export function isThemeSource(value: unknown): value is ThemeSource {
+  return value === 'system' || value === 'light' || value === 'dark'
+}
+
 /**
  * API exposed to the renderer as `window.desktopBridge` by the preload script.
  */
 export interface DesktopBridge {
   getAppInfo: () => Promise<AppInfo>
+  /** Syncs native UI (menus, dialogs, scrollbars) with the renderer's appearance mode. */
+  setThemeSource: (source: ThemeSource) => Promise<void>
 }

@@ -1,13 +1,131 @@
 <!doctype html>
-<html>
+<!-- Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt. -->
+<!-- The pre-paint theme script below is adapted from the upstream index.html. -->
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>Electron</title>
+    <title>dbrowser</title>
     <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <!-- The sha256 source allows only the inline pre-paint theme script below.
+         Editing that script changes its hash: update it here (themeBoot.test.ts checks it). -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+      content="default-src 'self'; script-src 'self' 'sha256-dtv+iSUNB3Nk9AiUFXNYhcj2D2zhZIHAkMKr/S8Wr/A='; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     />
+    <script>
+      ;(() => {
+        // Applies `.dark`, the theme id and the canvas/chrome/text colors before
+        // first paint. Mirrors src/renderer/src/lib/themePalette.ts and the
+        // built-in palettes in src/shared/theme/themePalettes.ts.
+        const THEME_STORAGE_KEY = 'dbrowser:theme'
+        const THEME_APPEARANCE_MODE_STORAGE_KEY = 'dbrowser:theme-appearance-mode'
+        const DEFAULT_THEME_ID = 'plum'
+        const DEFAULT_APPEARANCE_MODE = 'dark'
+        // [canvas, chrome, text] per theme and appearance.
+        const PALETTES = {
+          plum: {
+            light: [
+              'oklch(0.982446 0.010114 325.653)',
+              'oklch(0.982446 0.010114 325.653)',
+              'oklch(0.325698 0.116116 325.037)'
+            ],
+            dark: [
+              'oklch(0.22813 0.020366 307.469)',
+              'oklch(0.22813 0.020366 307.469)',
+              'oklch(0.980735 0.004092 301.426)'
+            ]
+          },
+          grove: {
+            light: [
+              'oklch(0.972369 0.005497 157.15)',
+              'oklch(0.972369 0.005497 157.15)',
+              'oklch(0.222003 0.03479 328.979)'
+            ],
+            dark: [
+              'oklch(0.260865 0.02152 162.75)',
+              'oklch(0.260865 0.02152 162.75)',
+              'oklch(0.990339 0.008411 325.64)'
+            ]
+          },
+          ocean: {
+            light: [
+              'oklch(0.974199 0.002856 241.597)',
+              'oklch(0.974199 0.002856 241.597)',
+              'oklch(0.222003 0.03479 328.979)'
+            ],
+            dark: [
+              'oklch(0.242641 0.024125 250.573)',
+              'oklch(0.242641 0.024125 250.573)',
+              'oklch(0.990339 0.008411 325.64)'
+            ]
+          },
+          ember: {
+            light: [
+              'oklch(0.976527 0.002685 60.725)',
+              'oklch(0.976527 0.002685 60.725)',
+              'oklch(0.222003 0.03479 328.979)'
+            ],
+            dark: [
+              'oklch(0.245899 0.019144 42.044)',
+              'oklch(0.245899 0.019144 42.044)',
+              'oklch(0.990339 0.008411 325.64)'
+            ]
+          },
+          iris: {
+            light: [
+              'oklch(0.976531 0.003855 303.226)',
+              'oklch(0.976531 0.003855 303.226)',
+              'oklch(0.222003 0.03479 328.979)'
+            ],
+            dark: [
+              'oklch(0.225975 0.031062 293.741)',
+              'oklch(0.225975 0.031062 293.741)',
+              'oklch(0.990339 0.008411 325.64)'
+            ]
+          }
+        }
+        const root = document.documentElement
+        const read = (key) => {
+          try {
+            return window.localStorage.getItem(key)
+          } catch {
+            return null
+          }
+        }
+        const prefersDark = () => {
+          try {
+            return window.matchMedia('(prefers-color-scheme: dark)').matches
+          } catch {
+            return true
+          }
+        }
+        const storedTheme = read(THEME_STORAGE_KEY)
+        const themeId = Object.hasOwn(PALETTES, storedTheme) ? storedTheme : DEFAULT_THEME_ID
+        const storedMode = read(THEME_APPEARANCE_MODE_STORAGE_KEY)
+        const mode =
+          storedMode === 'system' || storedMode === 'light' || storedMode === 'dark'
+            ? storedMode
+            : DEFAULT_APPEARANCE_MODE
+        const isDark = mode === 'system' ? prefersDark() : mode === 'dark'
+        const [canvas, chrome, text] = PALETTES[themeId][isDark ? 'dark' : 'light']
+        root.classList.toggle('dark', isDark)
+        root.dataset.themeId = themeId
+        root.style.setProperty('--app-theme-canvas', canvas)
+        root.style.setProperty('--app-theme-chrome', chrome)
+        root.style.setProperty('--app-theme-text', text)
+        root.style.backgroundColor = chrome
+        root.style.color = text
+      })()
+    </script>
+    <style>
+      html,
+      body,
+      #root {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+      }
+    </style>
   </head>
 
   <body>
