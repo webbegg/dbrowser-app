@@ -1,0 +1,517 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { MAX_TERMINAL_DIMENSION, type TerminalEvent } from '@shared/contracts/terminal'
+import type { PtyExit, PtyHandle, PtyHostSpawnOptions } from '../pty/ptyHostClient'
+import { MAX_PTY_DIMENSION } from '../pty/ptyHostProtocol'
+import { createTerminalService, type TerminalServiceOptions } from './terminalService'
+
+const NOW = new Date('2026-10-19T12:00:00.000Z')
+const ESC = '\u001b'
+
+class FakePty implements PtyHandle {
+  readonly writes: string[] = []
+  readonly resizes: Array<[number, number]> = []
+  readonly kills: Array<string | undefined> = []
+  /** Signals the fake process ignores (it keeps running). */
+  readonly ignoredSignals = new Set<string | undefined>()
+  private dataListeners = new Set<(data: string) => void>()
+  private exitListeners = new Set<(exit: PtyExit) => void>()
+  private exit: PtyExit | null = null
+
+  constructor(
+    readonly id: string,
+    readonly pid: number
+  ) {}
+
+  write(data: string): void {
+    this.writes.push(data)
+  }
+
+  resize(cols: number, rows: number): void {
+    this.resizes.push([cols, rows])
+  }
+
+  kill(signal?: string): void {
+    this.kills.push(signal)
+    if (!this.ignoredSignals.has(signal)) this.emitExit({ exitCode: 0, signal: 15 })
+  }
+
+  onData(listener: (data: string) => void): () => void {
+    this.dataListeners.add(listener)
+    return () => this.dataListeners.delete(listener)
+  }
+
+  onExit(listener: (exit: PtyExit) => void): () => void {
+    if (this.exit) {
+      listener(this.exit)
+      return () => {}
+    }
+    this.exitListeners.add(listener)
+    return () => this.exitListeners.delete(listener)
+  }
+
+  emitData(data: string): void {
+    for (const listener of this.dataListeners) listener(data)
+  }
+
+  emitExit(exit: PtyExit): void {
+    if (this.exit) return
+    this.exit = exit
+    for (const listener of this.exitListeners) listener(exit)
+  }
+}
+
+class FakePtyHost {
+  readonly requests: PtyHostSpawnOptions[] = []
+  readonly ptys: FakePty[] = []
+  failNext: Error | null = null
+
+  spawn = vi.fn(async (options: PtyHostSpawnOptions): Promise<PtyHandle> => {
+    this.requests.push(options)
+    if (this.failNext) {
+      const error = this.failNext
+      this.failNext = null
+      throw error
+    }
+    const pty = new FakePty(`pty-${this.ptys.length + 1}`, 1000 + this.ptys.length)
+    this.ptys.push(pty)
+    return pty
+  })
+}
+
+let host: FakePtyHost
+let events: TerminalEvent[]
+let nextId: number
+
+function setup(
+  overrides: Partial<TerminalServiceOptions> = {}
+): ReturnType<typeof createTerminalService> {
+  return createTerminalService({
+    ptyHost: host,
+    resolveProject: async (projectId) =>
+      projectId === 'project-1'
+        ? { workspaceRoot: '/repo/app' }
+        : projectId === 'project-2'
+          ? { workspaceRoot: '/repo/other' }
+          : null,
+    emit: (event) => events.push(event),
+    ready: Promise.resolve(),
+    baseEnv: () => ({ PATH: '/usr/bin', SHELL: '/bin/bash', VITE_PORT: '5173' }),
+    platform: 'linux',
+    fileExists: (path) => path === '/bin/bash',
+    now: () => NOW,
+    createId: () => `term-${nextId++}`,
+    ...overrides
+  })
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  host = new FakePtyHost()
+  events = []
+  nextId = 1
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('terminal contract bounds', () => {
+  it('accepts exactly the sizes the pty host accepts', () => {
+    expect(MAX_TERMINAL_DIMENSION).toBe(MAX_PTY_DIMENSION)
+  })
+})
+
+describe('createTerminalService', () => {
+  describe('open', () => {
+    it("spawns the shell in the project's folder with the terminal environment", async () => {
+      const service = setup()
+
+      const snapshot = await service.open({ projectId: 'project-1', cols: 120, rows: 30 })
+
+      expect(host.requests).toEqual([
+        {
+          file: '/bin/bash',
+          args: [],
+          cwd: '/repo/app',
+          env: {
+            PATH: '/usr/bin',
+            SHELL: '/bin/bash',
+            TERM: 'xterm-256color',
+            COLORTERM: 'truecolor',
+            BROWSER: 'none'
+          },
+          cols: 120,
+          rows: 30
+        }
+      ])
+      expect(snapshot).toEqual({
+        terminalId: 'term-1',
+        projectId: 'project-1',
+        status: 'running',
+        pid: 1000,
+        shell: '/bin/bash',
+        history: '',
+        exitCode: null,
+        signal: null,
+        createdAt: NOW.toISOString()
+      })
+    })
+
+    it('waits for the login-shell environment before every spawn', async () => {
+      let resolveReady: () => void = () => {}
+      const ready = new Promise<void>((resolve) => (resolveReady = resolve))
+      const service = setup({ ready })
+
+      const opening = service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(host.spawn).not.toHaveBeenCalled()
+
+      resolveReady()
+      await opening
+      expect(host.spawn).toHaveBeenCalledTimes(1)
+    })
+
+    it("applies the project's extra environment last", async () => {
+      const extraEnv = vi.fn(async () => ({ API_URL: 'http://localhost:4000', BROWSER: 'chrome' }))
+      const service = setup({ extraEnv })
+
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      expect(extraEnv).toHaveBeenCalledWith('project-1')
+      expect(host.requests[0]?.env).toMatchObject({
+        API_URL: 'http://localhost:4000',
+        BROWSER: 'chrome'
+      })
+    })
+
+    it('rejects an unknown project without spawning', async () => {
+      const service = setup()
+
+      await expect(service.open({ projectId: 'missing', cols: 80, rows: 24 })).rejects.toThrow(
+        'Project not found'
+      )
+      expect(host.spawn).not.toHaveBeenCalled()
+    })
+
+    it('rejects when the pty does not start, and lists nothing', async () => {
+      const service = setup()
+      host.failNext = new Error('posix_spawnp failed.')
+
+      await expect(service.open({ projectId: 'project-1', cols: 80, rows: 24 })).rejects.toThrow(
+        'posix_spawnp failed.'
+      )
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+
+    it('creates a session with the id the renderer chose', async () => {
+      const service = setup()
+
+      const snapshot = await service.open({
+        projectId: 'project-1',
+        terminalId: 'tab-a',
+        cols: 80,
+        rows: 24
+      })
+
+      expect(snapshot.terminalId).toBe('tab-a')
+    })
+
+    it('attaches to an existing session: no new pty, resized, with its history', async () => {
+      const service = setup()
+      const first = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]?.emitData(`$ ls${ESC}[6n\r\nREADME.md\r\n`)
+
+      const attached = await service.open({
+        projectId: 'project-1',
+        terminalId: first.terminalId,
+        cols: 100,
+        rows: 40
+      })
+
+      expect(host.spawn).toHaveBeenCalledTimes(1)
+      expect(host.ptys[0]?.resizes).toEqual([[100, 40]])
+      expect(attached).toMatchObject({
+        terminalId: first.terminalId,
+        status: 'running',
+        history: '$ ls\r\nREADME.md\r\n'
+      })
+    })
+
+    it('emits pending output before answering an attach, so the snapshot covers it', async () => {
+      const service = setup()
+      const first = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]?.emitData('pending')
+
+      const attached = await service.open({
+        projectId: 'project-1',
+        terminalId: first.terminalId,
+        cols: 80,
+        rows: 24
+      })
+
+      expect(events).toEqual([{ type: 'output', terminalId: first.terminalId, data: 'pending' }])
+      expect(attached.history).toBe('pending')
+      await vi.runAllTimersAsync()
+      expect(events).toHaveLength(1)
+    })
+
+    it("refuses to attach to another project's terminal", async () => {
+      const service = setup()
+      const first = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      await expect(
+        service.open({ projectId: 'project-2', terminalId: first.terminalId, cols: 80, rows: 24 })
+      ).rejects.toThrow('The terminal belongs to another project.')
+    })
+
+    it('spawns once when the same new id is opened twice at the same time', async () => {
+      const service = setup()
+
+      const [a, b] = await Promise.all([
+        service.open({ projectId: 'project-1', terminalId: 'tab-a', cols: 80, rows: 24 }),
+        service.open({ projectId: 'project-1', terminalId: 'tab-a', cols: 80, rows: 24 })
+      ])
+
+      expect(host.spawn).toHaveBeenCalledTimes(1)
+      expect(a.terminalId).toBe('tab-a')
+      expect(b.terminalId).toBe('tab-a')
+    })
+  })
+
+  describe('output', () => {
+    it('coalesces output and emits it after the flush interval', async () => {
+      const service = setup({ outputFlushMs: 16 })
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      host.ptys[0]?.emitData('one ')
+      host.ptys[0]?.emitData('two')
+      await vi.advanceTimersByTimeAsync(15)
+      expect(events).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+
+      expect(events).toEqual([{ type: 'output', terminalId, data: 'one two' }])
+    })
+
+    it('emits at once when the pending output reaches the size threshold', async () => {
+      const service = setup({ outputFlushChars: 6 })
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      host.ptys[0]?.emitData('abc')
+      host.ptys[0]?.emitData('def')
+
+      expect(events).toEqual([{ type: 'output', terminalId, data: 'abcdef' }])
+    })
+
+    it('emits the last output before the exit', async () => {
+      const service = setup()
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      host.ptys[0]?.emitData('bye\r\n')
+      host.ptys[0]?.emitExit({ exitCode: 3, signal: null })
+
+      expect(events).toEqual([
+        { type: 'output', terminalId, data: 'bye\r\n' },
+        { type: 'exited', terminalId, exitCode: 3, signal: null }
+      ])
+    })
+
+    it('keeps live output unfiltered while the stored history drops queries', async () => {
+      const service = setup()
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      host.ptys[0]?.emitData(`${ESC}[c`)
+      await vi.runAllTimersAsync()
+
+      expect(events).toEqual([{ type: 'output', terminalId, data: `${ESC}[c` }])
+      const attached = await service.open({
+        projectId: 'project-1',
+        terminalId,
+        cols: 80,
+        rows: 24
+      })
+      expect(attached.history).toBe('')
+    })
+
+    it('caps the stored history', async () => {
+      const service = setup({ historyLimits: { maxLines: 2, maxBytes: 1_000 } })
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      host.ptys[0]?.emitData('1\n2\n3\n4\n')
+      const attached = await service.open({
+        projectId: 'project-1',
+        terminalId,
+        cols: 80,
+        rows: 24
+      })
+
+      expect(attached.history).toBe('3\n4\n')
+    })
+  })
+
+  describe('write and resize', () => {
+    it('forwards to a running session and reports unknown or exited ones', async () => {
+      const service = setup()
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      expect(service.write({ terminalId, data: 'ls\r' })).toBe(true)
+      expect(service.resize({ terminalId, cols: 90, rows: 30 })).toBe(true)
+      expect(service.write({ terminalId: 'missing', data: 'x' })).toBe(false)
+      host.ptys[0]?.emitExit({ exitCode: 0, signal: null })
+      expect(service.write({ terminalId, data: 'late' })).toBe(false)
+      expect(service.resize({ terminalId, cols: 10, rows: 10 })).toBe(false)
+
+      expect(host.ptys[0]?.writes).toEqual(['ls\r'])
+      expect(host.ptys[0]?.resizes).toEqual([[90, 30]])
+    })
+  })
+
+  describe('exit and close', () => {
+    it('keeps an exited session listed, with its history, until it is closed', async () => {
+      const service = setup()
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]?.emitData('done\r\n')
+      host.ptys[0]?.emitExit({ exitCode: 1, signal: null })
+
+      expect(service.list({ projectId: 'project-1' })).toEqual([
+        {
+          terminalId,
+          projectId: 'project-1',
+          status: 'exited',
+          pid: null,
+          shell: '/bin/bash',
+          exitCode: 1,
+          signal: null,
+          createdAt: NOW.toISOString()
+        }
+      ])
+      const attached = await service.open({
+        projectId: 'project-1',
+        terminalId,
+        cols: 80,
+        rows: 24
+      })
+      expect(attached).toMatchObject({ status: 'exited', history: 'done\r\n' })
+      expect(host.spawn).toHaveBeenCalledTimes(1)
+
+      await expect(service.close({ terminalId })).resolves.toBe(true)
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+      expect(host.ptys[0]?.kills).toEqual([])
+    })
+
+    it('answers false when closing an unknown terminal', async () => {
+      const service = setup()
+
+      await expect(service.close({ terminalId: 'missing' })).resolves.toBe(false)
+    })
+
+    it('ends a running session with SIGTERM and removes it', async () => {
+      const service = setup()
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      await expect(service.close({ terminalId })).resolves.toBe(true)
+
+      expect(host.ptys[0]?.kills).toEqual(['SIGTERM'])
+      expect(events.at(-1)).toEqual({ type: 'exited', terminalId, exitCode: 0, signal: 15 })
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+
+    it('escalates to SIGKILL when the process outlives the grace period', async () => {
+      const service = setup({ killGraceMs: 1_000 })
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]?.ignoredSignals.add('SIGTERM')
+
+      let closed = false
+      const closing = service.close({ terminalId }).then(() => (closed = true))
+      await vi.advanceTimersByTimeAsync(999)
+      expect(host.ptys[0]?.kills).toEqual(['SIGTERM'])
+      expect(closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await closing
+
+      expect(host.ptys[0]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+
+    it('gives up on a process that survives SIGKILL after another grace period', async () => {
+      const service = setup({ killGraceMs: 1_000 })
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]?.ignoredSignals.add('SIGTERM').add('SIGKILL')
+
+      const closing = service.close({ terminalId })
+      await vi.advanceTimersByTimeAsync(2_000)
+
+      await expect(closing).resolves.toBe(true)
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+
+    it('marks every session exited with an error when the pty host crashes', async () => {
+      const service = setup()
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      host.ptys[0]?.emitExit({
+        exitCode: null,
+        signal: null,
+        error: 'The pty host exited unexpectedly (code 9).'
+      })
+
+      expect(events).toEqual([
+        { type: 'error', terminalId, message: 'The pty host exited unexpectedly (code 9).' },
+        { type: 'exited', terminalId, exitCode: null, signal: null }
+      ])
+      expect(service.list({ projectId: 'project-1' })[0]).toMatchObject({
+        status: 'exited',
+        exitCode: null
+      })
+    })
+  })
+
+  describe('list', () => {
+    it("lists one project's sessions in creation order, without history", async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-2', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      const listed = service.list({ projectId: 'project-1' })
+
+      expect(listed.map((terminal) => terminal.terminalId)).toEqual(['term-1', 'term-3'])
+      expect(listed[0]).not.toHaveProperty('history')
+    })
+  })
+
+  describe('disposeAll', () => {
+    it('ends every running session, escalating as needed, and refuses new ones', async () => {
+      const service = setup({ killGraceMs: 1_000 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-2', cols: 80, rows: 24 })
+      host.ptys[1]?.ignoredSignals.add('SIGTERM')
+
+      const disposing = service.disposeAll()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await disposing
+
+      expect(host.ptys[0]?.kills).toEqual(['SIGTERM'])
+      expect(host.ptys[1]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
+      await expect(service.open({ projectId: 'project-1', cols: 80, rows: 24 })).rejects.toThrow(
+        'Terminals are shutting down.'
+      )
+    })
+
+    it('kills a pty that finishes spawning after dispose started', async () => {
+      let resolveReady: () => void = () => {}
+      const ready = new Promise<void>((resolve) => (resolveReady = resolve))
+      const service = setup({ ready })
+
+      const opening = service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      const rejection = expect(opening).rejects.toThrow('Terminals are shutting down.')
+      await vi.advanceTimersByTimeAsync(0)
+      const disposing = service.disposeAll()
+      resolveReady()
+      await rejection
+      await disposing
+
+      expect(host.ptys).toHaveLength(0)
+    })
+  })
+})

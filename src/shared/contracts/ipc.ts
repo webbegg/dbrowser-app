@@ -18,6 +18,16 @@ import type { ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
+import type {
+  TerminalCloseInput,
+  TerminalEvent,
+  TerminalListInput,
+  TerminalOpenInput,
+  TerminalResizeInput,
+  TerminalSnapshot,
+  TerminalSummary,
+  TerminalWriteInput
+} from './terminal'
 
 export const IPC_CHANNELS = {
   getAppInfo: 'desktop:get-app-info',
@@ -48,7 +58,13 @@ export const IPC_CHANNELS = {
   clearGitHubToken: 'desktop:clear-github-token',
   listPullRequests: 'desktop:list-pull-requests',
   refreshPullRequests: 'desktop:refresh-pull-requests',
-  openPullRequestUrl: 'desktop:open-pull-request-url'
+  openPullRequestUrl: 'desktop:open-pull-request-url',
+  terminalOpen: 'desktop:terminal-open',
+  terminalWrite: 'desktop:terminal-write',
+  terminalResize: 'desktop:terminal-resize',
+  terminalClose: 'desktop:terminal-close',
+  terminalList: 'desktop:terminal-list',
+  terminalEvent: 'desktop:terminal-event'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -150,4 +166,30 @@ export interface DesktopBridge {
   refreshPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
   /** Opens a pull request in the default browser; only `https://github.com/` URLs. */
   openPullRequestUrl: (url: string) => Promise<void>
+  /**
+   * Opens a shell in the project's folder, or re-attaches to `terminalId`
+   * when that session exists (no new shell; it is resized to `cols`/`rows`
+   * and its snapshot carries the retained output). Rejects for an unknown
+   * project, a terminal of another project, or a shell that fails to start.
+   */
+  openTerminal: (input: TerminalOpenInput) => Promise<TerminalSnapshot>
+  /**
+   * Types into a running terminal. Fire-and-forget (keystrokes are the hot
+   * path): malformed input and unknown or exited terminals are ignored.
+   */
+  writeTerminal: (input: TerminalWriteInput) => void
+  /** Resizes a running terminal; fire-and-forget like `writeTerminal`. */
+  resizeTerminal: (input: TerminalResizeInput) => void
+  /**
+   * Ends a terminal (SIGTERM, then SIGKILL after a second) and forgets it,
+   * history included; resolves `false` for an unknown terminal.
+   */
+  closeTerminal: (input: TerminalCloseInput) => Promise<boolean>
+  /**
+   * A project's terminals in creation order, without their history (open one
+   * to get it). Exited terminals stay listed until they are closed.
+   */
+  listTerminals: (input: TerminalListInput) => Promise<TerminalSummary[]>
+  /** Output, exit and error events of every terminal; returns the unsubscribe function. */
+  onTerminalEvent: (listener: (event: TerminalEvent) => void) => () => void
 }

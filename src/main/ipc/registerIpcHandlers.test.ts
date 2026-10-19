@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  listeners: new Map<string, (event: unknown, ...args: unknown[]) => void>(),
   nativeTheme: { themeSource: 'system' as string },
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: unknown } }>
 }))
@@ -14,7 +15,9 @@ vi.mock('electron', () => ({
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
       electron.handlers.set(channel, handler)
     },
-    on: vi.fn()
+    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+      electron.listeners.set(channel, listener)
+    }
   }
 }))
 
@@ -24,7 +27,8 @@ import {
   type ClientSettings,
   type GitHubAuthStatus,
   type Project,
-  type PullRequestListResponse
+  type PullRequestListResponse,
+  type TerminalSnapshot
 } from '@shared/contracts'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
@@ -34,6 +38,12 @@ import type { SettingsStore } from '../settings/settingsStore'
 import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
+
+function send(channel: string, ...args: unknown[]): void {
+  const listener = electron.listeners.get(channel)
+  if (!listener) throw new Error(`No listener for ${channel}`)
+  listener({}, ...args)
+}
 
 function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   const handler = electron.handlers.get(channel)
@@ -59,6 +69,19 @@ let deps: IpcHandlerDependencies
 let gitHubAuth: IpcHandlerDependencies['gitHubAuth']
 let pullRequests: IpcHandlerDependencies['pullRequests']
 let openExternal: IpcHandlerDependencies['openExternal']
+let terminals: IpcHandlerDependencies['terminals']
+
+const TERMINAL: TerminalSnapshot = {
+  terminalId: 'term-1',
+  projectId: PROJECT.id,
+  status: 'running',
+  pid: 42,
+  shell: '/bin/zsh',
+  history: '',
+  exitCode: null,
+  signal: null,
+  createdAt: NOW.toISOString()
+}
 
 const AUTH_STATUS: GitHubAuthStatus = { source: 'settings', login: 'bilal', canStoreToken: true }
 const LIST_RESPONSE: PullRequestListResponse = {
@@ -91,6 +114,7 @@ const CLONE: ProjectCloneSnapshot = {
 
 beforeEach(() => {
   electron.handlers.clear()
+  electron.listeners.clear()
   electron.nativeTheme.themeSource = 'system'
   updates = []
   const settingsStore: SettingsStore = {
@@ -138,7 +162,15 @@ beforeEach(() => {
   }
   pullRequests = { list: vi.fn(async () => LIST_RESPONSE) }
   openExternal = vi.fn(async () => undefined)
+  terminals = {
+    open: vi.fn(async () => TERMINAL),
+    write: vi.fn(() => true),
+    resize: vi.fn(() => true),
+    close: vi.fn(async () => true),
+    list: vi.fn(() => [])
+  }
   deps = {
+    terminals,
     settingsStore,
     gitHubAuth,
     pullRequests,
@@ -367,6 +399,44 @@ describe('registerIpcHandlers', () => {
       'Invalid pull request state'
     )
     await expect(invoke(IPC_CHANNELS.refreshPullRequests, null)).rejects.toThrow(TypeError)
+  })
+
+  it('opens, closes and lists terminals from checked input only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpen, { projectId: PROJECT.id, cols: 80, rows: 24, cwd: '/' })
+    ).resolves.toEqual(TERMINAL)
+    expect(terminals.open).toHaveBeenCalledWith({ projectId: PROJECT.id, cols: 80, rows: 24 })
+    await expect(invoke(IPC_CHANNELS.terminalClose, { terminalId: 'term-1' })).resolves.toBe(true)
+    expect(terminals.close).toHaveBeenCalledWith({ terminalId: 'term-1' })
+    await expect(invoke(IPC_CHANNELS.terminalList, { projectId: PROJECT.id })).resolves.toEqual([])
+    expect(terminals.list).toHaveBeenCalledWith({ projectId: PROJECT.id })
+
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpen, { projectId: PROJECT.id, cols: 0, rows: 24 })
+    ).rejects.toThrow('Invalid terminal open input')
+    await expect(invoke(IPC_CHANNELS.terminalClose, { terminalId: 3 })).rejects.toThrow(
+      'Invalid terminal close input'
+    )
+    await expect(invoke(IPC_CHANNELS.terminalList, null)).rejects.toThrow(
+      'Invalid terminal list input'
+    )
+    expect(terminals.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('forwards valid terminal writes and resizes and drops malformed ones', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    send(IPC_CHANNELS.terminalWrite, { terminalId: 'term-1', data: 'ls\r' })
+    send(IPC_CHANNELS.terminalResize, { terminalId: 'term-1', cols: 100, rows: 30 })
+    send(IPC_CHANNELS.terminalWrite, { terminalId: 'term-1', data: 7 })
+    send(IPC_CHANNELS.terminalResize, { terminalId: 'term-1', cols: 99_999, rows: 30 })
+
+    expect(terminals.write).toHaveBeenCalledTimes(1)
+    expect(terminals.write).toHaveBeenCalledWith({ terminalId: 'term-1', data: 'ls\r' })
+    expect(terminals.resize).toHaveBeenCalledTimes(1)
+    expect(terminals.resize).toHaveBeenCalledWith({ terminalId: 'term-1', cols: 100, rows: 30 })
+    expect(warn).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
   })
 
   it('opens only https://github.com/ pages in the browser', async () => {

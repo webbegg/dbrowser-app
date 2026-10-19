@@ -13,6 +13,8 @@ import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
 import { runCommand } from './providers/runCommand'
+import { createPtyHostClient } from './pty/ptyHostClient'
+import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
 import { installShellEnvironment } from './shell/shellEnvironment'
 import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
@@ -22,6 +24,7 @@ import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
 import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
+import { createTerminalService } from './terminal/terminalService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
 
@@ -83,6 +86,26 @@ const pullRequestService = createPullRequestService({
   }),
   client: gitHubClient,
   viewer: gitHubViewer
+})
+
+// Terminals. The pty host utility process is forked on the first spawn, so
+// the app pays nothing for it until a terminal opens.
+const ptyHost = createPtyHostClient({
+  fork: forkPtyHost,
+  onHostError: (message, id) => console.warn('pty host:', message, id ?? '')
+})
+const terminalService = createTerminalService({
+  ptyHost,
+  resolveProject: (projectId) => projectService.getProject(projectId),
+  // The shell gets the login-shell PATH like every other spawn.
+  ready: shellEnvironmentReady,
+  // Every window follows every terminal, like the other pushes.
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.terminalEvent, event)
+    }
+  }
 })
 
 const providerRegistry = createProviderRegistry({
@@ -183,7 +206,8 @@ app.whenReady().then(async () => {
     openPath: (path) => shell.openPath(path),
     gitHubAuth,
     pullRequests: pullRequestService,
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: (url) => shell.openExternal(url),
+    terminals: terminalService
   })
 
   nativeTheme.on('updated', () => {
@@ -213,6 +237,23 @@ app.on('window-all-closed', () => {
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
+})
+
+// Shells would outlive the app too. Quitting waits for them: the first
+// will-quit is cancelled, every terminal gets SIGTERM (SIGKILL after a grace
+// period), the pty host is killed, and the quit runs again.
+let terminalsStopped = false
+app.on('will-quit', (event) => {
+  if (terminalsStopped) return
+  terminalsStopped = true
+  event.preventDefault()
+  void terminalService
+    .disposeAll()
+    .catch((cause: unknown) => console.warn('Could not stop every terminal.', cause))
+    .finally(() => {
+      ptyHost.dispose()
+      app.quit()
+    })
 })
 
 // In this file you can include the rest of your app's specific main process

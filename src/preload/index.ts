@@ -3,7 +3,8 @@ import {
   IPC_CHANNELS,
   type DesktopBridge,
   type Project,
-  type ProjectCloneSnapshot
+  type ProjectCloneSnapshot,
+  type TerminalEvent
 } from '@shared/contracts'
 
 const bridge: DesktopBridge = {
@@ -61,7 +62,22 @@ const bridge: DesktopBridge = {
   clearGitHubToken: () => ipcRenderer.invoke(IPC_CHANNELS.clearGitHubToken),
   listPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.listPullRequests, input),
   refreshPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshPullRequests, input),
-  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url)
+  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url),
+  openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
+  // Fire-and-forget: keystrokes and resizes need no reply (see registerIpcHandlers).
+  writeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalWrite, input),
+  resizeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalResize, input),
+  closeTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalClose, input),
+  listTerminals: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalList, input),
+  onTerminalEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, terminalEvent: TerminalEvent): void => {
+      listener(terminalEvent)
+    }
+    ipcRenderer.on(IPC_CHANNELS.terminalEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.terminalEvent, handler)
+    }
+  }
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

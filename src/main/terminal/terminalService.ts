@@ -1,0 +1,334 @@
+// Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
+/**
+ * Terminal sessions of the projects, on top of the pty host client. Main
+ * owns every shell and its retained output; renderers open a session (or
+ * re-attach to one by id, getting its history to replay) and follow it
+ * through `TerminalEvent`s.
+ *
+ * - A shell starts in the project's folder, resolved here from the project
+ *   id (the renderer never passes a path or an environment), with the
+ *   terminal environment from `terminalEnv.ts`, once the login-shell PATH is
+ *   in.
+ * - Output is coalesced per session before it is emitted (16 ms, or at once
+ *   past 64 Ki characters) and is always emitted before the exit.
+ * - Closing a running session sends SIGTERM, then SIGKILL after a grace
+ *   period. A session whose shell exited stays listed, history included,
+ *   until it is closed.
+ *
+ * dbrowser changes from upstream: sessions are keyed by project instead of
+ * thread, history lives in memory only, and plain promises and timers
+ * replace Effect fibers.
+ */
+import { randomUUID } from 'node:crypto'
+
+import type {
+  TerminalCloseInput,
+  TerminalEvent,
+  TerminalListInput,
+  TerminalOpenInput,
+  TerminalResizeInput,
+  TerminalSnapshot,
+  TerminalSummary,
+  TerminalWriteInput
+} from '@shared/contracts/terminal'
+import type { PtyExit, PtyHandle, PtyHostClient } from '../pty/ptyHostClient'
+import { buildTerminalEnv, resolveTerminalShell } from './terminalEnv'
+import { TerminalHistory, type TerminalHistoryLimits } from './terminalHistory'
+
+export interface TerminalServiceOptions {
+  readonly ptyHost: Pick<PtyHostClient, 'spawn'>
+  /** The project's folder, or `null` for an unknown project. */
+  readonly resolveProject: (projectId: string) => Promise<{ readonly workspaceRoot: string } | null>
+  /** Receives every session event (main broadcasts them to the windows). */
+  readonly emit: (event: TerminalEvent) => void
+  /** Settles once PATH is repaired from the login shell; every spawn waits for it. */
+  readonly ready?: Promise<unknown>
+  /** The environment terminals start from; defaults to `process.env` at spawn time. */
+  readonly baseEnv?: () => NodeJS.ProcessEnv
+  readonly platform?: NodeJS.Platform
+  /** Checks shell candidates; defaults to `existsSync`. */
+  readonly fileExists?: (path: string) => boolean
+  /** A project's own variables, applied over everything else (env vars, T5). */
+  readonly extraEnv?: (
+    projectId: string
+  ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>
+  readonly now?: () => Date
+  readonly createId?: () => string
+  /** How long a signalled shell gets before the next step (SIGKILL, then giving up). */
+  readonly killGraceMs?: number
+  /** How long output is coalesced before it is emitted. */
+  readonly outputFlushMs?: number
+  /** Pending output of this many characters is emitted at once. */
+  readonly outputFlushChars?: number
+  readonly historyLimits?: TerminalHistoryLimits
+}
+
+export interface TerminalService {
+  /**
+   * Starts a shell for the project, or re-attaches to `terminalId` when that
+   * session exists (resized to the given size, history in the snapshot).
+   */
+  open(input: TerminalOpenInput): Promise<TerminalSnapshot>
+  /** `false` for an unknown or exited session. */
+  write(input: TerminalWriteInput): boolean
+  /** `false` for an unknown or exited session. */
+  resize(input: TerminalResizeInput): boolean
+  /** Ends the shell when it runs and forgets the session; `false` when unknown. */
+  close(input: TerminalCloseInput): Promise<boolean>
+  /** A project's sessions in creation order, without history. */
+  list(input: TerminalListInput): TerminalSummary[]
+  /** Ends every shell (app quit) and refuses new sessions; resolves once all ended or gave up. */
+  disposeAll(): Promise<void>
+}
+
+const DEFAULT_KILL_GRACE_MS = 1_000
+const DEFAULT_OUTPUT_FLUSH_MS = 16
+const DEFAULT_OUTPUT_FLUSH_CHARS = 64 * 1024
+/**
+ * Upstream keeps 5,000 lines / 8 MiB. dbrowser keeps the same line count but
+ * 2 MiB: the whole history crosses IPC and is replayed by xterm on every
+ * re-attach, and several terminals (plus a dev server) run per project.
+ */
+const DEFAULT_HISTORY_LIMITS: TerminalHistoryLimits = { maxLines: 5_000, maxBytes: 2 * 1024 * 1024 }
+
+interface TerminalSession {
+  readonly terminalId: string
+  readonly projectId: string
+  readonly shell: string
+  readonly createdAt: string
+  /** `null` once the shell exited. */
+  handle: PtyHandle | null
+  exitCode: number | null
+  signal: number | null
+  readonly history: TerminalHistory
+  /** Output not emitted yet. */
+  pendingOutput: string[]
+  pendingChars: number
+  flushTimer: ReturnType<typeof setTimeout> | null
+  readonly exited: Promise<void>
+  readonly markExited: () => void
+  /** The running close/dispose escalation, shared by concurrent callers. */
+  stopping: Promise<void> | null
+}
+
+export function createTerminalService(options: TerminalServiceOptions): TerminalService {
+  const { ptyHost, resolveProject, emit } = options
+  const ready = options.ready ?? Promise.resolve()
+  const baseEnv = options.baseEnv ?? (() => process.env)
+  const platform = options.platform ?? process.platform
+  const now = options.now ?? (() => new Date())
+  const createId = options.createId ?? (() => `term-${randomUUID()}`)
+  const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS
+  const outputFlushMs = options.outputFlushMs ?? DEFAULT_OUTPUT_FLUSH_MS
+  const outputFlushChars = options.outputFlushChars ?? DEFAULT_OUTPUT_FLUSH_CHARS
+  const historyLimits = options.historyLimits ?? DEFAULT_HISTORY_LIMITS
+  const sessions = new Map<string, TerminalSession>()
+  /** Sessions being created, so a second `open` of the same id waits instead of spawning. */
+  const opening = new Map<string, Promise<TerminalSnapshot>>()
+  let disposed = false
+
+  function summary(session: TerminalSession): TerminalSummary {
+    return {
+      terminalId: session.terminalId,
+      projectId: session.projectId,
+      status: session.handle ? 'running' : 'exited',
+      pid: session.handle?.pid ?? null,
+      shell: session.shell,
+      exitCode: session.exitCode,
+      signal: session.signal,
+      createdAt: session.createdAt
+    }
+  }
+
+  function snapshot(session: TerminalSession): TerminalSnapshot {
+    return { ...summary(session), history: session.history.toString() }
+  }
+
+  function flushOutput(session: TerminalSession): void {
+    if (session.flushTimer) clearTimeout(session.flushTimer)
+    session.flushTimer = null
+    if (session.pendingOutput.length === 0) return
+    const data = session.pendingOutput.join('')
+    session.pendingOutput = []
+    session.pendingChars = 0
+    emit({ type: 'output', terminalId: session.terminalId, data })
+  }
+
+  function handleOutput(session: TerminalSession, data: string): void {
+    session.history.append(data)
+    session.pendingOutput.push(data)
+    session.pendingChars += data.length
+    if (session.pendingChars >= outputFlushChars) {
+      flushOutput(session)
+      return
+    }
+    session.flushTimer ??= setTimeout(() => flushOutput(session), outputFlushMs)
+  }
+
+  function handleExit(session: TerminalSession, exit: PtyExit): void {
+    if (!session.handle) return
+    flushOutput(session)
+    session.handle = null
+    session.exitCode = exit.exitCode
+    session.signal = exit.signal
+    // A pty host crash (or dispose) ends the session without a process exit.
+    if (exit.error !== undefined) {
+      emit({ type: 'error', terminalId: session.terminalId, message: exit.error })
+    }
+    emit({
+      type: 'exited',
+      terminalId: session.terminalId,
+      exitCode: exit.exitCode,
+      signal: exit.signal
+    })
+    session.markExited()
+  }
+
+  /** Resolves `true` once the shell exited, `false` when `ms` passed first. */
+  function waitForExit(session: TerminalSession, ms: number): Promise<boolean> {
+    if (!session.handle) return Promise.resolve(true)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms)
+    })
+    return Promise.race([session.exited.then(() => true), timeout]).finally(() =>
+      clearTimeout(timer)
+    )
+  }
+
+  /** SIGTERM, then SIGKILL after the grace period, then gives up after another one. */
+  function stop(session: TerminalSession): Promise<void> {
+    if (!session.handle) return Promise.resolve()
+    session.stopping ??= (async () => {
+      session.handle?.kill('SIGTERM')
+      if (await waitForExit(session, killGraceMs)) return
+      session.handle?.kill('SIGKILL')
+      // A host that does not answer any more is killed with the pty host itself.
+      await waitForExit(session, killGraceMs)
+    })()
+    return session.stopping
+  }
+
+  function attach(session: TerminalSession, input: TerminalOpenInput): TerminalSnapshot {
+    if (session.projectId !== input.projectId) {
+      throw new Error('The terminal belongs to another project.')
+    }
+    session.handle?.resize(input.cols, input.rows)
+    // Every output event sent before the snapshot is part of its history.
+    flushOutput(session)
+    return snapshot(session)
+  }
+
+  async function createSession(
+    terminalId: string,
+    input: TerminalOpenInput
+  ): Promise<TerminalSnapshot> {
+    const project = await resolveProject(input.projectId)
+    if (!project) throw new Error('Project not found')
+    await ready
+    const extraEnv = (await options.extraEnv?.(input.projectId)) ?? {}
+    if (disposed) throw new Error('Terminals are shutting down.')
+    const env = baseEnv()
+    const shell = resolveTerminalShell({
+      env,
+      platform,
+      ...(options.fileExists ? { fileExists: options.fileExists } : {})
+    })
+    const handle = await ptyHost.spawn({
+      file: shell.file,
+      args: [...shell.args],
+      cwd: project.workspaceRoot,
+      env: buildTerminalEnv(env, extraEnv, platform),
+      cols: input.cols,
+      rows: input.rows
+    })
+    if (disposed) {
+      handle.kill('SIGKILL')
+      throw new Error('Terminals are shutting down.')
+    }
+    let markExited: () => void = () => {}
+    const exited = new Promise<void>((resolve) => (markExited = resolve))
+    const session: TerminalSession = {
+      terminalId,
+      projectId: input.projectId,
+      shell: shell.file,
+      createdAt: now().toISOString(),
+      handle,
+      exitCode: null,
+      signal: null,
+      history: new TerminalHistory(historyLimits),
+      pendingOutput: [],
+      pendingChars: 0,
+      flushTimer: null,
+      exited,
+      markExited,
+      stopping: null
+    }
+    sessions.set(terminalId, session)
+    handle.onData((data) => handleOutput(session, data))
+    handle.onExit((exit) => handleExit(session, exit))
+    return snapshot(session)
+  }
+
+  return {
+    async open(input) {
+      if (disposed) throw new Error('Terminals are shutting down.')
+      if (input.terminalId !== undefined) {
+        // Only yield when a creation is in flight: the check-and-register
+        // below must stay synchronous so two opens never both spawn.
+        const inFlight = opening.get(input.terminalId)
+        if (inFlight) await inFlight
+        const existing = sessions.get(input.terminalId)
+        if (existing) return attach(existing, input)
+      }
+      const terminalId = input.terminalId ?? createId()
+      const creating = createSession(terminalId, input)
+      opening.set(terminalId, creating)
+      try {
+        return await creating
+      } finally {
+        opening.delete(terminalId)
+      }
+    },
+
+    write({ terminalId, data }) {
+      const handle = sessions.get(terminalId)?.handle
+      if (!handle) return false
+      handle.write(data)
+      return true
+    },
+
+    resize({ terminalId, cols, rows }) {
+      const handle = sessions.get(terminalId)?.handle
+      if (!handle) return false
+      handle.resize(cols, rows)
+      return true
+    },
+
+    async close({ terminalId }) {
+      const session = sessions.get(terminalId)
+      if (!session) return false
+      await stop(session)
+      if (sessions.get(terminalId) === session) {
+        flushOutput(session)
+        sessions.delete(terminalId)
+      }
+      return true
+    },
+
+    list({ projectId }) {
+      return [...sessions.values()]
+        .filter((session) => session.projectId === projectId)
+        .map(summary)
+    },
+
+    async disposeAll() {
+      disposed = true
+      await Promise.all([...sessions.values()].map(stop))
+      for (const session of sessions.values()) {
+        if (session.flushTimer) clearTimeout(session.flushTimer)
+      }
+      sessions.clear()
+    }
+  }
+}

@@ -2,6 +2,11 @@ import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodePullRequestListInput,
+  decodeTerminalCloseInput,
+  decodeTerminalListInput,
+  decodeTerminalOpenInput,
+  decodeTerminalResizeInput,
+  decodeTerminalWriteInput,
   isThemeSource,
   type AddProjectResult,
   type AppInfo,
@@ -15,7 +20,9 @@ import {
   type Project,
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
-  type PullRequestListResponse
+  type PullRequestListResponse,
+  type TerminalSnapshot,
+  type TerminalSummary
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
@@ -26,6 +33,7 @@ import type { SettingsStore } from '../settings/settingsStore'
 import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
+import type { TerminalService } from '../terminal/terminalService'
 
 export interface IpcHandlerDependencies {
   readonly settingsStore: SettingsStore
@@ -44,7 +52,15 @@ export interface IpcHandlerDependencies {
   readonly pullRequests: Pick<PullRequestService, 'list'>
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
+  readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
   readonly now?: () => Date
+}
+
+/** Decodes renderer input for an `invoke` handler; a malformed value rejects the call. */
+function requireInput<T>(value: unknown, decode: (value: unknown) => T | null, label: string): T {
+  const decoded = decode(value)
+  if (decoded === null) throw new TypeError(`Invalid ${label}`)
+  return decoded
 }
 
 function requireProjectId(value: unknown): string {
@@ -287,5 +303,39 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       throw new TypeError('Only https://github.com/ pages can be opened.')
     }
     await deps.openExternal(allowed)
+  })
+
+  // Terminals: the renderer names a project; main picks the folder, shell and env.
+  ipcMain.handle(IPC_CHANNELS.terminalOpen, (_event, input: unknown): Promise<TerminalSnapshot> =>
+    deps.terminals.open(requireInput(input, decodeTerminalOpenInput, 'terminal open input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.terminalClose, (_event, input: unknown): Promise<boolean> =>
+    deps.terminals.close(requireInput(input, decodeTerminalCloseInput, 'terminal close input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.terminalList, (_event, input: unknown): TerminalSummary[] =>
+    deps.terminals.list(requireInput(input, decodeTerminalListInput, 'terminal list input'))
+  )
+
+  // Keystrokes and resizes are fire-and-forget `send`s: no promise or reply
+  // per key, and they reach main in the order they were sent. Nothing can be
+  // answered, so malformed input is logged and dropped.
+  ipcMain.on(IPC_CHANNELS.terminalWrite, (_event, input: unknown) => {
+    const write = decodeTerminalWriteInput(input)
+    if (write === null) {
+      console.warn('Ignored a malformed terminal write.')
+      return
+    }
+    deps.terminals.write(write)
+  })
+
+  ipcMain.on(IPC_CHANNELS.terminalResize, (_event, input: unknown) => {
+    const resize = decodeTerminalResizeInput(input)
+    if (resize === null) {
+      console.warn('Ignored a malformed terminal resize.')
+      return
+    }
+    deps.terminals.resize(resize)
   })
 }
