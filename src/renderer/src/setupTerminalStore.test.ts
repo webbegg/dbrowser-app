@@ -142,6 +142,28 @@ describe('createSetupTerminalStore', () => {
     expect(refreshProvider).toHaveBeenCalledWith('claudeAgent')
   })
 
+  it('closes and re-probes a shell that exited while the attach was in flight', async () => {
+    const store = setup()
+    store.getState().open('codex', 'login')
+    const view = fakeView()
+    store.getState().attach({ provider: 'codex', cols: 80, rows: 12 }, view)
+
+    // The exit event is dropped while the open is in flight; the snapshot carries it.
+    bridge.emit({ type: 'exited', terminalId: 'setup-codex', exitCode: 0, signal: null })
+    bridge.opens[0]?.resolve({
+      ...snapshotFor(bridge.opens[0].input, 'done'),
+      status: 'exited',
+      pid: null,
+      exitCode: 0
+    })
+    await flush()
+
+    expect(store.getState().terminals.codex).toBeUndefined()
+    expect(bridge.closeTerminal).toHaveBeenCalledWith({ terminalId: 'setup-codex' })
+    expect(refreshProvider).toHaveBeenCalledWith('codex')
+    expect(view.onSnapshot).not.toHaveBeenCalled()
+  })
+
   it('closes the session and re-probes the provider when the user closes it', async () => {
     const store = setup()
     store.getState().open('codex', 'install')

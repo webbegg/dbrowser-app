@@ -38,7 +38,7 @@ describe('createProvidersStore', () => {
     await store.getState().load()
 
     const pending = store.getState().refreshProvider('codex')
-    expect(store.getState().checking).toEqual({ codex: true })
+    expect(store.getState().checking).toEqual({ codex: 1 })
     await pending
 
     expect(bridge.refreshProvider).toHaveBeenCalledWith({ provider: 'codex' })
@@ -77,6 +77,30 @@ describe('createProvidersStore', () => {
       provider('claudeAgent', INSTALLED),
       provider('codex', INSTALLED)
     ])
+  })
+
+  it('keeps checking until every concurrent re-probe of a provider answered', async () => {
+    const first = deferred<ServerProvider>()
+    const second = deferred<ServerProvider>()
+    const bridge: Partial<ProvidersBridge> = {
+      refreshProvider: vi
+        .fn<ProvidersBridge['refreshProvider']>()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+    }
+    const store = createProvidersStore(() => bridge)
+
+    const pending = [
+      store.getState().refreshProvider('codex'),
+      store.getState().refreshProvider('codex')
+    ]
+    first.resolve(provider('codex'))
+    await pending[0]
+    expect(store.getState().checking).toEqual({ codex: 1 })
+
+    second.resolve(provider('codex', INSTALLED))
+    await pending[1]
+    expect(store.getState().checking).toEqual({})
   })
 
   it('reports a failed re-probe and stops checking', async () => {

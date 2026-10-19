@@ -182,6 +182,11 @@ export function createSetupTerminalStore(
           (snapshot) => {
             settle()
             if (detached || closedMeanwhile()) return
+            // Its exit event was dropped while the open was in flight: end it like a live exit.
+            if (snapshot.status === 'exited') {
+              void get().close(provider)
+              return
+            }
             update(provider, (entry) => fold(entry, applyTerminalSnapshot(asTab(entry), snapshot)))
             views.set(provider, view)
             view.onSnapshot(snapshot)

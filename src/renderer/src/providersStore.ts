@@ -2,7 +2,7 @@
  * Coding-agent provider snapshots from the main process. `load` reads the
  * last snapshots once (the main process probes when it has none); `refresh`
  * re-probes every provider; `refreshProvider` re-probes one (after its setup
- * terminal closed) and marks it as being checked meanwhile.
+ * terminal closed) and counts it as being checked meanwhile.
  *
  * Answers can arrive out of order: a provider's snapshot is replaced only by
  * one requested after the snapshot it holds, so a slow full refresh never
@@ -25,8 +25,8 @@ export type ProvidersBridge = Pick<
 interface ProvidersState {
   readonly providers: ServerProvider[] | null
   readonly refreshing: boolean
-  /** Providers being re-probed on their own. */
-  readonly checking: Readonly<Partial<Record<ServerProviderKind, true>>>
+  /** Re-probes in flight per provider (absent when none). */
+  readonly checking: Readonly<Partial<Record<ServerProviderKind, number>>>
   readonly error: string | null
   load: () => Promise<void>
   refresh: () => Promise<void>
@@ -103,7 +103,9 @@ export function createProvidersStore(
       },
       refreshProvider: async (provider) => {
         const requestedAt = ++clock
-        set((state) => ({ checking: { ...state.checking, [provider]: true } }))
+        set((state) => ({
+          checking: { ...state.checking, [provider]: (state.checking[provider] ?? 0) + 1 }
+        }))
         try {
           const refreshProvider = bridge().refreshProvider
           if (refreshProvider) apply([await refreshProvider({ provider })], requestedAt)
@@ -113,7 +115,9 @@ export function createProvidersStore(
         } finally {
           set((state) => {
             const checking = { ...state.checking }
-            delete checking[provider]
+            const left = (checking[provider] ?? 1) - 1
+            if (left > 0) checking[provider] = left
+            else delete checking[provider]
             return { checking }
           })
         }

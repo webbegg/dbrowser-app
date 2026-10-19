@@ -175,7 +175,7 @@ function AgentCard({
 }): React.JSX.Element {
   const setupTerminal = useSetupTerminalStore((state) => state.terminals[driver])
   const openSetup = useSetupTerminalStore((state) => state.open)
-  const checking = useProvidersStore((state) => state.checking[driver] === true)
+  const checking = useProvidersStore((state) => (state.checking[driver] ?? 0) > 0)
   const displayName = provider?.displayName || AGENT_DISPLAY_NAMES[driver]
   const summary = getProviderSummary(provider)
   const providerState = getOnboardingProviderState(provider)
