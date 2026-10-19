@@ -167,17 +167,28 @@ export function envFileEntries(document: EnvDocument): EnvFileEntry[] {
 }
 
 /**
+ * `value` with every CRLF and lone CR turned into LF. dotenv (as Vite uses
+ * it) does this to the whole file before parsing, so a carriage return
+ * written in any quoting reaches the dev server as a line feed. Edits store
+ * that value, so what dbrowser writes, shows and verifies is what Vite reads.
+ */
+export function normalizeEnvLineBreaks(value: string): string {
+  return value.replace(/\r\n?/g, '\n')
+}
+
+/**
  * The shortest spelling dotenv reads back as `value`: bare when nothing in it
  * needs quoting, then single quotes (literal, may span lines), then double
  * quotes (newlines as `\n`; only without backslashes, which dotenv would
  * read as escapes), then backticks. Throws `EnvValueNotRepresentableError`
- * when none fits.
+ * when none fits. `value` has LF line breaks only (`normalizeEnvLineBreaks`):
+ * dotenv turns a carriage return in any of these spellings into a line feed.
  */
 export function encodeEnvValue(value: string): string {
   const bare = !/[\r\n#]/.test(value) && value.trim() === value && !QUOTES.has(value[0] ?? '')
   if (bare) return value
   if (!value.includes("'")) return `'${value}'`
-  if (!value.includes('"') && !value.includes('\\') && !value.includes('\r')) {
+  if (!value.includes('"') && !value.includes('\\')) {
     return `"${value.replace(/\n/g, '\\n')}"`
   }
   if (!value.includes('`')) return `\`${value}\``
@@ -187,17 +198,19 @@ export function encodeEnvValue(value: string): string {
 /**
  * Sets `key` to `value` by rewriting only its last (effective) line, or
  * appends `KEY=value` when the key is new. `null` removes every line of the
- * key. Other lines are kept byte for byte.
+ * key. Other lines are kept byte for byte. Line breaks in `value` are
+ * written as LF (`normalizeEnvLineBreaks`), the value Vite reads.
  */
 export function setEnvFileValue(
   document: EnvDocument,
   key: string,
-  value: string | null
+  requested: string | null
 ): EnvDocument {
   const lines = [...document.lines]
-  if (value === null) {
+  if (requested === null) {
     return { lines: lines.filter((line) => line.entry?.key !== key) }
   }
+  const value = normalizeEnvLineBreaks(requested)
   const encoded = encodeEnvValue(value)
   const last = lines.findLastIndex((line) => line.entry?.key === key)
   if (last >= 0) {

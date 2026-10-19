@@ -11,7 +11,7 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import type { DesktopBridge } from '@shared/contracts'
 import { decodeDevServerEvent } from '@shared/contracts/devServer'
-import { ipcErrorMessage } from './projectsStore'
+import { ipcErrorMessage, useProjectsStore, watchRemovedProjects } from './projectsStore'
 import {
   applyDevServerSnapshot,
   applyDevServerState,
@@ -36,6 +36,8 @@ export interface DevServerStoreState {
   /** Records the user's trust, then starts. */
   trustAndStartDevServer: (projectId: string) => Promise<void>
   stopDevServer: (projectId: string) => Promise<void>
+  /** Drops a removed project's state, and the state main pushes for it afterwards. */
+  forgetProject: (projectId: string) => void
 }
 
 /** The bridge calls that answer a snapshot. */
@@ -49,6 +51,8 @@ export function createDevServerStore(
   let subscribed = false
   /** Pushes per project, so a snapshot requested before one does not undo it. */
   const pushes = new Map<string, number>()
+  /** Removed projects: main still pushes their final stop. */
+  const forgotten = new Set<string>()
 
   const bridge = (): Partial<DevServerBridge> => readBridge() ?? {}
 
@@ -75,6 +79,7 @@ export function createDevServerStore(
           console.warn('Ignored a malformed dev server event.')
           return
         }
+        if (forgotten.has(event.projectId)) return
         pushes.set(event.projectId, (pushes.get(event.projectId) ?? 0) + 1)
         updateProject(event.projectId, (entry) => applyDevServerState(entry, event.state))
       })
@@ -135,6 +140,17 @@ export function createDevServerStore(
 
       stopDevServer: async (projectId) => {
         await request(projectId, 'stopDevServer', 'stop')
+      },
+
+      forgetProject: (projectId) => {
+        forgotten.add(projectId)
+        pushes.delete(projectId)
+        set((state) => {
+          if (!(projectId in state.projects)) return state
+          const projects = { ...state.projects }
+          delete projects[projectId]
+          return { projects }
+        })
       }
     }
   })
@@ -147,3 +163,7 @@ function readDesktopBridge(): Partial<DevServerBridge> | undefined {
 }
 
 export const useDevServerStore = createDevServerStore(readDesktopBridge)
+
+watchRemovedProjects(useProjectsStore, (projectId) =>
+  useDevServerStore.getState().forgetProject(projectId)
+)

@@ -138,6 +138,25 @@ export function createProjectsStore(
   }))
 }
 
+/**
+ * Calls `onRemoved` with each project that leaves the list, whether removed
+ * from this window or by a push from another, so per-project state kept
+ * elsewhere (terminal tabs, dev server state) can be dropped. The first
+ * load reports nothing. Returns the unsubscribe function.
+ */
+export function watchRemovedProjects(
+  store: StoreApi<ProjectsState>,
+  onRemoved: (projectId: string) => void
+): () => void {
+  return store.subscribe((state, previous) => {
+    if (previous.projects === null || state.projects === previous.projects) return
+    const remaining = new Set((state.projects ?? []).map((project) => project.id))
+    for (const project of previous.projects) {
+      if (!remaining.has(project.id)) onRemoved(project.id)
+    }
+  })
+}
+
 function readDesktopBridge(): Partial<DesktopBridge> | undefined {
   return typeof window === 'undefined'
     ? undefined

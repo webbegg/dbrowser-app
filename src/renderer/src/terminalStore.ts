@@ -25,7 +25,7 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
 
 import type { DesktopBridge } from '@shared/contracts'
 import { MAX_TERMINAL_WRITE_LENGTH, type TerminalSnapshot } from '@shared/contracts/terminal'
-import { ipcErrorMessage } from './projectsStore'
+import { ipcErrorMessage, useProjectsStore, watchRemovedProjects } from './projectsStore'
 import {
   applyTerminalEvent,
   applyTerminalSnapshot,
@@ -102,6 +102,8 @@ export interface TerminalState {
   attachTerminal: (input: TerminalAttachInput, view: TerminalViewHandle) => () => void
   writeTerminal: (terminalId: string, data: string) => void
   resizeTerminal: (terminalId: string, cols: number, rows: number) => void
+  /** Drops a removed project's tabs and drawer; main already ended its sessions. */
+  forgetProject: (projectId: string) => void
 }
 
 export const TERMINAL_DRAWER_STORAGE_KEY = 'dbrowser:terminal-drawer:v1'
@@ -431,6 +433,21 @@ export function createTerminalStore(
 
           resizeTerminal: (terminalId, cols, rows) => {
             bridge().resizeTerminal?.({ terminalId, cols, rows })
+          },
+
+          forgetProject: (projectId) => {
+            const entry = get().projects[projectId]
+            if (!entry) return
+            for (const { terminalId } of entry.tabs) {
+              views.delete(terminalId)
+              opening.delete(terminalId)
+              openedAt.delete(terminalId)
+              closedAt.delete(terminalId)
+            }
+            appliedListAt.delete(projectId)
+            const projects = { ...get().projects }
+            delete projects[projectId]
+            set({ projects })
           }
         }
       },
@@ -472,3 +489,7 @@ function readDesktopBridge(): Partial<TerminalBridge> | undefined {
 }
 
 export const useTerminalStore = createTerminalStore(readDesktopBridge)
+
+watchRemovedProjects(useProjectsStore, (projectId) =>
+  useTerminalStore.getState().forgetProject(projectId)
+)
