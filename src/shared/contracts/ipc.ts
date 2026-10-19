@@ -187,7 +187,7 @@ export interface DesktopBridge {
   /** Resizes a running terminal; fire-and-forget like `writeTerminal`. */
   resizeTerminal: (input: TerminalResizeInput) => void
   /**
-   * Ends a terminal (SIGTERM, then SIGKILL after a second) and forgets it,
+   * Ends a terminal (SIGHUP, then SIGKILL after a second) and forgets it,
    * history included; resolves `false` for an unknown terminal and for a dev
    * server's terminal (a reserved id), which only its dev server ends.
    */

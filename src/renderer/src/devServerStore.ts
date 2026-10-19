@@ -14,6 +14,7 @@ import { decodeDevServerEvent } from '@shared/contracts/devServer'
 import { ipcErrorMessage } from './projectsStore'
 import {
   applyDevServerSnapshot,
+  applyDevServerState,
   EMPTY_DEV_SERVER,
   type DevServerAction,
   type DevServerEntry
@@ -28,7 +29,7 @@ export type DevServerBridge = Pick<
 
 export interface DevServerStoreState {
   readonly projects: Readonly<Record<string, DevServerEntry>>
-  /** Fetches the project's snapshot (a project page mounted). */
+  /** Fetches the project's snapshot (a project page mounted, or a retry); a failure is kept as `loadError`. */
   loadDevServer: (projectId: string) => Promise<void>
   /** Starts a trusted project; `needs-trust` (and nothing started) otherwise. */
   startDevServer: (projectId: string) => Promise<'started' | 'needs-trust'>
@@ -75,7 +76,7 @@ export function createDevServerStore(
           return
         }
         pushes.set(event.projectId, (pushes.get(event.projectId) ?? 0) + 1)
-        updateProject(event.projectId, (entry) => ({ ...entry, state: event.state }))
+        updateProject(event.projectId, (entry) => applyDevServerState(entry, event.state))
       })
     }
 
@@ -116,6 +117,8 @@ export function createDevServerStore(
           await request(projectId, 'getDevServer', null)
         } catch (cause) {
           console.warn('Could not read the dev server.', cause)
+          const loadError = cause instanceof Error ? cause.message : 'An error occurred.'
+          updateProject(projectId, (entry) => ({ ...entry, loadError }))
         }
       },
 

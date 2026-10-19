@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { DevServerPlan, DevServerSnapshot, DevServerState } from '@shared/contracts/devServer'
 import {
   applyDevServerSnapshot,
+  applyDevServerState,
   devServerControl,
   devServerHasOutput,
   devServerStatusLabel,
@@ -126,7 +127,9 @@ describe('applyDevServerSnapshot', () => {
         problem: null,
         trusted: true
       },
-      pending: null
+      pending: null,
+      run: 1,
+      loadError: null
     })
   })
 
@@ -137,5 +140,23 @@ describe('applyDevServerSnapshot', () => {
     })
     expect(next.state).toEqual({ status: 'installing' })
     expect(next.info?.trusted).toBe(true)
+  })
+})
+
+describe('applyDevServerState', () => {
+  it('counts a new run each time an inactive dev server becomes active', () => {
+    let current = applyDevServerState(EMPTY_DEV_SERVER, { status: 'installing' })
+    expect(current.run).toBe(1)
+    current = applyDevServerState(current, { status: 'starting' })
+    current = applyDevServerState(current, { status: 'running', url: 'http://localhost:5173/' })
+    expect(current.run).toBe(1)
+    current = applyDevServerState(current, { status: 'stopped', exitCode: null })
+    current = applyDevServerState(current, { status: 'starting' })
+    expect(current).toMatchObject({ state: { status: 'starting' }, run: 2 })
+  })
+
+  it('returns the same entry when the state did not change', () => {
+    const current = applyDevServerState(EMPTY_DEV_SERVER, { status: 'starting' })
+    expect(applyDevServerState(current, { status: 'starting' })).toBe(current)
   })
 })

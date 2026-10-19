@@ -90,6 +90,42 @@ describe('devServerStore', () => {
     expect(store.getState().projects['project-1']?.state).toEqual({ status: 'starting' })
   })
 
+  it('counts runs, so the output tab re-attaches to each new run', async () => {
+    const store = createDevServerStore(() => bridge)
+    await store.getState().loadDevServer('project-1')
+
+    bridge.emit({ type: 'state', projectId: 'project-1', state: { status: 'starting' } })
+    bridge.emit({
+      type: 'state',
+      projectId: 'project-1',
+      state: { status: 'stopped', exitCode: 0 }
+    })
+    bridge.emit({ type: 'state', projectId: 'project-1', state: { status: 'installing' } })
+
+    expect(store.getState().projects['project-1']?.run).toBe(2)
+  })
+
+  it('records a failed load and clears it once a retry succeeds', async () => {
+    const store = createDevServerStore(() => bridge)
+    bridge.getDevServer.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'desktop:dev-server-get': Error: Project not found")
+    )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    await store.getState().loadDevServer('project-1')
+    expect(store.getState().projects['project-1']).toMatchObject({
+      info: null,
+      loadError: 'Project not found'
+    })
+    await store.getState().loadDevServer('project-1')
+
+    expect(store.getState().projects['project-1']).toMatchObject({
+      info: { trusted: false },
+      loadError: null
+    })
+    warn.mockRestore()
+  })
+
   it('ignores malformed pushes', async () => {
     const store = createDevServerStore(() => bridge)
     await store.getState().loadDevServer('project-1')

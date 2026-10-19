@@ -17,6 +17,10 @@ class FakeProcess implements DevProcess {
   private exitListeners = new Set<(exit: DevProcessExit) => void>()
   private exit: DevProcessExit | null = null
 
+  get exited(): boolean {
+    return this.exit !== null
+  }
+
   constructor(
     readonly pid: number,
     private readonly onKill: (pid: number, signal: KillSignal) => void
@@ -86,15 +90,20 @@ function setup(options: HarnessOptions = {}): Harness {
   const spawned: Spawned[] = []
   const held: Array<() => void> = []
   let nextPid = 1000
+  // SIGKILL always ends the process; SIGTERM only when it does not ignore it.
   const killTree = vi.fn((pid: number, signal: KillSignal) => {
-    if (options.exitOnSigterm && signal === 'SIGTERM') {
-      spawned.find((s) => s.child.pid === pid)?.child.end(null, 15)
-    }
+    const child = spawned.find((s) => s.child.pid === pid)?.child
+    if (signal === 'SIGKILL') child?.end(null, 9)
+    else if (options.exitOnSigterm) child?.end(null, 15)
   })
   const probe = vi.fn(options.probe ?? (async () => true))
   const runner = createRunner({
     spawn(command) {
       if (options.spawnFails) return Promise.reject(new Error('posix_spawnp failed.'))
+      // Like the terminal service: one command at a time per dev server terminal.
+      if (spawned.some((s) => !s.child.exited)) {
+        return Promise.reject(new Error('A command is already running in this terminal.'))
+      }
       const child = new FakeProcess(nextPid++, (pid, signal) => killTree(pid, signal))
       spawned.push({ command, child })
       if (!options.holdSpawns) return Promise.resolve(child)
@@ -394,6 +403,8 @@ describe('runner stop', () => {
   it('stopping while the spawn is in flight kills the process once it starts', async () => {
     const h = setup({ holdSpawns: true, exitOnSigterm: true })
     h.runner.start(PLAN)
+    await h.tick()
+    expect(h.spawned).toHaveLength(1)
     const stopped = h.runner.stop()
     await h.tick()
     expect(h.runner.getState()).toEqual({ status: 'installing' })
@@ -439,14 +450,58 @@ describe('runner lifecycle', () => {
     expect(h.runner.getState()).toMatchObject({ code: 'URL_NOT_LOOPBACK' })
 
     await h.begin(DEV_ONLY)
+    // The old process ignores SIGTERM: the restart waits for its SIGKILL and exit.
+    await h.tick(3_000)
     expect(h.spawned).toHaveLength(2)
     expect(h.runner.getState()).toEqual({ status: 'starting' })
-
-    h.spawned[0]!.child.out(LOCAL_LINE)
-    h.spawned[0]!.child.end(1)
-    await h.tick()
-    expect(h.runner.getState()).toEqual({ status: 'starting' })
     expect(h.runner.isActive()).toBe(true)
+  })
+
+  it('waits for the previous dev process to end before restarting', async () => {
+    const h = setup()
+    await h.begin(DEV_ONLY)
+    h.spawned[0]!.child.out('  ➜  Local:   http://192.168.1.5:5173/\r\n')
+    await h.tick()
+
+    await h.begin(DEV_ONLY)
+    expect(h.spawned).toHaveLength(1)
+    expect(h.runner.getState()).toEqual({ status: 'starting' })
+    await h.tick(3_000)
+
+    expect(h.killTree.mock.calls).toEqual([
+      [1000, 'SIGTERM'],
+      [1000, 'SIGKILL']
+    ])
+    expect(h.spawned).toHaveLength(2)
+    expect(h.runner.getState()).toEqual({ status: 'starting' })
+  })
+
+  it('kills a dev process whose run failed while its spawn was in flight', async () => {
+    const h = setup({ holdSpawns: true, exitOnSigterm: true })
+    h.runner.start(DEV_ONLY)
+    await h.tick(60_000)
+    expect(h.runner.getState()).toMatchObject({ status: 'error', code: 'URL_TIMEOUT' })
+
+    h.release()
+    await h.tick()
+
+    expect(h.killTree.mock.calls).toEqual([[1000, 'SIGTERM']])
+    expect(h.spawned[0]!.child.exited).toBe(true)
+  })
+
+  it('does not spawn a restart that was stopped while it waited for the old process', async () => {
+    const h = setup()
+    await h.begin(DEV_ONLY)
+    h.spawned[0]!.child.out('  ➜  Local:   http://192.168.1.5:5173/\r\n')
+    await h.tick()
+    await h.begin(DEV_ONLY)
+
+    const stopped = h.runner.stop()
+    await h.tick(3_000)
+    await stopped
+
+    expect(h.spawned).toHaveLength(1)
+    expect(h.runner.getState()).toEqual({ status: 'stopped', exitCode: null })
   })
 
   it('keeps a faulty subscriber from breaking the state machine', async () => {

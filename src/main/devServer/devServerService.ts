@@ -145,6 +145,7 @@ export function createDevServerService(options: DevServerServiceOptions): DevSer
       if (!(await trustStore.isTrusted(project.dir))) {
         throw new Error('Trust this project before running its dev server.')
       }
+      // Checked again: the app may have started quitting during the reads above.
       if (disposed) throw new Error('The app is shutting down.')
       const entry = entryFor(projectId)
       if (!entry.runner.isActive()) {

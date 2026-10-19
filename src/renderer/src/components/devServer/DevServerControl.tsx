@@ -5,7 +5,13 @@
  * in the system browser for now (the window open handler sends it there);
  * the embedded browser comes later.
  */
-import { ExternalLinkIcon, PlayIcon, SquareIcon, SquareTerminalIcon } from 'lucide-react'
+import {
+  ExternalLinkIcon,
+  PlayIcon,
+  RotateCcwIcon,
+  SquareIcon,
+  SquareTerminalIcon
+} from 'lucide-react'
 import { useState } from 'react'
 
 import { Button } from '@renderer/components/ui/button'
@@ -56,9 +62,10 @@ export function DevServerControl({
   const startDevServer = useDevServerStore((state) => state.startDevServer)
   const trustAndStartDevServer = useDevServerStore((state) => state.trustAndStartDevServer)
   const stopDevServer = useDevServerStore((state) => state.stopDevServer)
+  const loadDevServer = useDevServerStore((state) => state.loadDevServer)
   const showDevServerOutput = useTerminalStore((state) => state.showDevServerOutput)
   const [confirmingTrust, setConfirmingTrust] = useState(false)
-  const { state, info } = entry
+  const { state, info, loadError } = entry
   const control = devServerControl(entry)
   const busy = state.status === 'installing' || state.status === 'starting'
 
@@ -111,6 +118,10 @@ export function DevServerControl({
             </a>
           ) : state.status === 'error' ? (
             <p className="text-destructive-foreground text-xs">{state.message}</p>
+          ) : loadError !== null ? (
+            <p className="text-destructive-foreground text-xs">
+              {`Could not read the project: ${loadError}`}
+            </p>
           ) : info?.problem ? (
             <p className="text-muted-foreground text-xs">{info.problem.message}</p>
           ) : info?.plan ? (
@@ -122,6 +133,12 @@ export function DevServerControl({
             <Button size="sm" variant="ghost" onClick={() => showDevServerOutput(projectId)}>
               <SquareTerminalIcon className="size-3.5" />
               Output
+            </Button>
+          ) : null}
+          {loadError !== null ? (
+            <Button size="sm" variant="outline" onClick={() => void loadDevServer(projectId)}>
+              <RotateCcwIcon className="size-3.5" />
+              Retry
             </Button>
           ) : null}
           {control.action === 'stop' ? (

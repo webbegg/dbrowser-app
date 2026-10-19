@@ -7,7 +7,9 @@
  * output also streams to the drawer. Only the dev phase is parsed, line by
  * line, for Vite's `Local:` URL. Stopping signals the whole process group:
  * SIGTERM, then SIGKILL after a grace period, even when the shell already
- * exited, since a child may have ignored SIGTERM.
+ * exited, since a child may have ignored SIGTERM. A failed run's state is
+ * published at once, but a restart spawns nothing until that run's process
+ * is gone: its terminal runs one command at a time.
  */
 import type { DevServerRunErrorCode, DevServerState } from '@shared/contracts/devServer'
 import { isLoopbackUrl, parseDevUrl } from './url'
@@ -85,6 +87,8 @@ interface Run {
   proc: Proc | null
   /** The spawn in flight, which a stop waits for. */
   launching: Promise<void> | null
+  /** Resolves once the run this one replaced has no process left. */
+  readonly previousEnded: Promise<void>
   readonly timers: Set<ReturnType<typeof setTimeout>>
 }
 
@@ -153,6 +157,20 @@ export function createRunner(deps: RunnerDeps): Runner {
     return proc.terminating
   }
 
+  /** Resolves once the run's process is gone (or was SIGKILLed and given a moment to exit). */
+  async function ended(run: Run): Promise<void> {
+    if (run.launching) await run.launching
+    const proc = run.proc
+    if (!proc || proc.exited) return
+    await terminate(proc)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      proc.exitPromise,
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, KILL_GRACE_MS)))
+    ])
+    clearTimeout(timer)
+  }
+
   function fail(
     run: Run,
     code: DevServerRunErrorCode,
@@ -204,6 +222,8 @@ export function createRunner(deps: RunnerDeps): Runner {
   }
 
   async function launch(run: Run, command: string, phase: Phase, plan: RunPlan): Promise<void> {
+    await run.previousEnded
+    if (run.stopRequested || !isLive(run)) return
     let child: DevProcess
     try {
       child = await deps.spawn(command)
@@ -227,9 +247,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       resolveExit()
       onExit(run, proc, exit, plan)
     })
-    // A stop that arrived during the spawn terminates the proc itself.
-    if (run.stopRequested || run !== current) {
-      if (run !== current) void terminate(proc)
+    // A stop that arrived during the spawn terminates the proc itself; a run
+    // that failed (a timeout) or was replaced meanwhile must not keep it.
+    if (run.stopRequested) return
+    if (!isLive(run)) {
+      void terminate(proc)
       return
     }
     if (phase === 'dev') child.onData(createLineSplitter((line) => onDevLine(run, line)))
@@ -269,12 +291,14 @@ export function createRunner(deps: RunnerDeps): Runner {
   return {
     start(plan) {
       if (isActive()) throw new RunnerBusyError()
+      const previous = current
       const run: Run = {
         settled: false,
         stopRequested: false,
         urlSeen: false,
         proc: null,
         launching: null,
+        previousEnded: previous ? ended(previous) : Promise.resolve(),
         timers: new Set()
       }
       current = run

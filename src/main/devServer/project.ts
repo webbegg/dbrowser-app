@@ -8,7 +8,7 @@
 import * as nodeFs from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
-import { detectProject, type ProjectErrorCode, type ProjectPlan } from './detect'
+import { detectProject, KNOWN_LOCKFILES, type ProjectErrorCode, type ProjectPlan } from './detect'
 
 export interface ProjectDeps {
   realpath(path: string): Promise<string>
@@ -26,15 +26,6 @@ export interface InspectedProject extends ProjectPlan {
 export type InspectProjectResult =
   | { readonly ok: true; readonly project: InspectedProject }
   | { readonly ok: false; readonly code: ProjectErrorCode; readonly message: string }
-
-const KNOWN_LOCKFILES = [
-  'pnpm-lock.yaml',
-  'yarn.lock',
-  'package-lock.json',
-  'npm-shrinkwrap.json',
-  'bun.lock',
-  'bun.lockb'
-]
 
 const ERROR_MESSAGES: Record<ProjectErrorCode, string> = {
   NO_PACKAGE_JSON: 'No package.json found in the project folder.',

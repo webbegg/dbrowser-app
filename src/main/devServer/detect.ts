@@ -53,6 +53,8 @@ const LOCKFILE_PRIORITY: ReadonlyArray<[string[], PackageManager]> = [
   [['yarn.lock'], 'yarn']
 ]
 const SUPPORTED_PACKAGE_MANAGERS: readonly string[] = ['npm', 'pnpm', 'bun', 'yarn']
+/** Every lockfile name the detection knows. */
+export const KNOWN_LOCKFILES: readonly string[] = LOCKFILE_PRIORITY.flatMap(([files]) => files)
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

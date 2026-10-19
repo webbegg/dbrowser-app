@@ -158,6 +158,7 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
   const devServerState = useDevServerStore((state) => state.projects[projectId]?.state) ?? {
     status: 'idle'
   }
+  const devServerRun = useDevServerStore((state) => state.projects[projectId]?.run ?? 0)
   const { height, handleProps } = useDrawerResize()
 
   if (!entry?.drawerOpen) return null
@@ -278,7 +279,8 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
       <div role="tabpanel" className="min-h-0 flex-1">
         {showDevServer ? (
           <TerminalView
-            key={devServerTerminalId}
+            // A new run re-attaches, so the view replays the session and follows the new process.
+            key={`${devServerTerminalId}:${devServerRun}`}
             projectId={projectId}
             tab={devServerTab(devServerTerminalId)}
             focusOnAttach

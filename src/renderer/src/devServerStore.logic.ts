@@ -27,12 +27,33 @@ export interface DevServerEntry {
   readonly info: DevServerInfo | null
   /** The action in flight, which disables the control. */
   readonly pending: DevServerAction | null
+  /** Counts runs (an inactive dev server becoming active); keys the output view. */
+  readonly run: number
+  /** Why the last snapshot could not be read, until a read succeeds. */
+  readonly loadError: string | null
 }
 
 export const EMPTY_DEV_SERVER: DevServerEntry = {
   state: { status: 'idle' },
   info: null,
-  pending: null
+  pending: null,
+  run: 0,
+  loadError: null
+}
+
+/** States are flat records of primitives. */
+function sameState(a: DevServerState, b: DevServerState): boolean {
+  const left = a as unknown as Record<string, unknown>
+  const right = b as unknown as Record<string, unknown>
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...keys].every((key) => left[key] === right[key])
+}
+
+/** The entry with a new state; a run starts when an inactive dev server becomes active. */
+export function applyDevServerState(entry: DevServerEntry, state: DevServerState): DevServerEntry {
+  if (sameState(entry.state, state)) return entry
+  const starts = isDevServerActive(state) && !isDevServerActive(entry.state)
+  return { ...entry, state, run: starts ? entry.run + 1 : entry.run }
 }
 
 /**
@@ -44,9 +65,10 @@ export function applyDevServerSnapshot(
   snapshot: DevServerSnapshot,
   options: { readonly keepState: boolean }
 ): DevServerEntry {
+  const next = options.keepState ? entry : applyDevServerState(entry, snapshot.state)
   return {
-    ...entry,
-    state: options.keepState ? entry.state : snapshot.state,
+    ...next,
+    loadError: null,
     info: {
       terminalId: snapshot.terminalId,
       plan: snapshot.plan,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   detectProject,
   formatCommand,
+  KNOWN_LOCKFILES,
   type DetectInput,
   type ProjectErrorCode,
   type ProjectPlan
@@ -148,6 +149,19 @@ describe('package manager detection', () => {
     expect(plan.packageManager).toBe('yarn')
     expect(plan.install).toEqual({ command: 'yarn', args: ['install'] })
     expect(plan.dev).toEqual({ command: 'yarn', args: ['run', 'dev'] })
+  })
+})
+
+describe('KNOWN_LOCKFILES', () => {
+  it('lists every lockfile the detection maps', () => {
+    expect([...KNOWN_LOCKFILES].sort()).toEqual([
+      'bun.lock',
+      'bun.lockb',
+      'npm-shrinkwrap.json',
+      'package-lock.json',
+      'pnpm-lock.yaml',
+      'yarn.lock'
+    ])
   })
 })
 
