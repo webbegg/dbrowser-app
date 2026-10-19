@@ -13,6 +13,8 @@ import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
+import { createProjectEnvService } from './projectEnv/projectEnvService'
+import { createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
@@ -48,11 +50,13 @@ const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady,
-  // A removed project's dev server and terminals stop; the services are
-  // created below and only called after a removal.
+  // A removed project's dev server and terminals stop, and its overrides and
+  // secrets are deleted; the services are created below and only called
+  // after a removal.
   onRemoved: async (projectId) => {
     await devServerService.removeProject(projectId)
     await terminalService.closeProject(projectId)
+    await projectEnvService.removeProject(projectId)
   }
 })
 
@@ -99,6 +103,16 @@ const pullRequestService = createPullRequestService({
   viewer: gitHubViewer
 })
 
+// Env vars: the projects' `.env*` files (viewed and edited, never injected),
+// and the app overrides and safeStorage-encrypted secrets kept in userData.
+const projectEnvService = createProjectEnvService({
+  resolveProject: (projectId) => projectService.getProject(projectId),
+  store: createProjectEnvStore({ directory: app.getPath('userData'), safeStorage }),
+  runCommand,
+  // The gitignore check runs `git`, found through the login-shell PATH.
+  ready: shellEnvironmentReady
+})
+
 // Terminals. The pty host utility process is forked on the first spawn, so
 // the app pays nothing for it until a terminal opens.
 const ptyHost = createPtyHostClient({
@@ -110,6 +124,10 @@ const terminalService = createTerminalService({
   resolveProject: (projectId) => projectService.getProject(projectId),
   // The shell gets the login-shell PATH like every other spawn.
   ready: shellEnvironmentReady,
+  // A project's overrides and secrets, read at each spawn (terminals and the
+  // dev server alike) and applied over everything else. Vite never
+  // overwrites a variable already set, so they win over `.env*` files.
+  extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
   // Every window follows every terminal, like the other pushes.
   emit: (event) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -236,7 +254,8 @@ app.whenReady().then(async () => {
     pullRequests: pullRequestService,
     openExternal: (url) => shell.openExternal(url),
     terminals: terminalService,
-    devServers: devServerService
+    devServers: devServerService,
+    projectEnv: projectEnvService
   })
 
   nativeTheme.on('updated', () => {

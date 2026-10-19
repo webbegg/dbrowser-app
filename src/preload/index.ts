@@ -91,7 +91,13 @@ const bridge: DesktopBridge = {
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.devServerEvent, handler)
     }
-  }
+  },
+  getProjectEnv: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvGet, input),
+  setProjectEnvFileValue: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetFileValue, input),
+  setProjectEnvOverrides: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetOverrides, input),
+  setProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetSecret, input),
+  deleteProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvDeleteSecret, input),
+  revealProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvRevealSecret, input)
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

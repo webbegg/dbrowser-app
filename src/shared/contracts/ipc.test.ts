@@ -46,4 +46,13 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.devServerStop).toBe('desktop:dev-server-stop')
     expect(IPC_CHANNELS.devServerEvent).toBe('desktop:dev-server-event')
   })
+
+  it('exposes the project env channels', () => {
+    expect(IPC_CHANNELS.projectEnvGet).toBe('desktop:project-env-get')
+    expect(IPC_CHANNELS.projectEnvSetFileValue).toBe('desktop:project-env-set-file-value')
+    expect(IPC_CHANNELS.projectEnvSetOverrides).toBe('desktop:project-env-set-overrides')
+    expect(IPC_CHANNELS.projectEnvSetSecret).toBe('desktop:project-env-set-secret')
+    expect(IPC_CHANNELS.projectEnvDeleteSecret).toBe('desktop:project-env-delete-secret')
+    expect(IPC_CHANNELS.projectEnvRevealSecret).toBe('desktop:project-env-reveal-secret')
+  })
 })

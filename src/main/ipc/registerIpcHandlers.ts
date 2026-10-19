@@ -2,6 +2,11 @@ import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
+  decodeProjectEnvProjectInput,
+  decodeProjectSecretKeyInput,
+  decodeSetProjectEnvFileValueInput,
+  decodeSetProjectEnvOverridesInput,
+  decodeSetProjectSecretInput,
   decodePullRequestListInput,
   decodeTerminalCloseInput,
   decodeTerminalListInput,
@@ -22,6 +27,7 @@ import {
   type Project,
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
+  type ProjectEnvSnapshot,
   type PullRequestListResponse,
   type TerminalSnapshot,
   type TerminalSummary
@@ -36,6 +42,7 @@ import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
 
 export interface IpcHandlerDependencies {
@@ -57,6 +64,10 @@ export interface IpcHandlerDependencies {
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
+  readonly projectEnv: Pick<
+    ProjectEnvService,
+    'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
+  >
   readonly now?: () => Date
 }
 
@@ -355,4 +366,47 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
     )
   }
+
+  // Env vars: the renderer names a project and a bare `.env*` file name;
+  // main resolves every path. Secret values arrive only to be stored and
+  // leave only through the explicit reveal; errors never quote them.
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvGet,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.get(requireInput(input, decodeProjectEnvProjectInput, 'env input'))
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvSetFileValue,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.setFileValue(
+        requireInput(input, decodeSetProjectEnvFileValueInput, 'env file input')
+      )
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvSetOverrides,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.setOverrides(
+        requireInput(input, decodeSetProjectEnvOverridesInput, 'env overrides input')
+      )
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvSetSecret,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.setSecret(requireInput(input, decodeSetProjectSecretInput, 'secret input'))
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvDeleteSecret,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.deleteSecret(requireInput(input, decodeProjectSecretKeyInput, 'secret input'))
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvRevealSecret,
+    (_event, input: unknown): Promise<string | null> =>
+      deps.projectEnv.revealSecret(requireInput(input, decodeProjectSecretKeyInput, 'secret input'))
+  )
 }

@@ -15,6 +15,14 @@ import type {
   Project
 } from './project'
 import type { ProjectCloneSnapshot, ProjectCloneStartInput } from './projectClone'
+import type {
+  ProjectEnvProjectInput,
+  ProjectEnvSnapshot,
+  ProjectSecretKeyInput,
+  SetProjectEnvFileValueInput,
+  SetProjectEnvOverridesInput,
+  SetProjectSecretInput
+} from './projectEnv'
 import type { ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
@@ -70,7 +78,13 @@ export const IPC_CHANNELS = {
   devServerTrust: 'desktop:dev-server-trust',
   devServerStart: 'desktop:dev-server-start',
   devServerStop: 'desktop:dev-server-stop',
-  devServerEvent: 'desktop:dev-server-event'
+  devServerEvent: 'desktop:dev-server-event',
+  projectEnvGet: 'desktop:project-env-get',
+  projectEnvSetFileValue: 'desktop:project-env-set-file-value',
+  projectEnvSetOverrides: 'desktop:project-env-set-overrides',
+  projectEnvSetSecret: 'desktop:project-env-set-secret',
+  projectEnvDeleteSecret: 'desktop:project-env-delete-secret',
+  projectEnvRevealSecret: 'desktop:project-env-reveal-secret'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -216,4 +230,30 @@ export interface DesktopBridge {
   stopDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
   /** State changes of every project's dev server; returns the unsubscribe function. */
   onDevServerEvent: (listener: (event: DevServerEvent) => void) => () => void
+  /**
+   * The project's `.env*` files (root folder only, with whether git ignores
+   * them), its app overrides, and its secrets' keys (never their values).
+   * Rejects for an unknown project.
+   */
+  getProjectEnv: (input: ProjectEnvProjectInput) => Promise<ProjectEnvSnapshot>
+  /**
+   * Sets one key in one `.env*` file (created when missing), or removes the
+   * key with `value: null`; only that key's line is rewritten. Rejects for a
+   * link or a file too large to edit.
+   */
+  setProjectEnvFileValue: (input: SetProjectEnvFileValueInput) => Promise<ProjectEnvSnapshot>
+  /**
+   * Replaces the project's app overrides, injected into its terminals and
+   * dev server at their next start (they win over `.env*` values).
+   */
+  setProjectEnvOverrides: (input: SetProjectEnvOverridesInput) => Promise<ProjectEnvSnapshot>
+  /**
+   * Saves a secret encrypted with the OS keychain (`safeStorage`), injected
+   * like an override and winning over one with the same key. Rejects when
+   * the OS offers no encryption.
+   */
+  setProjectSecret: (input: SetProjectSecretInput) => Promise<ProjectEnvSnapshot>
+  deleteProjectSecret: (input: ProjectSecretKeyInput) => Promise<ProjectEnvSnapshot>
+  /** One secret's value, on explicit request; `null` when there is no such secret. */
+  revealProjectSecret: (input: ProjectSecretKeyInput) => Promise<string | null>
 }

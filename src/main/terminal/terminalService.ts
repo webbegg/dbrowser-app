@@ -58,7 +58,10 @@ export interface TerminalServiceOptions {
   readonly platform?: NodeJS.Platform
   /** Checks shell candidates; defaults to `existsSync`. */
   readonly fileExists?: (path: string) => boolean
-  /** A project's own variables, applied over everything else (env vars, T5). */
+  /**
+   * A project's own variables (its overrides and secrets), read at each
+   * spawn and applied over everything else, the blocklist included.
+   */
   readonly extraEnv?: (
     projectId: string
   ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>

@@ -31,6 +31,7 @@ import {
   type TerminalSnapshot
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
@@ -72,6 +73,15 @@ let pullRequests: IpcHandlerDependencies['pullRequests']
 let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
 let devServers: IpcHandlerDependencies['devServers']
+let projectEnv: IpcHandlerDependencies['projectEnv']
+
+const PROJECT_ENV: ProjectEnvSnapshot = {
+  projectId: 'project-1',
+  files: [],
+  overrides: [],
+  secrets: [{ key: 'TOKEN' }],
+  secretsAvailable: true
+}
 
 const DEV_SERVER: DevServerSnapshot = {
   projectId: 'project-1',
@@ -186,9 +196,18 @@ beforeEach(() => {
     start: vi.fn(async () => DEV_SERVER),
     stop: vi.fn(async () => DEV_SERVER)
   }
+  projectEnv = {
+    get: vi.fn(async () => PROJECT_ENV),
+    setFileValue: vi.fn(async () => PROJECT_ENV),
+    setOverrides: vi.fn(async () => PROJECT_ENV),
+    setSecret: vi.fn(async () => PROJECT_ENV),
+    deleteSecret: vi.fn(async () => PROJECT_ENV),
+    revealSecret: vi.fn(async () => 'dummy-secret')
+  }
   deps = {
     terminals,
     devServers,
+    projectEnv,
     settingsStore,
     gitHubAuth,
     pullRequests,
@@ -472,6 +491,85 @@ describe('registerIpcHandlers', () => {
       await expect(invoke(channel, { projectId: 7 })).rejects.toThrow('Invalid dev server input')
       expect(action).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('runs project env actions on decoded input only, never a path', async () => {
+    await expect(invoke(IPC_CHANNELS.projectEnvGet, { projectId: PROJECT.id })).resolves.toEqual(
+      PROJECT_ENV
+    )
+    expect(projectEnv.get).toHaveBeenCalledWith({ projectId: PROJECT.id })
+
+    await invoke(IPC_CHANNELS.projectEnvSetFileValue, {
+      projectId: PROJECT.id,
+      name: '.env.local',
+      key: 'API_URL',
+      value: 'http://localhost:3000',
+      path: '/etc/hosts'
+    })
+    expect(projectEnv.setFileValue).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      name: '.env.local',
+      key: 'API_URL',
+      value: 'http://localhost:3000'
+    })
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvSetFileValue, {
+        projectId: PROJECT.id,
+        name: '../.env',
+        key: 'A',
+        value: '1'
+      })
+    ).rejects.toThrow('Invalid env file input')
+
+    await invoke(IPC_CHANNELS.projectEnvSetOverrides, {
+      projectId: PROJECT.id,
+      entries: [{ key: 'PORT', value: '4000' }]
+    })
+    expect(projectEnv.setOverrides).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      entries: [{ key: 'PORT', value: '4000' }]
+    })
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvSetOverrides, {
+        projectId: PROJECT.id,
+        entries: [{ key: 'BAD KEY', value: '1' }]
+      })
+    ).rejects.toThrow('Invalid env overrides input')
+
+    await invoke(IPC_CHANNELS.projectEnvSetSecret, {
+      projectId: PROJECT.id,
+      key: 'TOKEN',
+      value: 'dummy'
+    })
+    expect(projectEnv.setSecret).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      key: 'TOKEN',
+      value: 'dummy'
+    })
+    await invoke(IPC_CHANNELS.projectEnvDeleteSecret, { projectId: PROJECT.id, key: 'TOKEN' })
+    expect(projectEnv.deleteSecret).toHaveBeenCalledWith({ projectId: PROJECT.id, key: 'TOKEN' })
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvRevealSecret, { projectId: PROJECT.id, key: 'TOKEN' })
+    ).resolves.toBe('dummy-secret')
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvSetSecret, {
+        projectId: PROJECT.id,
+        key: 'TOKEN',
+        value: 'a\0'
+      })
+    ).rejects.toThrow('Invalid secret input')
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvRevealSecret, { projectId: PROJECT.id })
+    ).rejects.toThrow('Invalid secret input')
+  })
+
+  it('never echoes a rejected secret value in the error', async () => {
+    const error = await invoke(IPC_CHANNELS.projectEnvSetSecret, {
+      projectId: PROJECT.id,
+      key: 'BAD KEY',
+      value: 'dummy-leak'
+    }).catch((cause: unknown) => cause)
+    expect(String(error)).not.toContain('dummy-leak')
   })
 
   it('opens only https://github.com/ pages in the browser', async () => {
