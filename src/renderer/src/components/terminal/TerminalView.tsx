@@ -14,11 +14,11 @@ import { Terminal } from '@xterm/xterm'
 import { RotateCcwIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef } from 'react'
 
+import { DEFAULT_RESOLVED_KEYBINDINGS, resolveShortcutCommand } from '@shared/keybindings'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { useTheme } from '@renderer/hooks/useTheme'
 import { useTerminalStore, type TerminalTab } from '@renderer/terminalStore'
-import { isTerminalToggleShortcut } from './terminalShortcut'
 import { resolveTerminalTheme } from './terminalTheme'
 
 const FALLBACK_FONT_FAMILY =
@@ -87,7 +87,12 @@ export function TerminalView({
     terminal.loadAddon(new Unicode11Addon())
     terminal.unicode.activeVersion = '11'
     // Let the drawer toggle reach the window listener instead of the shell.
-    terminal.attachCustomKeyEventHandler((event) => !isTerminalToggleShortcut(event))
+    terminal.attachCustomKeyEventHandler(
+      (event) =>
+        resolveShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS, {
+          context: { terminalFocus: true }
+        }) !== 'terminal.toggle'
+    )
     terminal.open(container)
     terminalRef.current = terminal
 

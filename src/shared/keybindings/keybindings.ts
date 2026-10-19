@@ -132,6 +132,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: 'mod+[', command: 'navigation.back', when: '!terminalFocus' },
   { key: 'mod+]', command: 'navigation.forward', when: '!terminalFocus' },
   { key: 'mod+alt+b', command: 'rightPanel.toggle' },
+  // No `!terminalFocus`: the drawer toggles from inside the terminal too.
+  { key: 'mod+j', command: 'terminal.toggle' },
   { key: 'mod+shift+p', command: 'commandPalette.toggle', when: '!terminalFocus' },
   { key: 'mod+k', command: 'commandPalette.toggle', when: '!terminalFocus' },
   { key: 'mod+,', command: 'settings.open' }

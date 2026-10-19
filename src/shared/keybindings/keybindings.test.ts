@@ -385,6 +385,33 @@ describe('cross-command precedence', () => {
 })
 
 describe('resolveShortcutCommand', () => {
+  it('toggles the terminal drawer with mod+j, also from inside the terminal', () => {
+    const cmdJ = event({ key: 'j', code: 'KeyJ', metaKey: true })
+    const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
+    assert.strictEqual(
+      resolveShortcutCommand(cmdJ, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' }),
+      'terminal.toggle'
+    )
+    assert.strictEqual(
+      resolveShortcutCommand(ctrlJ, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'Win32' }),
+      'terminal.toggle'
+    )
+    assert.strictEqual(
+      resolveShortcutCommand(cmdJ, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: 'MacIntel',
+        context: { terminalFocus: true }
+      }),
+      'terminal.toggle'
+    )
+    assert.isNull(
+      resolveShortcutCommand(ctrlJ, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' })
+    )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'MacIntel'),
+      '⌘J'
+    )
+  })
+
   it('navigates history with mod+[ and mod+] outside the terminal', () => {
     const back = event({ key: '[', code: 'BracketLeft', metaKey: true })
     const forward = event({ key: ']', code: 'BracketRight', ctrlKey: true })

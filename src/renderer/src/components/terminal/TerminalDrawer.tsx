@@ -16,6 +16,7 @@
 import { ChevronDownIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 
+import { DEFAULT_RESOLVED_KEYBINDINGS, shortcutLabelForCommand } from '@shared/keybindings'
 import { Button } from '@renderer/components/ui/button'
 import { PanelTabCloseButton } from '@renderer/components/ui/panel-tab-close-button'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -23,7 +24,6 @@ import { cn } from '@renderer/lib/utils'
 import { useTerminalStore, type TerminalTab } from '@renderer/terminalStore'
 import { clampDrawerHeight } from '@renderer/terminalStore.logic'
 import { TerminalView } from './TerminalView'
-import { terminalToggleShortcutLabel } from './terminalShortcut'
 
 const KEYBOARD_RESIZE_STEP = 24
 
@@ -122,6 +122,8 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
   const { height, handleProps } = useDrawerResize()
 
   if (!entry?.drawerOpen) return null
+  const shortcut = shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle')
+  const hideLabel = shortcut ? `Hide terminal (${shortcut})` : 'Hide terminal'
   const activeTab = entry.tabs.find((tab) => tab.terminalId === entry.activeTerminalId) ?? null
 
   return (
@@ -205,7 +207,7 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
           >
             <ChevronDownIcon />
           </TooltipTrigger>
-          <TooltipPopup>{`Hide terminal (${terminalToggleShortcutLabel()})`}</TooltipPopup>
+          <TooltipPopup>{hideLabel}</TooltipPopup>
         </Tooltip>
       </div>
       <div role="tabpanel" className="min-h-0 flex-1">

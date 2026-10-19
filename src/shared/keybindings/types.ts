@@ -13,6 +13,7 @@ export const KEYBINDING_COMMANDS = [
   'commandPalette.toggle',
   'sidebar.toggle',
   'rightPanel.toggle',
+  'terminal.toggle',
   'settings.open',
   'navigation.back',
   'navigation.forward'

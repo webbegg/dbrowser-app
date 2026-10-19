@@ -1,6 +1,8 @@
 /**
  * The frame every shell page shares: the sidebar inset, the 52px titlebar with
- * the page title and the right-panel toggle, and a scrolling content column.
+ * the page title and the right-panel toggle, a scrolling content column, and
+ * an optional footer (the project terminal drawer) that takes its height out
+ * of that column instead of covering it.
  */
 import type { ReactNode } from 'react'
 
@@ -16,11 +18,14 @@ export function WorkspacePage({
   title,
   width = 'readable',
   contentClassName,
+  footer,
   children
 }: {
   title: string
   width?: WorkspacePageWidth
   contentClassName?: string
+  /** Rendered below the scrolling content, at full width. */
+  footer?: ReactNode
   children: ReactNode
 }): React.JSX.Element {
   const rightPanelOpen = useRightPanelStore((state) => state.isOpen)
@@ -41,6 +46,7 @@ export function WorkspacePage({
             {children}
           </WorkspacePageContainer>
         </div>
+        {footer}
       </div>
     </SidebarInset>
   )

@@ -3,6 +3,7 @@ import { FolderIcon, FolderOpenIcon, FolderXIcon, Trash2Icon } from 'lucide-reac
 import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
+import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
   AlertDialog,
   AlertDialogClose,
@@ -24,14 +25,15 @@ import {
 import { toastManager } from '@renderer/components/ui/toast'
 import { getLocalFileManagerName } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
+import { useTerminalStore } from '@renderer/terminalStore'
 
 export const Route = createFileRoute('/projects/$projectId')({
   component: ProjectHomeRoute
 })
 
 /**
- * A project's home. Minimal for now: later phases put the dev server and the
- * embedded browser here.
+ * A project's home, with the terminal drawer at the bottom. Later phases put
+ * the dev server and the embedded browser here.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -43,6 +45,7 @@ function ProjectHomeRoute(): React.JSX.Element {
   const openProject = useProjectsStore((state) => state.openProject)
   const revealProject = useProjectsStore((state) => state.revealProject)
   const removeProject = useProjectsStore((state) => state.removeProject)
+  const loadTerminals = useTerminalStore((state) => state.loadTerminals)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const projectExists = project !== null
 
@@ -53,6 +56,12 @@ function ProjectHomeRoute(): React.JSX.Element {
       console.warn('Could not mark the project opened.', cause)
     })
   }, [openProject, projectExists, projectId])
+
+  // Shells outlive the page in the main process; bring their tabs back.
+  useEffect(() => {
+    if (!projectExists) return
+    void loadTerminals(projectId)
+  }, [loadTerminals, projectExists, projectId])
 
   if (!project) {
     return (
@@ -80,7 +89,7 @@ function ProjectHomeRoute(): React.JSX.Element {
   const fileManagerName = getLocalFileManagerName(navigator.platform)
 
   return (
-    <WorkspacePage title={project.title}>
+    <WorkspacePage title={project.title} footer={<TerminalDrawer projectId={project.id} />}>
       <div className="flex flex-col gap-6 py-8">
         <div className="flex items-start gap-3">
           <FolderIcon className="mt-1 size-5 shrink-0 text-icon-muted" />
