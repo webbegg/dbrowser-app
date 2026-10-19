@@ -131,10 +131,12 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
               Secrets
             </Tabs.Tab>
           </Tabs.List>
-          <Tabs.Panel value="files" className="outline-none">
+          {/* Kept mounted so unsaved drafts survive a tab switch. Secrets are not:
+              a revealed value is dropped when its tab is left. */}
+          <Tabs.Panel value="files" keepMounted className="outline-none">
             <EnvFilesPanel projectId={projectId} entry={entry} />
           </Tabs.Panel>
-          <Tabs.Panel value="overrides" className="outline-none">
+          <Tabs.Panel value="overrides" keepMounted className="outline-none">
             <EnvOverridesPanel projectId={projectId} entry={entry} />
           </Tabs.Panel>
           <Tabs.Panel value="secrets" className="outline-none">

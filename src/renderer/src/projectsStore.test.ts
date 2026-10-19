@@ -177,4 +177,17 @@ describe('watchRemovedProjects', () => {
 
     expect(removed).toEqual(['a', 'b'])
   })
+
+  it('reports nothing when the list goes back to unloaded', async () => {
+    const { bridge } = fakeBridge([project('a'), project('b')])
+    const store = createProjectsStore(() => bridge)
+    const removed: string[] = []
+    const stop = watchRemovedProjects(store, (projectId) => removed.push(projectId))
+
+    await store.getState().load()
+    store.setState({ projects: null })
+    stop()
+
+    expect(removed).toEqual([])
+  })
 })
