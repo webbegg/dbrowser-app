@@ -4,6 +4,11 @@
  * and, when the process dies, ends every live session and forks a fresh one
  * on the next spawn. The fork is injected so this module never imports
  * Electron; `ptyHostProcess.ts` provides the real one.
+ *
+ * A spawn never waits forever: a host that does not answer in time, or
+ * answers with a malformed `spawned` event, rejects it. A pty the host
+ * reports for a spawn nobody waits for any more is killed, so a late answer
+ * cannot leave an orphan shell behind.
  */
 import {
   decodePtyHostEvent,
@@ -22,7 +27,8 @@ export interface PtyHostChild {
 
 export type ForkPtyHost = () => PtyHostChild
 
-export type PtySpawnOptions = Omit<PtySpawnRequest, 'type' | 'id'>
+/** What a caller asks the host to spawn; the client assigns the session id. */
+export type PtyHostSpawnOptions = Omit<PtySpawnRequest, 'type' | 'id'>
 
 export interface PtyExit {
   /** `null` when the session ended without a process exit (host crash or dispose). */
@@ -47,7 +53,7 @@ export interface PtyHandle {
 
 export interface PtyHostClient {
   /** Resolves once the pty runs; rejects when the spawn fails. */
-  spawn(options: PtySpawnOptions): Promise<PtyHandle>
+  spawn(options: PtyHostSpawnOptions): Promise<PtyHandle>
   /** Kills the host process and ends every session. */
   dispose(): void
 }
@@ -56,11 +62,25 @@ export interface PtyHostClientDependencies {
   readonly fork: ForkPtyHost
   /** Host errors that end no spawn (malformed traffic, a failed write). */
   readonly onHostError?: (message: string, id?: string) => void
+  /** How long a spawn waits for the host's answer before it rejects. */
+  readonly spawnTimeoutMs?: number
 }
 
 interface PendingSpawn {
   readonly resolve: (handle: PtyHandle) => void
   readonly reject: (error: Error) => void
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
+const DEFAULT_SPAWN_TIMEOUT_MS = 10_000
+
+type UnknownRecord = Record<string, unknown>
+
+/** The id of a raw `spawned` event that failed to decode, if it has one. */
+function malformedSpawnedId(message: unknown): string | null {
+  if (typeof message !== 'object' || message === null) return null
+  const { type, id } = message as UnknownRecord
+  return type === 'spawned' && typeof id === 'string' ? id : null
 }
 
 interface LiveSession {
@@ -71,6 +91,7 @@ interface LiveSession {
 
 export function createPtyHostClient(dependencies: PtyHostClientDependencies): PtyHostClient {
   const { fork, onHostError } = dependencies
+  const spawnTimeoutMs = dependencies.spawnTimeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS
   const pending = new Map<string, PendingSpawn>()
   const sessions = new Map<string, LiveSession>()
   let child: PtyHostChild | null = null
@@ -79,6 +100,20 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
 
   function send(request: PtyHostRequest): void {
     child?.postMessage(request)
+  }
+
+  /** Removes a pending spawn and stops its timeout; `undefined` when not pending. */
+  function takePending(id: string): PendingSpawn | undefined {
+    const spawn = pending.get(id)
+    if (!spawn) return undefined
+    pending.delete(id)
+    clearTimeout(spawn.timer)
+    return spawn
+  }
+
+  /** Kills a pty nobody owns (a late or malformed answer). */
+  function killOrphan(id: string): void {
+    send({ type: 'kill', id, signal: 'SIGKILL' })
   }
 
   function finishSession(id: string, exit: PtyExit): void {
@@ -93,9 +128,8 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
 
   /** Ends every session and pending spawn of a host that is gone. */
   function abandonAll(reason: string): void {
-    for (const [id, spawn] of [...pending]) {
-      pending.delete(id)
-      spawn.reject(new Error(reason))
+    for (const id of [...pending.keys()]) {
+      takePending(id)?.reject(new Error(reason))
     }
     for (const id of [...sessions.keys()]) {
       finishSession(id, { exitCode: null, signal: null, error: reason })
@@ -134,9 +168,12 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
   function handleEvent(event: PtyHostEvent): void {
     switch (event.type) {
       case 'spawned': {
-        const spawn = pending.get(event.id)
-        if (!spawn) return
-        pending.delete(event.id)
+        const spawn = takePending(event.id)
+        if (!spawn) {
+          // The spawn timed out (or never existed): nobody will ever own it.
+          killOrphan(event.id)
+          return
+        }
         const session: LiveSession = {
           dataListeners: new Set(),
           exitListeners: new Set(),
@@ -150,9 +187,8 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
         for (const listener of sessions.get(event.id)?.dataListeners ?? []) listener(event.data)
         return
       case 'exit': {
-        const spawn = pending.get(event.id)
+        const spawn = takePending(event.id)
         if (spawn) {
-          pending.delete(event.id)
           spawn.reject(new Error(`The pty exited before it started (code ${event.exitCode}).`))
           return
         }
@@ -160,9 +196,8 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
         return
       }
       case 'error': {
-        const spawn = event.id === undefined ? undefined : pending.get(event.id)
-        if (spawn && event.id !== undefined) {
-          pending.delete(event.id)
+        const spawn = event.id === undefined ? undefined : takePending(event.id)
+        if (spawn) {
           spawn.reject(new Error(event.message))
           return
         }
@@ -180,8 +215,19 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
     forked.onMessage((message) => {
       if (child !== forked) return
       const event = decodePtyHostEvent(message)
-      if (event) handleEvent(event)
-      else onHostError?.('Ignored a malformed pty host event.')
+      if (event) {
+        handleEvent(event)
+        return
+      }
+      // A malformed answer to a pending spawn would otherwise leave it waiting.
+      const spawnedId = malformedSpawnedId(message)
+      const spawn = spawnedId === null ? undefined : takePending(spawnedId)
+      if (spawn && spawnedId !== null) {
+        killOrphan(spawnedId)
+        spawn.reject(new Error('The pty host sent a malformed spawn reply.'))
+        return
+      }
+      onHostError?.('Ignored a malformed pty host event.')
     })
     forked.onExit((code) => {
       if (child !== forked) return
@@ -203,7 +249,13 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
           reject(error instanceof Error ? error : new Error(String(error)))
           return
         }
-        pending.set(id, { resolve, reject })
+        const timer = setTimeout(() => {
+          if (!takePending(id)) return
+          // The host may still start it; kill it now, and again if it does.
+          killOrphan(id)
+          reject(new Error('The pty host did not start the pty in time.'))
+        }, spawnTimeoutMs)
+        pending.set(id, { resolve, reject, timer })
         host.postMessage({
           type: 'spawn',
           id,

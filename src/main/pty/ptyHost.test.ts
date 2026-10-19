@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import {
   createPtyHost,
   type PtyHost,
@@ -60,7 +60,9 @@ interface HostSetup {
   readonly events: PtyHostEvent[]
 }
 
-function setup(options: { platform?: NodeJS.Platform } = {}): HostSetup {
+function setup(
+  options: { platform?: NodeJS.Platform; outputFlushMs?: number; outputFlushChars?: number } = {}
+): HostSetup {
   const ptys: FakePty[] = []
   const spawnCalls: Array<{ file: string; args: string[]; options: PtySpawnOptions }> = []
   let nextPid = 100
@@ -78,7 +80,11 @@ function setup(options: { platform?: NodeJS.Platform } = {}): HostSetup {
   const host = createPtyHost({
     loadPty,
     post: (event) => events.push(event),
-    ...(options.platform ? { platform: options.platform } : {})
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.outputFlushMs === undefined ? {} : { outputFlushMs: options.outputFlushMs }),
+    ...(options.outputFlushChars === undefined
+      ? {}
+      : { outputFlushChars: options.outputFlushChars })
   })
   return { host, ptys, spawnCalls, loadPty, events }
 }
@@ -99,6 +105,10 @@ function spawnRequest(
     ...overrides
   }
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('createPtyHost', () => {
   it('loads the pty module lazily, on the first spawn only', () => {
@@ -151,10 +161,60 @@ describe('createPtyHost', () => {
     ptys[1]?.emitExit(1, 15)
 
     expect(events.slice(2)).toEqual([
-      { type: 'data', id: 'b', data: 'from b' },
       { type: 'data', id: 'a', data: 'from a' },
       { type: 'exit', id: 'a', exitCode: 0, signal: null },
+      { type: 'data', id: 'b', data: 'from b' },
       { type: 'exit', id: 'b', exitCode: 1, signal: 15 }
+    ])
+  })
+
+  it('coalesces output per pty and posts it after the flush interval', () => {
+    vi.useFakeTimers()
+    const { host, ptys, events } = setup({ outputFlushMs: 5 })
+    host.handleMessage(spawnRequest('a'))
+    host.handleMessage(spawnRequest('b'))
+
+    ptys[0]?.emitData('one ')
+    ptys[1]?.emitData('other')
+    ptys[0]?.emitData('two')
+    expect(events).toHaveLength(2)
+    vi.advanceTimersByTime(5)
+
+    expect(events.slice(2)).toEqual([
+      { type: 'data', id: 'a', data: 'one two' },
+      { type: 'data', id: 'b', data: 'other' }
+    ])
+  })
+
+  it('posts output at once when the pending output reaches the size threshold', () => {
+    vi.useFakeTimers()
+    const { host, ptys, events } = setup({ outputFlushChars: 8 })
+    host.handleMessage(spawnRequest('a'))
+
+    ptys[0]?.emitData('1234')
+    ptys[0]?.emitData('5678')
+    ptys[0]?.emitData('9')
+
+    expect(events.slice(1)).toEqual([{ type: 'data', id: 'a', data: '12345678' }])
+    vi.runAllTimers()
+    expect(events.slice(1)).toEqual([
+      { type: 'data', id: 'a', data: '12345678' },
+      { type: 'data', id: 'a', data: '9' }
+    ])
+  })
+
+  it('posts pending output before the exit event', () => {
+    vi.useFakeTimers()
+    const { host, ptys, events } = setup()
+    host.handleMessage(spawnRequest('a'))
+
+    ptys[0]?.emitData('last words')
+    ptys[0]?.emitExit(0)
+    vi.runAllTimers()
+
+    expect(events.slice(1)).toEqual([
+      { type: 'data', id: 'a', data: 'last words' },
+      { type: 'exit', id: 'a', exitCode: 0, signal: null }
     ])
   })
 

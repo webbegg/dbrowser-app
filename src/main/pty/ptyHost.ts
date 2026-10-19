@@ -45,6 +45,10 @@ export interface PtyHostDependencies {
   /** Sends an event to main. */
   readonly post: (event: PtyHostEvent) => void
   readonly platform?: NodeJS.Platform
+  /** How long a pty's output is coalesced before it is posted. */
+  readonly outputFlushMs?: number
+  /** Pending output of this many characters is posted at once. */
+  readonly outputFlushChars?: number
 }
 
 export interface PtyHost {
@@ -55,10 +59,22 @@ export interface PtyHost {
 }
 
 const TERMINAL_NAME = 'xterm-256color'
+/**
+ * A noisy pty (a dev server, `cat` of a large file) emits thousands of small
+ * chunks a second; posting each one costs a structured clone and a message
+ * hop. Output is coalesced per pty for a few milliseconds instead, short
+ * enough to stay invisible when typing.
+ */
+const DEFAULT_OUTPUT_FLUSH_MS = 5
+const DEFAULT_OUTPUT_FLUSH_CHARS = 64 * 1024
 
 interface PtySession {
   readonly pty: PtyProcess
   readonly subscriptions: readonly PtyDisposable[]
+  /** Output not posted yet, flushed by `flushTimer`, the size threshold or the exit. */
+  pending: string[]
+  pendingChars: number
+  flushTimer: ReturnType<typeof setTimeout> | null
 }
 
 function errorMessage(error: unknown): string {
@@ -68,6 +84,8 @@ function errorMessage(error: unknown): string {
 export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
   const { post } = dependencies
   const platform = dependencies.platform ?? process.platform
+  const outputFlushMs = dependencies.outputFlushMs ?? DEFAULT_OUTPUT_FLUSH_MS
+  const outputFlushChars = dependencies.outputFlushChars ?? DEFAULT_OUTPUT_FLUSH_CHARS
   const sessions = new Map<string, PtySession>()
   let ptyModule: PtyModule | null = null
   let disposed = false
@@ -76,7 +94,30 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
     const session = sessions.get(id)
     if (!session) return
     sessions.delete(id)
+    if (session.flushTimer) clearTimeout(session.flushTimer)
+    session.flushTimer = null
+    session.pending = []
     for (const subscription of session.subscriptions) subscription.dispose()
+  }
+
+  function flushOutput(id: string, session: PtySession): void {
+    if (session.flushTimer) clearTimeout(session.flushTimer)
+    session.flushTimer = null
+    if (session.pending.length === 0) return
+    const data = session.pending.join('')
+    session.pending = []
+    session.pendingChars = 0
+    post({ type: 'data', id, data })
+  }
+
+  function bufferOutput(id: string, session: PtySession, data: string): void {
+    session.pending.push(data)
+    session.pendingChars += data.length
+    if (session.pendingChars >= outputFlushChars) {
+      flushOutput(id, session)
+      return
+    }
+    session.flushTimer ??= setTimeout(() => flushOutput(id, session), outputFlushMs)
   }
 
   function spawn(request: PtySpawnRequest): void {
@@ -110,14 +151,24 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
       return
     }
 
-    const subscriptions = [
-      pty.onData((data) => post({ type: 'data', id, data })),
+    const subscriptions: PtyDisposable[] = []
+    const session: PtySession = {
+      pty,
+      subscriptions,
+      pending: [],
+      pendingChars: 0,
+      flushTimer: null
+    }
+    subscriptions.push(
+      pty.onData((data) => bufferOutput(id, session, data)),
       pty.onExit(({ exitCode, signal }) => {
+        // The last output belongs before the exit.
+        flushOutput(id, session)
         endSession(id)
         post({ type: 'exit', id, exitCode, signal: signal ? signal : null })
       })
-    ]
-    sessions.set(id, { pty, subscriptions })
+    )
+    sessions.set(id, session)
     post({ type: 'spawned', id, pid: pty.pid })
   }
 

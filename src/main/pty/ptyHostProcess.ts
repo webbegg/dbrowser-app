@@ -1,8 +1,9 @@
 /**
  * Forks the real pty host utility process. electron.vite.config.ts builds
- * `ptyHost.ts` as its own main entry, `out/main/ptyHost.js`, next to
- * `index.js`, so it is never part of the main bundle. Kept apart from
- * `ptyHostClient.ts` so the client stays testable without Electron.
+ * `ptyHost.ts` as an explicit rollup input, `out/main/ptyHost.js`, next to
+ * `index.js`, so it is never part of the main bundle; this module only knows
+ * that path (no `?modulePath` import). Kept apart from `ptyHostClient.ts` so
+ * the client stays testable without Electron.
  */
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'

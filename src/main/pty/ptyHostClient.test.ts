@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import {
   createPtyHostClient,
   type PtyHostClient,
@@ -62,7 +62,7 @@ interface ClientSetup {
   readonly onHostError: Mock<(message: string, id?: string) => void>
 }
 
-function setup(): ClientSetup {
+function setup(options: { spawnTimeoutMs?: number } = {}): ClientSetup {
   const children: FakeChild[] = []
   const fork = vi.fn(() => {
     const child = new FakeChild()
@@ -70,9 +70,13 @@ function setup(): ClientSetup {
     return child
   })
   const onHostError = vi.fn()
-  const client = createPtyHostClient({ fork, onHostError })
+  const client = createPtyHostClient({ fork, onHostError, ...options })
   return { client, fork, children, onHostError }
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('createPtyHostClient', () => {
   it('forks the host lazily on the first spawn and reuses it afterwards', async () => {
@@ -264,6 +268,61 @@ describe('createPtyHostClient', () => {
     expect(children[0]?.killed).toBe(true)
     expect(exits).toEqual([{ exitCode: null, signal: null, error: 'The pty host was disposed.' }])
     await expect(client.spawn(spawnOptions)).rejects.toThrow('The pty host was disposed.')
+  })
+
+  it('rejects a spawn the host never answers and kills the pty if it starts later', async () => {
+    vi.useFakeTimers()
+    const { client, children } = setup({ spawnTimeoutMs: 500 })
+    const pending = client.spawn(spawnOptions)
+    const rejection = expect(pending).rejects.toThrow('The pty host did not start the pty in time.')
+    const id = children[0]?.sent[0]?.id
+
+    vi.advanceTimersByTime(500)
+    await rejection
+    children[0]?.emit({ type: 'spawned', id, pid: 10 })
+
+    expect(children[0]?.sent.slice(1)).toEqual([
+      { type: 'kill', id, signal: 'SIGKILL' },
+      { type: 'kill', id, signal: 'SIGKILL' }
+    ])
+  })
+
+  it('does not time out a spawn the host answered', async () => {
+    vi.useFakeTimers()
+    const { client, children } = setup({ spawnTimeoutMs: 500 })
+    const pending = client.spawn(spawnOptions)
+    children[0]?.acceptLastSpawn(10)
+    const handle = await pending
+
+    vi.advanceTimersByTime(1_000)
+
+    expect(handle.pid).toBe(10)
+    expect(children[0]?.sent).toHaveLength(1)
+  })
+
+  it('rejects the spawn when the host answers it with a malformed spawned event', async () => {
+    const { client, children, onHostError } = setup()
+    const pending = client.spawn(spawnOptions)
+    const id = children[0]?.sent[0]?.id
+
+    children[0]?.emit({ type: 'spawned', id, pid: -1 })
+
+    await expect(pending).rejects.toThrow('The pty host sent a malformed spawn reply.')
+    expect(children[0]?.sent.at(-1)).toEqual({ type: 'kill', id, signal: 'SIGKILL' })
+    expect(onHostError).not.toHaveBeenCalled()
+  })
+
+  it('kills a pty the host reports for a spawn nobody waits for', () => {
+    const { client, children } = setup()
+    void client.spawn(spawnOptions).catch(() => undefined)
+
+    children[0]?.emit({ type: 'spawned', id: 'pty-unknown', pid: 10 })
+
+    expect(children[0]?.sent.at(-1)).toEqual({
+      type: 'kill',
+      id: 'pty-unknown',
+      signal: 'SIGKILL'
+    })
   })
 
   it('does not fork on dispose when it never spawned', () => {
