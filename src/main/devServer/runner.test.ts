@@ -434,6 +434,67 @@ describe('runner stop', () => {
   })
 })
 
+describe('runner dispose', () => {
+  it('sends the group SIGKILL as soon as the leader exited, before resolving', async () => {
+    const h = setup({ exitOnSigterm: true })
+    await h.begin(DEV_ONLY)
+    h.spawned[0]!.child.out(LOCAL_LINE)
+    await h.tick()
+
+    const disposed = h.runner.dispose()
+    await h.tick()
+    await disposed
+
+    expect(h.killTree.mock.calls).toEqual([
+      [1000, 'SIGTERM'],
+      [1000, 'SIGKILL']
+    ])
+    expect(h.runner.getState()).toEqual({ status: 'stopped', exitCode: null })
+    await h.tick(10_000)
+    expect(h.killTree).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('escalates after the grace period when the leader ignores SIGTERM', async () => {
+    const h = setup()
+    await h.begin(DEV_ONLY)
+    let done = false
+    const disposed = h.runner.dispose().then(() => (done = true))
+    await h.tick(2_999)
+    expect(done).toBe(false)
+    await h.tick(1)
+    await disposed
+
+    expect(h.killTree.mock.calls).toEqual([
+      [1000, 'SIGTERM'],
+      [1000, 'SIGKILL']
+    ])
+  })
+
+  it('also sweeps the group of a failed run still in its grace period', async () => {
+    const h = setup({ exitOnSigterm: true })
+    await h.begin(DEV_ONLY)
+    h.spawned[0]!.child.out('  ➜  Local:   http://192.168.1.5:5173/\r\n')
+    await h.tick()
+    expect(h.runner.getState()).toMatchObject({ code: 'URL_NOT_LOOPBACK' })
+
+    const disposed = h.runner.dispose()
+    await h.tick()
+    await disposed
+
+    expect(h.killTree.mock.calls).toEqual([
+      [1000, 'SIGTERM'],
+      [1000, 'SIGKILL']
+    ])
+  })
+
+  it('resolves at once for an idle runner', async () => {
+    const h = setup()
+    await h.runner.dispose()
+    expect(h.killTree).not.toHaveBeenCalled()
+  })
+})
+
 describe('runner lifecycle', () => {
   it('throws RunnerBusyError when started while active', async () => {
     const h = setup()

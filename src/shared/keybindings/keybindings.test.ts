@@ -410,9 +410,14 @@ describe('resolveShortcutCommand', () => {
       shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'MacIntel'),
       '⌘J'
     )
+    // Off macOS the label names the chord that also works inside the shell.
     assert.strictEqual(
       shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'Win32'),
-      'Ctrl+J'
+      'Ctrl+`'
+    )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'Linux x86_64'),
+      'Ctrl+`'
     )
   })
 

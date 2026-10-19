@@ -42,7 +42,10 @@ export interface ProjectService {
   addProject(rawPath: string): Promise<AddProjectResult>
   /** Creates `<parent>/<slug>` as a Git repository and adds it (see `scaffoldNewProject`). */
   createNewProject(input: CreateNewProjectInput): Promise<CreateNewProjectResult>
-  /** Removes a project from the list; never deletes files. */
+  /**
+   * Removes a project from the list; never deletes its files. Its cleanup
+   * (`onRemoved`) runs in the background.
+   */
   removeProject(id: string): Promise<boolean>
   /** Marks a project opened (palette ordering); `null` for an unknown id. */
   openProject(id: string): Promise<Project | null>
@@ -58,6 +61,12 @@ export function createProjectService(options: {
   readonly gitEnv?: () => NodeJS.ProcessEnv
   /** Settles once PATH is repaired from the login shell; new projects wait for it. */
   readonly gitReady?: Promise<unknown>
+  /**
+   * Runs after a project was removed: stops its processes and deletes what
+   * dbrowser kept for it. Not awaited by `removeProject` (a dev server may
+   * take seconds to stop); a failure is logged.
+   */
+  readonly onRemoved?: (projectId: string) => Promise<void>
 }): ProjectService {
   const { store } = options
   const home = (): string => options.homeDirectory ?? homedir()
@@ -116,7 +125,15 @@ export function createProjectService(options: {
         throw cause
       }
     },
-    removeProject: (id) => store.remove(id),
+    removeProject: async (id) => {
+      const removed = await store.remove(id)
+      if (removed && options.onRemoved) {
+        options.onRemoved(id).catch((cause: unknown) => {
+          console.warn('Could not clean up a removed project.', cause)
+        })
+      }
+      return removed
+    },
     openProject: (id) => store.touch(id),
     subscribe: (listener) => store.subscribe(listener)
   }

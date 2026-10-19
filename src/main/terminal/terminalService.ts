@@ -114,6 +114,12 @@ export interface TerminalService {
    * through the returned handle, while the session records its output.
    */
   runCommand(input: RunCommandInput): Promise<PtyHandle>
+  /**
+   * Ends and forgets every session of a removed project, its command session
+   * included, waiting for those still being created; resolves once all ended
+   * or gave up.
+   */
+  closeProject(projectId: string): Promise<void>
   /** Ends every shell (app quit) and refuses new sessions; resolves once all ended or gave up. */
   disposeAll(): Promise<void>
 }
@@ -135,7 +141,7 @@ interface TerminalSession {
   readonly terminalId: string
   readonly projectId: string
   /** Main runs commands in it; renderers only attach (see `prepareCommandSession`). */
-  readonly command: boolean
+  readonly isCommandSession: boolean
   shell: string
   readonly createdAt: string
   /** The last size a renderer gave it; a command session's next run starts at it. */
@@ -172,7 +178,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
   const historyLimits = options.historyLimits ?? DEFAULT_HISTORY_LIMITS
   const sessions = new Map<string, TerminalSession>()
   /** Sessions being created, so a second `open` of the same id waits instead of spawning. */
-  const opening = new Map<string, Promise<TerminalSnapshot>>()
+  const opening = new Map<string, { projectId: string; creating: Promise<TerminalSnapshot> }>()
   let disposed = false
 
   function summary(session: TerminalSession): TerminalSummary {
@@ -321,7 +327,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     const session: TerminalSession = {
       terminalId,
       projectId: input.projectId,
-      command: false,
+      isCommandSession: false,
       shell: shell.file,
       createdAt: now().toISOString(),
       size: { cols: input.cols, rows: input.rows },
@@ -400,13 +406,13 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
         // Only yield when a creation is in flight: the check-and-register
         // below must stay synchronous so two opens never both spawn.
         const inFlight = opening.get(input.terminalId)
-        if (inFlight) await inFlight
+        if (inFlight) await inFlight.creating
         const existing = sessions.get(input.terminalId)
         if (existing) return attach(existing, input)
       }
       const terminalId = input.terminalId ?? createId()
       const creating = createSession(terminalId, input)
-      opening.set(terminalId, creating)
+      opening.set(terminalId, { projectId: input.projectId, creating })
       try {
         return await creating
       } finally {
@@ -434,7 +440,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       // Command sessions end with their owner (the dev server), not with a tab.
       if (isReservedTerminalId(terminalId)) return false
       const inFlight = opening.get(terminalId)
-      if (inFlight) await inFlight.catch(() => null)
+      if (inFlight) await inFlight.creating.catch(() => null)
       const session = sessions.get(terminalId)
       if (!session || session.closed) return false
       await stop(session)
@@ -444,7 +450,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
 
     list({ projectId }) {
       return [...sessions.values()]
-        .filter((session) => session.projectId === projectId && !session.command)
+        .filter((session) => session.projectId === projectId && !session.isCommandSession)
         .map(summary)
     },
 
@@ -463,7 +469,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       sessions.set(terminalId, {
         terminalId,
         projectId,
-        command: true,
+        isCommandSession: true,
         shell: '',
         createdAt: now().toISOString(),
         size: { ...DEFAULT_COMMAND_SIZE },
@@ -483,7 +489,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
 
     async runCommand({ terminalId, command }) {
       const session = sessions.get(terminalId)
-      if (!session?.command) throw new Error(NOT_AVAILABLE)
+      if (!session?.isCommandSession) throw new Error(NOT_AVAILABLE)
       if (session.handle || session.launching) {
         throw new Error('A command is already running in this terminal.')
       }
@@ -493,6 +499,14 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       } finally {
         session.launching = false
       }
+    },
+
+    async closeProject(projectId) {
+      const inFlight = [...opening.values()].filter((entry) => entry.projectId === projectId)
+      await Promise.all(inFlight.map((entry) => entry.creating.catch(() => null)))
+      const owned = [...sessions.values()].filter((session) => session.projectId === projectId)
+      await Promise.all(owned.map(stop))
+      for (const session of owned) forget(session)
     },
 
     async disposeAll() {

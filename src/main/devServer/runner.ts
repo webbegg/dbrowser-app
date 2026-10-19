@@ -9,9 +9,16 @@
  * SIGTERM, then SIGKILL after a grace period, even when the shell already
  * exited, since a child may have ignored SIGTERM. A failed run's state is
  * published at once, but a restart spawns nothing until that run's process
- * is gone: its terminal runs one command at a time.
+ * is gone: its terminal runs one command at a time. Disposing (app quit,
+ * project removal) stops the same way but does not leave the SIGKILL to a
+ * timer: it is sent as soon as the leader exited, and dispose resolves after
+ * it, so the pty host is still there to deliver it.
  */
-import type { DevServerRunErrorCode, DevServerState } from '@shared/contracts/devServer'
+import {
+  isDevServerActive,
+  type DevServerRunErrorCode,
+  type DevServerState
+} from '@shared/contracts/devServer'
 import { isLoopbackUrl, parseDevUrl } from './url'
 
 const URL_TIMEOUT_MS = 60_000
@@ -58,6 +65,12 @@ export interface Runner {
   start(plan: RunPlan): void
   /** Idempotent; resolves after the exit or the SIGKILL escalation. */
   stop(): Promise<void>
+  /**
+   * Stops like `stop`, then sends every pending group SIGKILL at once (after
+   * the leader exited or the grace period passed) instead of on its timer.
+   * Resolves once every SIGKILL was sent.
+   */
+  dispose(): Promise<void>
   getState(): DevServerState
   isActive(): boolean
   subscribe(listener: (state: DevServerState) => void): () => void
@@ -77,6 +90,10 @@ interface Proc {
   exitCode: number | null
   readonly exitPromise: Promise<void>
   terminating?: Promise<void>
+  /** Sends the group SIGKILL now, unless it was sent already; set by `terminate`. */
+  sweep?: () => void
+  /** Resolves once the group SIGKILL was sent. */
+  swept?: Promise<void>
 }
 
 /** One Run per start(); events from a superseded run are dropped (generation guard). */
@@ -108,6 +125,8 @@ export function createRunner(deps: RunnerDeps): Runner {
   let state: DevServerState = { status: 'idle' }
   let current: Run | null = null
   let stopping: Promise<void> | null = null
+  /** Terminated processes whose group SIGKILL has not been sent yet. */
+  const unswept = new Set<Proc>()
 
   function setState(next: DevServerState): void {
     state = next
@@ -120,8 +139,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
   }
 
-  const isActive = (): boolean =>
-    state.status === 'installing' || state.status === 'starting' || state.status === 'running'
+  const isActive = (): boolean => isDevServerActive(state)
 
   const isLive = (run: Run): boolean => run === current && !run.settled
 
@@ -145,16 +163,26 @@ export function createRunner(deps: RunnerDeps): Runner {
     // descendant may have ignored SIGTERM. stop() still resolves as soon as
     // the leader is gone.
     proc.terminating ??= (async () => {
+      let resolveSwept: () => void = () => undefined
+      proc.swept = new Promise<void>((resolve) => (resolveSwept = resolve))
+      const timer = setTimeout(() => proc.sweep?.(), KILL_GRACE_MS)
+      proc.sweep = () => {
+        if (!unswept.delete(proc)) return
+        clearTimeout(timer)
+        proc.child.killGroup('SIGKILL')
+        resolveSwept()
+      }
+      unswept.add(proc)
       proc.child.killGroup('SIGTERM')
-      const sweep = new Promise<void>((resolve) => {
-        setTimeout(() => {
-          proc.child.killGroup('SIGKILL')
-          resolve()
-        }, KILL_GRACE_MS)
-      })
-      await Promise.race([proc.exitPromise, sweep])
+      await Promise.race([proc.exitPromise, proc.swept])
     })()
     return proc.terminating
+  }
+
+  /** Waits for the leader to exit (or the grace period), then sends the group SIGKILL now. */
+  async function sweepNow(proc: Proc): Promise<void> {
+    await Promise.race([proc.exitPromise, proc.swept])
+    proc.sweep?.()
   }
 
   /** Resolves once the run's process is gone (or was SIGKILLed and given a moment to exit). */
@@ -288,6 +316,23 @@ export function createRunner(deps: RunnerDeps): Runner {
     run.launching = tracked
   }
 
+  function stop(): Promise<void> {
+    if (stopping) return stopping
+    const run = current
+    if (!run || !isActive()) return Promise.resolve()
+    run.stopRequested = true
+    clearTimers(run)
+    stopping = (async () => {
+      if (run.launching) await run.launching
+      if (run.proc) await terminate(run.proc)
+      run.settled = true
+      setState({ status: 'stopped', exitCode: run.proc?.exitCode ?? null })
+    })().finally(() => {
+      stopping = null
+    })
+    return stopping
+  }
+
   return {
     start(plan) {
       if (isActive()) throw new RunnerBusyError()
@@ -310,21 +355,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       }
     },
 
-    stop() {
-      if (stopping) return stopping
-      const run = current
-      if (!run || !isActive()) return Promise.resolve()
-      run.stopRequested = true
-      clearTimers(run)
-      stopping = (async () => {
-        if (run.launching) await run.launching
-        if (run.proc) await terminate(run.proc)
-        run.settled = true
-        setState({ status: 'stopped', exitCode: run.proc?.exitCode ?? null })
-      })().finally(() => {
-        stopping = null
-      })
-      return stopping
+    stop,
+
+    async dispose() {
+      await stop()
+      await Promise.all([...unswept].map(sweepNow))
     },
 
     getState: () => state,

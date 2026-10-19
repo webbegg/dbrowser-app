@@ -54,7 +54,16 @@ export interface DevServerService {
   start(input: DevServerProjectInput): Promise<DevServerSnapshot>
   /** Stops the process tree; resolves once it exited or was killed. */
   stop(input: DevServerProjectInput): Promise<DevServerSnapshot>
-  /** Stops every dev server (app quit) and refuses new starts. */
+  /**
+   * Stops a removed project's dev server and forgets it. Like `stopAll`, it
+   * resolves only after the group SIGKILL was sent.
+   */
+  removeProject(projectId: string): Promise<void>
+  /**
+   * Stops every dev server (app quit) and refuses new starts. Resolves only
+   * after every process group got its SIGKILL, so the pty host disposed right
+   * after has delivered it and no descendant outlives the app.
+   */
   stopAll(): Promise<void>
 }
 
@@ -168,9 +177,16 @@ export function createDevServerService(options: DevServerServiceOptions): DevSer
       return snapshot(projectId, await inspect(projectId))
     },
 
+    async removeProject(projectId) {
+      const entry = entries.get(projectId)
+      if (!entry) return
+      entries.delete(projectId)
+      await entry.runner.dispose()
+    },
+
     async stopAll() {
       disposed = true
-      await Promise.all([...entries.values()].map((entry) => entry.runner.stop()))
+      await Promise.all([...entries.values()].map((entry) => entry.runner.dispose()))
     }
   }
 }

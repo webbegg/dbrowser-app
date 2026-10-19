@@ -250,9 +250,37 @@ describe('createDevServerService', () => {
       devServerTerminalId('project-1'),
       devServerTerminalId('project-2')
     ])
-    expect(processes.map((process) => process.kills)).toEqual([['SIGTERM'], ['SIGTERM']])
+    // Quitting waits for the group SIGKILL: the pty host is disposed right after.
+    expect(processes.map((process) => process.kills)).toEqual([
+      ['SIGTERM', 'SIGKILL'],
+      ['SIGTERM', 'SIGKILL']
+    ])
     await expect(service.start({ projectId: 'project-1' })).rejects.toThrow(
       'The app is shutting down.'
     )
+  })
+
+  it('stops and forgets a removed project, leaving the others running', async () => {
+    trusted.add('/repo/app')
+    trusted.add('/repo/other')
+    const service = setup()
+    await service.start({ projectId: 'project-1' })
+    await service.start({ projectId: 'project-2' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const removing = service.removeProject('project-1')
+    await vi.advanceTimersByTimeAsync(0)
+    await removing
+
+    expect(processes.map((process) => process.kills)).toEqual([['SIGTERM', 'SIGKILL'], []])
+    expect(events.at(-1)).toEqual({
+      type: 'state',
+      projectId: 'project-1',
+      state: { status: 'stopped', exitCode: null }
+    })
+    expect((await service.get({ projectId: 'project-2' })).state.status).not.toBe('stopped')
+    // Nothing is left to stop for the removed project.
+    await service.stopAll()
+    expect(processes[0]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
   })
 })

@@ -656,6 +656,53 @@ describe('createTerminalService', () => {
     })
   })
 
+  describe('closeProject', () => {
+    const DEV = 'dev-0123456789abcdef'
+
+    it('ends and forgets every session of a removed project, its command session included', async () => {
+      const service = setup({ killGraceMs: 1_000 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-2', cols: 80, rows: 24 })
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+      await service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+      host.ptys[0]?.ignoredSignals.add('SIGHUP')
+
+      const closing = service.closeProject('project-1')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await closing
+
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP', 'SIGKILL'])
+      expect(host.ptys[2]?.kills).toEqual(['SIGHUP'])
+      expect(host.ptys[1]?.kills).toEqual([])
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+      expect(service.list({ projectId: 'project-2' })).toHaveLength(1)
+      await expect(
+        service.open({ projectId: 'project-1', terminalId: DEV, cols: 80, rows: 24 })
+      ).rejects.toThrow('This terminal is not available.')
+    })
+
+    it('waits for a session of the project still being created', async () => {
+      let resolveReady: () => void = () => {}
+      const ready = new Promise<void>((resolve) => (resolveReady = resolve))
+      const service = setup({ ready })
+
+      const opening = service.open({
+        projectId: 'project-1',
+        terminalId: 'term-a',
+        cols: 80,
+        rows: 24
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const closing = service.closeProject('project-1')
+      resolveReady()
+      await opening
+      await closing
+
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+  })
+
   describe('disposeAll', () => {
     it('ends every running session, escalating as needed, and refuses new ones', async () => {
       const service = setup({ killGraceMs: 1_000 })

@@ -47,7 +47,13 @@ const settingsStore = createSettingsStore({ directory: app.getPath('userData') }
 const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
-  gitReady: shellEnvironmentReady
+  gitReady: shellEnvironmentReady,
+  // A removed project's dev server and terminals stop; the services are
+  // created below and only called after a removal.
+  onRemoved: async (projectId) => {
+    await devServerService.removeProject(projectId)
+    await terminalService.closeProject(projectId)
+  }
 })
 
 const projectCloneTracker = createProjectCloneTracker({
@@ -264,10 +270,13 @@ app.on('will-quit', () => {
 
 // Shells and dev servers would outlive the app too. Quitting waits for them:
 // the first will-quit is cancelled, every dev server's process group gets
-// SIGTERM (SIGKILL after a grace period), every terminal gets SIGHUP (SIGKILL
-// after a grace period), then the pty host is killed and the quit runs again.
-// The pty host is killed even when stopping them timed out, which ends any
-// shell left.
+// SIGTERM and then SIGKILL (once its leader exited, or after a 3 s grace
+// period), every terminal gets SIGHUP (SIGKILL after 1 s, given up after
+// another 1 s), then the pty host is killed and the quit runs again. The
+// group SIGKILL is sent before the pty host goes away, which is the only
+// process able to deliver it. The pty host is killed even when stopping them
+// timed out, which ends any shell left. The 8 s guard covers the worst case
+// (3 s + 2 s) with room for the pty host round trips.
 app.on(
   'will-quit',
   createQuitGuard({
@@ -279,7 +288,7 @@ app.on(
       ptyHost.dispose()
       app.quit()
     },
-    timeoutMs: 5_000,
+    timeoutMs: 8_000,
     onError: (cause) => console.warn('Could not stop every terminal.', cause)
   })
 )
