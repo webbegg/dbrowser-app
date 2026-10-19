@@ -14,6 +14,8 @@ extraResources:
     to: LICENSES
 asarUnpack:
   - resources/**
+  # node-pty's native addon and spawn-helper must live on the real filesystem.
+  - node_modules/node-pty/**
 win:
   executableName: dbrowser-app
 nsis:
@@ -40,6 +42,11 @@ linux:
   category: Utility
 appImage:
   artifactName: ${name}-${version}.${ext}
+# Native dependencies are N-API, so one binary loads in both Node and Electron
+# (node-pty 1.1.0 ships prebuilds/<platform>-<arch> for macOS and Windows and
+# compiles once at install elsewhere). Packaging skips the Electron rebuild and
+# there is no `install-app-deps` postinstall: it would recompile node-pty from
+# source with node-gyp.
 npmRebuild: false
 publish:
   provider: generic

@@ -12,6 +12,16 @@ export default defineConfig({
   main: {
     resolve: {
       alias: sharedAlias
+    },
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          // The pty host utility process (src/main/pty/ptyHostProcess.ts)
+          // gets its own entry so node-pty never enters the main bundle.
+          ptyHost: resolve('src/main/pty/ptyHost.ts')
+        }
+      }
     }
   },
   preload: {
