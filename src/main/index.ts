@@ -1,6 +1,7 @@
-import { app, dialog, safeStorage, shell, BrowserWindow, nativeTheme } from 'electron'
+import { app, dialog, safeStorage, session, shell, BrowserWindow, nativeTheme } from 'electron'
 import { homedir } from 'os'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
@@ -15,6 +16,7 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createPreviewPartitions, createWebviewSecurity } from './preview/webviewSecurity'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
@@ -51,14 +53,37 @@ const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady,
-  // A removed project's dev server and terminals stop, and its overrides and
-  // secrets are deleted; the services are created below and only called
-  // after a removal.
+  // A removed project's dev server and terminals stop, its overrides and
+  // secrets are deleted, and its browser storage is cleared; the services are
+  // created below and only called after a removal.
   onRemoved: async (projectId) => {
     await devServerService.removeProject(projectId)
     await terminalService.closeProject(projectId)
     await projectEnvService.removeProject(projectId)
+    await webviewSecurity.clearProject(projectId)
   }
+})
+
+// The embedded browser: only the current projects' preview partitions may
+// attach a `<webview>` to the window. The gate is synchronous, so the known
+// partitions follow the project list.
+const previewPartitions = createPreviewPartitions()
+let projectsPushed = false
+projectService.subscribe((projects) => {
+  projectsPushed = true
+  previewPartitions.sync(projects.map(({ id }) => id))
+})
+projectService
+  .list()
+  .then((projects) => {
+    // A push that landed first is newer than this read.
+    if (!projectsPushed) previewPartitions.sync(projects.map(({ id }) => id))
+  })
+  .catch((cause: unknown) => console.warn('Could not read the projects.', cause))
+const webviewSecurity = createWebviewSecurity({
+  isKnownPartition: (partition) => previewPartitions.has(partition),
+  openExternal: (url) => shell.openExternal(url),
+  sessionFor: (partition) => session.fromPartition(partition)
 })
 
 const projectCloneTracker = createProjectCloneTracker({
@@ -190,7 +215,9 @@ function createWindow(): void {
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      // Preview guests; `webviewSecurity` gates every attach.
+      webviewTag: true
     }
   })
 
@@ -212,10 +239,17 @@ function createWindow(): void {
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  const rendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+  const rendererFile = join(__dirname, '../renderer/index.html')
+
+  // The window never leaves the app, and its `<webview>` guests are gated
+  // and hardened.
+  webviewSecurity.attach(mainWindow.webContents, rendererUrl ?? pathToFileURL(rendererFile).href)
+
+  if (rendererUrl) {
+    mainWindow.loadURL(rendererUrl)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(rendererFile)
   }
 }
 
