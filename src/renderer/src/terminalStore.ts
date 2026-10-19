@@ -147,6 +147,20 @@ export function createTerminalStore(
   /** Opens in flight per terminal; its events are dropped meanwhile. */
   const opening = new Map<string, number>()
   let subscribed = false
+  /**
+   * Orders list requests against opens and closes: a list answered late
+   * neither drops a tab opened after it was requested nor brings back one
+   * closed meanwhile, and an answer older than one already applied is
+   * ignored.
+   */
+  let clock = 0
+  const openedAt = new Map<string, number>()
+  const closedAt = new Map<string, number>()
+  const appliedListAt = new Map<string, number>()
+  let listsInFlight = 0
+
+  const idsSince = (times: ReadonlyMap<string, number>, since: number): Set<string> =>
+    new Set([...times].filter(([, at]) => at > since).map(([terminalId]) => terminalId))
 
   const bridge = (): Partial<TerminalBridge> => readBridge() ?? {}
 
@@ -219,10 +233,17 @@ export function createTerminalStore(
           loadTerminals: async (projectId) => {
             ensureSubscribed()
             const listTerminals = bridge().listTerminals
+            const requestedAt = ++clock
+            listsInFlight += 1
             try {
               const sessions = listTerminals ? await listTerminals({ projectId }) : []
+              if ((appliedListAt.get(projectId) ?? 0) > requestedAt) return
+              appliedListAt.set(projectId, requestedAt)
               updateProject(projectId, (entry) => {
-                const tabs = mergeListedTerminals(entry.tabs, sessions)
+                const tabs = mergeListedTerminals(entry.tabs, sessions, {
+                  openedSince: idsSince(openedAt, requestedAt),
+                  closedSince: idsSince(closedAt, requestedAt)
+                })
                 const activeTerminalId = tabs.some(
                   (tab) => tab.terminalId === entry.activeTerminalId
                 )
@@ -233,6 +254,10 @@ export function createTerminalStore(
             } catch (cause) {
               console.warn('Could not list the terminals.', cause)
               updateProject(projectId, (entry) => ({ ...entry, loaded: true }))
+            } finally {
+              listsInFlight -= 1
+              // Only lists in flight read the close times.
+              if (listsInFlight === 0) closedAt.clear()
             }
             ensureTerminal(projectId)
           },
@@ -282,6 +307,8 @@ export function createTerminalStore(
 
           closeTerminal: async (projectId, terminalId) => {
             views.delete(terminalId)
+            openedAt.delete(terminalId)
+            if (listsInFlight > 0) closedAt.set(terminalId, ++clock)
             updateProject(projectId, (entry) => {
               const tabs = entry.tabs.filter((tab) => tab.terminalId !== terminalId)
               return {
@@ -334,6 +361,7 @@ export function createTerminalStore(
             request.then(
               (snapshot) => {
                 settle()
+                openedAt.set(terminalId, ++clock)
                 if (detached) return
                 updateTab(projectId, terminalId, (tab) => applyTerminalSnapshot(tab, snapshot))
                 views.set(terminalId, view)

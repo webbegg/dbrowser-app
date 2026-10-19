@@ -132,8 +132,12 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: 'mod+[', command: 'navigation.back', when: '!terminalFocus' },
   { key: 'mod+]', command: 'navigation.forward', when: '!terminalFocus' },
   { key: 'mod+alt+b', command: 'rightPanel.toggle' },
-  // No `!terminalFocus`: the drawer toggles from inside the terminal too.
-  { key: 'mod+j', command: 'terminal.toggle' },
+  // Works inside the terminal on every platform (VS Code's chord). Listed
+  // before `mod+j` so labels show `mod+j`.
+  { key: 'ctrl+`', command: 'terminal.toggle' },
+  // Cmd+J toggles from inside the terminal on macOS; elsewhere `mod+j` is
+  // Ctrl+J (line feed / accept-line), which belongs to the shell.
+  { key: 'mod+j', command: 'terminal.toggle', when: 'isMac || !terminalFocus' },
   { key: 'mod+shift+p', command: 'commandPalette.toggle', when: '!terminalFocus' },
   { key: 'mod+k', command: 'commandPalette.toggle', when: '!terminalFocus' },
   { key: 'mod+,', command: 'settings.open' }

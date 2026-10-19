@@ -114,6 +114,22 @@ describe('mergeListedTerminals', () => {
     expect(merged.map((entry) => entry.terminalId)).toEqual(['x'])
   })
 
+  it('keeps tabs opened after the list was requested, even when it lacks them', () => {
+    const merged = mergeListedTerminals([tab('fresh'), tab('gone')], [], {
+      openedSince: new Set(['fresh'])
+    })
+
+    expect(merged.map((entry) => entry.terminalId)).toEqual(['fresh'])
+  })
+
+  it('does not re-add tabs closed after the list was requested', () => {
+    const merged = mergeListedTerminals([], [summary('closed'), summary('x')], {
+      closedSince: new Set(['closed'])
+    })
+
+    expect(merged.map((entry) => entry.terminalId)).toEqual(['x'])
+  })
+
   it('updates a known tab that exited meanwhile', () => {
     const merged = mergeListedTerminals(
       [tab('x')],

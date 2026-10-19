@@ -23,6 +23,8 @@ export interface ShortcutMatchContext {
   previewOpen: boolean
   isWeb: boolean
   isDesktop: boolean
+  /** Derived from the platform; lets a binding differ between macOS and the rest. */
+  isMac: boolean
   /** A text field, textarea, select or rich-text editor owns the keyboard.
       Optional: only chords that collide with native editing consult it. */
   editableFocus?: boolean
@@ -52,6 +54,7 @@ function resolveContext(options: ShortcutMatchOptions | undefined): ShortcutMatc
     previewOpen: false,
     isWeb: false,
     isDesktop: true,
+    isMac: isMacPlatform(resolvePlatform(options)),
     editableFocus: false,
     ...options?.context
   }

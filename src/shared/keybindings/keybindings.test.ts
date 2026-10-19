@@ -385,7 +385,7 @@ describe('cross-command precedence', () => {
 })
 
 describe('resolveShortcutCommand', () => {
-  it('toggles the terminal drawer with mod+j, also from inside the terminal', () => {
+  it('toggles the terminal drawer with mod+j, from inside the terminal only on macOS', () => {
     const cmdJ = event({ key: 'j', code: 'KeyJ', metaKey: true })
     const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
     assert.strictEqual(
@@ -410,6 +410,34 @@ describe('resolveShortcutCommand', () => {
       shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'MacIntel'),
       '⌘J'
     )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'Win32'),
+      'Ctrl+J'
+    )
+  })
+
+  it('leaves Ctrl+J to the shell off macOS and toggles with Ctrl+` there instead', () => {
+    const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
+    const ctrlBackquote = event({ key: '`', code: 'Backquote', ctrlKey: true })
+    for (const platform of ['Win32', 'Linux x86_64']) {
+      assert.isNull(
+        resolveShortcutCommand(ctrlJ, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform,
+          context: { terminalFocus: true }
+        })
+      )
+      assert.strictEqual(
+        resolveShortcutCommand(ctrlBackquote, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform,
+          context: { terminalFocus: true }
+        }),
+        'terminal.toggle'
+      )
+      assert.strictEqual(
+        resolveShortcutCommand(ctrlBackquote, DEFAULT_RESOLVED_KEYBINDINGS, { platform }),
+        'terminal.toggle'
+      )
+    }
   })
 
   it('navigates history with mod+[ and mod+] outside the terminal', () => {

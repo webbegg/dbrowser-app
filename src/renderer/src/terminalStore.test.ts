@@ -222,6 +222,70 @@ describe('terminalStore', () => {
     })
   })
 
+  it('keeps a running tab that a stale list response does not know yet', async () => {
+    const store = setup()
+    await store.getState().loadTerminals('project-1')
+    let answerStale: (sessions: TerminalSummary[]) => void = () => {}
+    bridge.listTerminals.mockImplementationOnce(
+      () => new Promise<TerminalSummary[]>((resolve) => (answerStale = resolve))
+    )
+    // Requested before the session exists in main.
+    const stale = store.getState().loadTerminals('project-1')
+    const terminalId = store.getState().newTerminal('project-1')
+    store
+      .getState()
+      .attachTerminal({ projectId: 'project-1', terminalId, cols: 80, rows: 24 }, view())
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input, 'prompt$ '))
+    await vi.waitFor(() =>
+      expect(store.getState().projects['project-1']?.tabs[0]?.status).toBe('running')
+    )
+
+    answerStale([])
+    await stale
+
+    expect(store.getState().projects['project-1']?.tabs.map((entry) => entry.terminalId)).toEqual([
+      terminalId
+    ])
+  })
+
+  it('ignores a list response older than one already applied', async () => {
+    const store = setup()
+    let answerOlder: (sessions: TerminalSummary[]) => void = () => {}
+    bridge.listTerminals.mockImplementationOnce(
+      () => new Promise<TerminalSummary[]>((resolve) => (answerOlder = resolve))
+    )
+    const older = store.getState().loadTerminals('project-1')
+    bridge.listed = [listed('a'), listed('b')]
+    await store.getState().loadTerminals('project-1')
+
+    answerOlder([listed('a')])
+    await older
+
+    expect(store.getState().projects['project-1']?.tabs.map((entry) => entry.terminalId)).toEqual([
+      'a',
+      'b'
+    ])
+  })
+
+  it('does not bring back a tab closed while a list request was in flight', async () => {
+    const store = setup()
+    bridge.listed = [listed('a'), listed('b')]
+    await store.getState().loadTerminals('project-1')
+    let answerStale: (sessions: TerminalSummary[]) => void = () => {}
+    bridge.listTerminals.mockImplementationOnce(
+      () => new Promise<TerminalSummary[]>((resolve) => (answerStale = resolve))
+    )
+    const stale = store.getState().loadTerminals('project-1')
+
+    await store.getState().closeTerminal('project-1', 'b')
+    answerStale([listed('a'), listed('b')])
+    await stale
+
+    expect(store.getState().projects['project-1']?.tabs.map((entry) => entry.terminalId)).toEqual([
+      'a'
+    ])
+  })
+
   it('subscribes to terminal events once', async () => {
     const store = setup()
 

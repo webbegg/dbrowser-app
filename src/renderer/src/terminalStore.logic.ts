@@ -57,15 +57,25 @@ export function nextActiveAfterClose(
   return next?.terminalId ?? null
 }
 
+/** What happened to tabs after a list was requested, so a late answer does not undo it. */
+export interface ListedTerminalsContext {
+  /** Tabs whose open completed after the request: kept even when the list lacks them. */
+  readonly openedSince?: ReadonlySet<string>
+  /** Tabs closed after the request: never re-added from the list. */
+  readonly closedSince?: ReadonlySet<string>
+}
+
 /**
  * Folds main's sessions into the tabs: known tabs keep their title and are
- * updated, tabs still starting (their session may not exist yet) stay, tabs
- * main no longer knows are dropped, and new sessions are appended in
- * creation order.
+ * updated, tabs still starting (their session may not exist yet) or opened
+ * since the request stay, other tabs main no longer knows are dropped, and
+ * new sessions (unless closed since the request) are appended in creation
+ * order.
  */
 export function mergeListedTerminals(
   tabs: ReadonlyArray<TerminalTab>,
-  sessions: ReadonlyArray<TerminalSummary>
+  sessions: ReadonlyArray<TerminalSummary>,
+  context: ListedTerminalsContext = {}
 ): TerminalTab[] {
   const byId = new Map(sessions.map((session) => [session.terminalId, session]))
   const merged: TerminalTab[] = []
@@ -75,11 +85,12 @@ export function mergeListedTerminals(
       merged.push(
         session.status === 'exited' ? { ...tab, status: 'exited', exitCode: session.exitCode } : tab
       )
-    } else if (tab.status === 'starting') {
+    } else if (tab.status === 'starting' || context.openedSince?.has(tab.terminalId)) {
       merged.push(tab)
     }
   }
   for (const session of sessions) {
+    if (context.closedSince?.has(session.terminalId)) continue
     if (merged.some((tab) => tab.terminalId === session.terminalId)) continue
     merged.push({
       terminalId: session.terminalId,
