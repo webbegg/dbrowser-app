@@ -36,6 +36,8 @@ export interface DevServerStoreState {
   /** Records the user's trust, then starts. */
   trustAndStartDevServer: (projectId: string) => Promise<void>
   stopDevServer: (projectId: string) => Promise<void>
+  /** Stops, then starts again: the new run reads the project's environment afresh. */
+  restartDevServer: (projectId: string) => Promise<void>
   /** Drops a removed project's state, and the state main pushes for it afterwards. */
   forgetProject: (projectId: string) => void
 }
@@ -140,6 +142,11 @@ export function createDevServerStore(
 
       stopDevServer: async (projectId) => {
         await request(projectId, 'stopDevServer', 'stop')
+      },
+
+      restartDevServer: async (projectId) => {
+        await request(projectId, 'stopDevServer', 'stop')
+        await request(projectId, 'startDevServer', 'start')
       },
 
       forgetProject: (projectId) => {

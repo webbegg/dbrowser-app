@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { DevServerControl } from '@renderer/components/devServer/DevServerControl'
+import { EnvironmentSection } from '@renderer/components/projectEnv/EnvironmentSection'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
   AlertDialog,
@@ -35,8 +36,9 @@ export const Route = createFileRoute('/projects/$projectId')({
 })
 
 /**
- * A project's home: its dev server control, and the terminal drawer at the
- * bottom (shell tabs plus the dev server output). A later phase puts the
+ * A project's home: its dev server control, its environment (`.env*` files,
+ * overrides and secrets), and the terminal drawer at the bottom (shell tabs
+ * plus the dev server output). A later phase puts the
  * embedded browser here.
  */
 function ProjectHomeRoute(): React.JSX.Element {
@@ -144,6 +146,7 @@ function ProjectHomeRoute(): React.JSX.Element {
           </Button>
         </div>
         <DevServerControl projectId={project.id} projectTitle={project.title} />
+        <EnvironmentSection projectId={project.id} />
       </div>
       <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
         <AlertDialogPopup>

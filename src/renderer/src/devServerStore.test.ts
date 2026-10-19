@@ -203,4 +203,18 @@ describe('devServerStore', () => {
     expect(store.getState().projects['project-1']).toBeUndefined()
     expect(store.getState().projects['project-2']).toBeDefined()
   })
+
+  it('restarts a running dev server: stop, then start', async () => {
+    bridge.current = snapshot({
+      trusted: true,
+      state: { status: 'running', url: 'http://localhost:5173' }
+    })
+    const store = createDevServerStore(() => bridge)
+    await store.getState().loadDevServer('project-1')
+
+    await store.getState().restartDevServer('project-1')
+
+    expect(bridge.calls).toEqual(['get', 'stop', 'start'])
+    expect(store.getState().projects['project-1']?.state.status).toBe('starting')
+  })
 })
