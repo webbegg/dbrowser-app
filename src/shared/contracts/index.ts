@@ -1,6 +1,7 @@
 export * from './devServer'
 export * from './filesystem'
 export * from './ipc'
+export * from './preview'
 export * from './project'
 export * from './provider'
 export * from './pullRequest'
