@@ -275,13 +275,10 @@ app.whenReady().then(async () => {
   })
 })
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
+// Quit when the last window closes, on every platform. On macOS too: a
+// windowless dbrowser would keep shells and dev servers running unseen.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
+  app.quit()
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
