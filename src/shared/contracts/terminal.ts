@@ -13,13 +13,20 @@
  * before the snapshot is already part of its `history`. A renderer drops
  * events for a terminal while its `open` is in flight, applies the snapshot,
  * then applies later events.
+ *
+ * Setup sessions (`setup-<provider>`) are the one exception to "the renderer
+ * names a project": onboarding asks main for a provider's install or sign-in
+ * shell by provider and action only (`SetupTerminalOpenInput`), and main
+ * resolves the command, the folder (the user's home) and the environment.
  */
+import { SERVER_PROVIDER_KINDS, type ServerProviderKind } from './provider'
 
 export type TerminalStatus = 'running' | 'exited'
 
 /** A session as `list` reports it: everything but the history. */
 export interface TerminalSummary {
   readonly terminalId: string
+  /** Empty for a setup session, which belongs to no project. */
   readonly projectId: string
   readonly status: TerminalStatus
   /** The shell's process id while it runs; `null` once it exited. */
@@ -70,6 +77,22 @@ export interface TerminalListInput {
   readonly projectId: string
 }
 
+/** What onboarding can ask a setup shell for; main maps it to the vendor command. */
+export const SETUP_TERMINAL_ACTIONS = ['install', 'login'] as const
+export type SetupTerminalAction = (typeof SETUP_TERMINAL_ACTIONS)[number]
+
+/**
+ * Opens a provider's setup shell in the user's home folder, with the
+ * action's command typed at the prompt (not run), or re-attaches to the one
+ * already running for that provider.
+ */
+export interface SetupTerminalOpenInput {
+  readonly provider: ServerProviderKind
+  readonly action: SetupTerminalAction
+  readonly cols: number
+  readonly rows: number
+}
+
 export type TerminalEvent =
   /** Output coalesced over a few milliseconds; unfiltered. */
   | { readonly type: 'output'; readonly terminalId: string; readonly data: string }
@@ -92,14 +115,34 @@ export const MAX_TERMINAL_DIMENSION = 4096
 export const MAX_TERMINAL_WRITE_LENGTH = 1024 * 1024
 
 /**
- * Ids with this prefix name sessions main runs itself (a project's dev
- * server). A renderer may attach to, type into and resize them, but never
- * creates, lists or closes them; renderers mint `term-` ids.
+ * Ids with this prefix name the command sessions main runs itself (a
+ * project's dev server). A renderer may attach to, type into and resize
+ * them, but never creates, lists or closes them; renderers mint `term-` ids.
  */
 export const RESERVED_TERMINAL_ID_PREFIX = 'dev-'
+/**
+ * Ids with this prefix name provider setup sessions (`setupTerminalId`).
+ * Only main creates them, through `openSetupTerminal`; a renderer attaches
+ * to, types into, resizes and closes them like its own shells.
+ */
+export const SETUP_TERMINAL_ID_PREFIX = 'setup-'
 
+/** Ids only main creates: command sessions and setup sessions. */
 export function isReservedTerminalId(terminalId: string): boolean {
+  return isCommandTerminalId(terminalId) || isSetupTerminalId(terminalId)
+}
+
+export function isCommandTerminalId(terminalId: string): boolean {
   return terminalId.startsWith(RESERVED_TERMINAL_ID_PREFIX)
+}
+
+export function isSetupTerminalId(terminalId: string): boolean {
+  return terminalId.startsWith(SETUP_TERMINAL_ID_PREFIX)
+}
+
+/** The one setup session of a provider. */
+export function setupTerminalId(provider: ServerProviderKind): string {
+  return `${SETUP_TERMINAL_ID_PREFIX}${provider}`
 }
 
 type UnknownRecord = Record<string, unknown>
@@ -162,4 +205,18 @@ export function decodeTerminalCloseInput(value: unknown): TerminalCloseInput | n
 export function decodeTerminalListInput(value: unknown): TerminalListInput | null {
   if (!isRecord(value) || !isProjectId(value.projectId)) return null
   return { projectId: value.projectId }
+}
+
+export function decodeSetupTerminalOpenInput(value: unknown): SetupTerminalOpenInput | null {
+  if (!isRecord(value)) return null
+  const { provider, action, cols, rows } = value
+  if (!(SERVER_PROVIDER_KINDS as readonly unknown[]).includes(provider)) return null
+  if (!(SETUP_TERMINAL_ACTIONS as readonly unknown[]).includes(action)) return null
+  if (!isDimension(cols) || !isDimension(rows)) return null
+  return {
+    provider: provider as ServerProviderKind,
+    action: action as SetupTerminalAction,
+    cols,
+    rows
+  }
 }

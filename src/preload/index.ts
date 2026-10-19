@@ -27,6 +27,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.setOnboardingCompleted, completed),
   getProviders: () => ipcRenderer.invoke(IPC_CHANNELS.getProviders),
   refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders),
+  refreshProvider: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshProvider, input),
   listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.listProjects),
   addProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.addProject, path),
   createNewProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.createNewProject, input),
@@ -65,6 +66,7 @@ const bridge: DesktopBridge = {
   refreshPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshPullRequests, input),
   openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url),
   openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
+  openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
   // Fire-and-forget: keystrokes and resizes need no reply (see registerIpcHandlers).
   writeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalWrite, input),
   resizeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalResize, input),

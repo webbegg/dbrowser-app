@@ -23,7 +23,7 @@ import type {
   SetProjectEnvOverridesInput,
   SetProjectSecretInput
 } from './projectEnv'
-import type { ServerProvider } from './provider'
+import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
@@ -31,6 +31,7 @@ import type {
   TerminalCloseInput,
   TerminalEvent,
   TerminalListInput,
+  SetupTerminalOpenInput,
   TerminalOpenInput,
   TerminalResizeInput,
   TerminalSnapshot,
@@ -47,6 +48,7 @@ export const IPC_CHANNELS = {
   setOnboardingCompleted: 'desktop:set-onboarding-completed',
   getProviders: 'desktop:get-providers',
   refreshProviders: 'desktop:refresh-providers',
+  refreshProvider: 'desktop:refresh-provider',
   listProjects: 'desktop:list-projects',
   addProject: 'desktop:add-project',
   createNewProject: 'desktop:create-new-project',
@@ -69,6 +71,7 @@ export const IPC_CHANNELS = {
   refreshPullRequests: 'desktop:refresh-pull-requests',
   openPullRequestUrl: 'desktop:open-pull-request-url',
   terminalOpen: 'desktop:terminal-open',
+  terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
   terminalResize: 'desktop:terminal-resize',
   terminalClose: 'desktop:terminal-close',
@@ -122,6 +125,12 @@ export interface DesktopBridge {
   getProviders: () => Promise<ServerProvider[]>
   /** Re-probes every provider. */
   refreshProviders: () => Promise<ServerProvider[]>
+  /**
+   * Re-probes one provider with a probe that starts after the call (one
+   * already in flight is waited out, not shared), e.g. after its setup shell
+   * closed.
+   */
+  refreshProvider: (input: ProviderRefreshInput) => Promise<ServerProvider>
   /** Projects persisted in `<userData>/projects.json`, in the order they were added. */
   listProjects: () => Promise<Project[]>
   /**
@@ -194,6 +203,14 @@ export interface DesktopBridge {
    */
   openTerminal: (input: TerminalOpenInput) => Promise<TerminalSnapshot>
   /**
+   * Opens the provider's setup shell (`setupTerminalId(provider)`) in the
+   * user's home folder and types the action's vendor command at its prompt
+   * without Enter, or re-attaches to the one already running (nothing typed
+   * again). Main picks the command, shell and environment. The session then
+   * works like any terminal: write, resize and close by its id.
+   */
+  openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  /**
    * Types into a running terminal. Fire-and-forget (keystrokes are the hot
    * path): malformed input and unknown or exited terminals are ignored.
    */
@@ -203,7 +220,7 @@ export interface DesktopBridge {
   /**
    * Ends a terminal (SIGHUP, then SIGKILL after a second) and forgets it,
    * history included; resolves `false` for an unknown terminal and for a dev
-   * server's terminal (a reserved id), which only its dev server ends.
+   * server's terminal (a `dev-` id), which only its dev server ends.
    */
   closeTerminal: (input: TerminalCloseInput) => Promise<boolean>
   /**

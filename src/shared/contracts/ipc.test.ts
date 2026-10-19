@@ -28,10 +28,12 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.setOnboardingCompleted).toBe('desktop:set-onboarding-completed')
     expect(IPC_CHANNELS.getProviders).toBe('desktop:get-providers')
     expect(IPC_CHANNELS.refreshProviders).toBe('desktop:refresh-providers')
+    expect(IPC_CHANNELS.refreshProvider).toBe('desktop:refresh-provider')
   })
 
   it('exposes the terminal channels', () => {
     expect(IPC_CHANNELS.terminalOpen).toBe('desktop:terminal-open')
+    expect(IPC_CHANNELS.terminalOpenSetup).toBe('desktop:terminal-open-setup')
     expect(IPC_CHANNELS.terminalWrite).toBe('desktop:terminal-write')
     expect(IPC_CHANNELS.terminalResize).toBe('desktop:terminal-resize')
     expect(IPC_CHANNELS.terminalClose).toBe('desktop:terminal-close')

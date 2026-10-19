@@ -656,6 +656,213 @@ describe('createTerminalService', () => {
     })
   })
 
+  describe('setup sessions', () => {
+    const SETUP = 'setup-codex'
+    const SETTLE_MS = 250
+    const MAX_WAIT_MS = 1_000
+    const CODEX_LOGIN = { terminalId: SETUP, command: 'codex login', cols: 80, rows: 12 }
+
+    function setupWithHome(
+      overrides: Partial<TerminalServiceOptions> = {}
+    ): ReturnType<typeof createTerminalService> {
+      return setup({
+        homeDir: () => '/home/me',
+        setupReadySettleMs: SETTLE_MS,
+        setupReadyMaxWaitMs: MAX_WAIT_MS,
+        ...overrides
+      })
+    }
+
+    it("starts the user's shell in the home folder without any project variables", async () => {
+      const extraEnv = vi.fn(() => ({ API_URL: 'http://localhost:3000' }))
+      const service = setupWithHome({ extraEnv })
+
+      const snapshot = await service.openSetupSession(CODEX_LOGIN)
+
+      expect(host.requests).toEqual([
+        {
+          file: '/bin/bash',
+          args: [],
+          cwd: '/home/me',
+          env: {
+            PATH: '/usr/bin',
+            SHELL: '/bin/bash',
+            TERM: 'xterm-256color',
+            COLORTERM: 'truecolor',
+            BROWSER: 'none'
+          },
+          cols: 80,
+          rows: 12
+        }
+      ])
+      expect(extraEnv).not.toHaveBeenCalled()
+      expect(snapshot).toEqual({
+        terminalId: SETUP,
+        projectId: '',
+        status: 'running',
+        pid: 1000,
+        shell: '/bin/bash',
+        history: '',
+        exitCode: null,
+        signal: null,
+        createdAt: NOW.toISOString()
+      })
+    })
+
+    it('uses PowerShell on Windows, where the install commands are PowerShell', async () => {
+      const service = setupWithHome({
+        platform: 'win32',
+        baseEnv: () => ({ PATH: 'C:\\Windows', COMSPEC: 'C:\\Windows\\system32\\cmd.exe' })
+      })
+
+      await service.openSetupSession(CODEX_LOGIN)
+
+      expect(host.requests[0]).toMatchObject({ file: 'powershell.exe', args: ['-NoLogo'] })
+    })
+
+    it('refuses ids that are not setup ids', async () => {
+      const service = setupWithHome()
+
+      for (const terminalId of ['term-1', 'dev-0123456789abcdef']) {
+        await expect(
+          service.openSetupSession({ terminalId, command: 'codex login', cols: 80, rows: 12 })
+        ).rejects.toThrow('Setup sessions need a setup id.')
+      }
+      expect(host.requests).toHaveLength(0)
+    })
+
+    it('types the command without Enter once the shell printed and went quiet', async () => {
+      const service = setupWithHome()
+      await service.openSetupSession(CODEX_LOGIN)
+      const pty = host.ptys[0]
+
+      // Nothing is typed into a shell that has not printed its prompt yet.
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(pty?.writes).toEqual([])
+
+      pty?.emitData('~ % ')
+      await vi.advanceTimersByTimeAsync(SETTLE_MS - 1)
+      expect(pty?.writes).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pty?.writes).toEqual(['codex login'])
+
+      // Later output (the shell echoing it) types nothing more.
+      pty?.emitData('codex login')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(pty?.writes).toEqual(['codex login'])
+    })
+
+    it('waits while startup output keeps coming, up to the maximum wait', async () => {
+      const service = setupWithHome()
+      await service.openSetupSession(CODEX_LOGIN)
+      const pty = host.ptys[0]
+
+      // A busy rc file prints every 200 ms, never leaving the settle delay.
+      pty?.emitData('loading nvm\r\n')
+      for (let elapsed = 200; elapsed < MAX_WAIT_MS; elapsed += 200) {
+        await vi.advanceTimersByTimeAsync(200)
+        pty?.emitData('.')
+      }
+      await vi.advanceTimersByTimeAsync(199)
+      expect(pty?.writes).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pty?.writes).toEqual(['codex login'])
+    })
+
+    it('never types into a shell that exited or was closed before it was ready', async () => {
+      const service = setupWithHome()
+      await service.openSetupSession(CODEX_LOGIN)
+      host.ptys[0]?.emitData('~ % ')
+      host.ptys[0]?.emitExit({ exitCode: 1, signal: null })
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS)
+      expect(host.ptys[0]?.writes).toEqual([])
+
+      await service.openSetupSession({
+        terminalId: 'setup-claudeAgent',
+        command: 'claude auth login',
+        cols: 80,
+        rows: 12
+      })
+      host.ptys[1]?.emitData('~ % ')
+      await service.close({ terminalId: 'setup-claudeAgent' })
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS)
+      expect(host.ptys[1]?.writes).toEqual([])
+    })
+
+    it('re-attaches to the running session of the provider instead of starting another', async () => {
+      const service = setupWithHome()
+
+      const [first, second] = await Promise.all([
+        service.openSetupSession(CODEX_LOGIN),
+        service.openSetupSession(CODEX_LOGIN)
+      ])
+      host.ptys[0]?.emitData('~ % ')
+      await vi.advanceTimersByTimeAsync(SETTLE_MS)
+      const third = await service.openSetupSession({
+        terminalId: SETUP,
+        command: 'codex login',
+        cols: 100,
+        rows: 20
+      })
+
+      expect(host.requests).toHaveLength(1)
+      expect(first.pid).toBe(1000)
+      expect(second.pid).toBe(1000)
+      expect(third).toMatchObject({ pid: 1000, status: 'running', history: '~ % ' })
+      expect(host.ptys[0]?.resizes).toEqual([
+        [80, 12],
+        [100, 20]
+      ])
+      expect(host.ptys[0]?.writes).toEqual(['codex login'])
+    })
+
+    it('starts a fresh shell when the previous one exited', async () => {
+      const service = setupWithHome()
+      await service.openSetupSession(CODEX_LOGIN)
+      host.ptys[0]?.emitData('old output')
+      host.ptys[0]?.emitExit({ exitCode: 0, signal: null })
+
+      const snapshot = await service.openSetupSession(CODEX_LOGIN)
+
+      expect(host.requests).toHaveLength(2)
+      expect(snapshot).toMatchObject({ pid: 1001, status: 'running', history: '' })
+    })
+
+    it('is closable by a renderer, unlisted, and not reachable through open', async () => {
+      const service = setupWithHome()
+      await service.openSetupSession(CODEX_LOGIN)
+
+      await expect(
+        service.open({ projectId: 'project-1', terminalId: SETUP, cols: 80, rows: 24 })
+      ).rejects.toThrow('This terminal is not available.')
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+      expect(service.write({ terminalId: SETUP, data: '\r' })).toBe(true)
+      await expect(service.close({ terminalId: SETUP })).resolves.toBe(true)
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+      expect(service.write({ terminalId: SETUP, data: '\r' })).toBe(false)
+    })
+
+    it('cannot be prepared as a command session', () => {
+      const service = setupWithHome()
+
+      expect(() =>
+        service.prepareCommandSession({ projectId: 'project-1', terminalId: SETUP })
+      ).toThrow('Command sessions need a reserved id.')
+    })
+
+    it('ends with the other sessions when the app quits, and refuses new ones', async () => {
+      const service = setupWithHome()
+      await service.openSetupSession(CODEX_LOGIN)
+
+      await service.disposeAll()
+
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+      await expect(service.openSetupSession(CODEX_LOGIN)).rejects.toThrow(
+        'Terminals are shutting down.'
+      )
+    })
+  })
+
   describe('closeProject', () => {
     const DEV = 'dev-0123456789abcdef'
 

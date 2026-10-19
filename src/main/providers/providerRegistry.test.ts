@@ -112,6 +112,47 @@ describe('createProviderRegistry', () => {
     expect(probes.claudeAgent).toHaveBeenCalledTimes(1)
   })
 
+  it('re-probes one provider on demand and keeps the result for later reads', async () => {
+    const probes = {
+      claudeAgent: vi.fn(async () => snapshot('claudeAgent')),
+      codex: vi
+        .fn<() => Promise<ServerProvider>>()
+        .mockResolvedValueOnce(snapshot('codex', true))
+        .mockResolvedValueOnce({ ...snapshot('codex', true), version: '2.0.0' })
+    }
+    const registry = createProviderRegistry({ probes })
+    await registry.getProviders()
+
+    const codex = await registry.refreshProvider('codex')
+    const providers = await registry.getProviders()
+
+    expect(codex.version).toBe('2.0.0')
+    expect(providers[1]?.version).toBe('2.0.0')
+    expect(probes.codex).toHaveBeenCalledTimes(2)
+    expect(probes.claudeAgent).toHaveBeenCalledTimes(1)
+  })
+
+  it('forces a new probe after one already in flight, which may predate a setup', async () => {
+    const stale = deferred<ServerProvider>()
+    const probes = {
+      claudeAgent: vi.fn(async () => snapshot('claudeAgent')),
+      codex: vi
+        .fn<() => Promise<ServerProvider>>()
+        .mockReturnValueOnce(stale.promise)
+        .mockResolvedValueOnce(snapshot('codex', true))
+    }
+    const registry = createProviderRegistry({ probes })
+
+    const before = registry.refreshProviders()
+    await new Promise((resolve) => setImmediate(resolve))
+    const forced = registry.refreshProvider('codex')
+    stale.resolve(snapshot('codex', false))
+
+    expect((await before)[1]?.installed).toBe(false)
+    expect((await forced).installed).toBe(true)
+    expect(probes.codex).toHaveBeenCalledTimes(2)
+  })
+
   it('waits for the environment to be ready before probing', async () => {
     const ready = deferred<void>()
     const probes = {

@@ -8,6 +8,8 @@ import {
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
   decodePullRequestListInput,
+  decodeProviderRefreshInput,
+  decodeSetupTerminalOpenInput,
   decodeTerminalCloseInput,
   decodeTerminalListInput,
   decodeTerminalOpenInput,
@@ -29,6 +31,7 @@ import {
   type ProjectCloneStartInput,
   type ProjectEnvSnapshot,
   type PullRequestListResponse,
+  type SetupTerminalOpenInput,
   type TerminalSnapshot,
   type TerminalSummary
 } from '@shared/contracts'
@@ -63,6 +66,8 @@ export interface IpcHandlerDependencies {
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
+  /** Opens a provider's setup shell; main maps provider and action to the command. */
+  readonly openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
   readonly projectEnv: Pick<
     ProjectEnvService,
@@ -195,6 +200,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     deps.providerRegistry.refreshProviders()
   )
 
+  ipcMain.handle(IPC_CHANNELS.refreshProvider, (_event, input: unknown): Promise<ServerProvider> =>
+    deps.providerRegistry.refreshProvider(
+      requireInput(input, decodeProviderRefreshInput, 'provider refresh input').provider
+    )
+  )
+
   ipcMain.handle(IPC_CHANNELS.listProjects, (): Promise<Project[]> => deps.projectService.list())
 
   ipcMain.handle(IPC_CHANNELS.addProject, (_event, path: unknown): Promise<AddProjectResult> => {
@@ -323,6 +334,15 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   // Terminals: the renderer names a project; main picks the folder, shell and env.
   ipcMain.handle(IPC_CHANNELS.terminalOpen, (_event, input: unknown): Promise<TerminalSnapshot> =>
     deps.terminals.open(requireInput(input, decodeTerminalOpenInput, 'terminal open input'))
+  )
+
+  // Setup shells: the renderer names a provider and an action, never a command.
+  ipcMain.handle(
+    IPC_CHANNELS.terminalOpenSetup,
+    (_event, input: unknown): Promise<TerminalSnapshot> =>
+      deps.openSetupTerminal(
+        requireInput(input, decodeSetupTerminalOpenInput, 'setup terminal input')
+      )
   )
 
   ipcMain.handle(IPC_CHANNELS.terminalClose, (_event, input: unknown): Promise<boolean> =>

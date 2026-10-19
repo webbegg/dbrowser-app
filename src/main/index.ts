@@ -18,6 +18,7 @@ import { createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
+import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
 import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
@@ -254,6 +255,7 @@ app.whenReady().then(async () => {
     pullRequests: pullRequestService,
     openExternal: (url) => shell.openExternal(url),
     terminals: terminalService,
+    openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     devServers: devServerService,
     projectEnv: projectEnvService
   })
