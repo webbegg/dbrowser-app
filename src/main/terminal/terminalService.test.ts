@@ -36,6 +36,10 @@ class FakePty implements PtyHandle {
     if (!this.ignoredSignals.has(signal)) this.emitExit({ exitCode: 0, signal: 15 })
   }
 
+  killGroup(signal: 'SIGTERM' | 'SIGKILL'): void {
+    this.kill(signal)
+  }
+
   onData(listener: (data: string) => void): () => void {
     this.dataListeners.add(listener)
     return () => this.dataListeners.delete(listener)
@@ -537,6 +541,118 @@ describe('createTerminalService', () => {
 
       expect(listed.map((terminal) => terminal.terminalId)).toEqual(['term-1', 'term-3'])
       expect(listed[0]).not.toHaveProperty('history')
+    })
+  })
+
+  describe('command sessions', () => {
+    const DEV = 'dev-0123456789abcdef'
+
+    it('refuses to start a shell under a reserved id', async () => {
+      const service = setup()
+
+      await expect(
+        service.open({ projectId: 'project-1', terminalId: DEV, cols: 80, rows: 24 })
+      ).rejects.toThrow('This terminal is not available.')
+      expect(host.requests).toHaveLength(0)
+    })
+
+    it('prepares an empty session a renderer can attach to before anything runs', async () => {
+      const service = setup()
+
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+      const snapshot = await service.open({
+        projectId: 'project-1',
+        terminalId: DEV,
+        cols: 80,
+        rows: 24
+      })
+
+      expect(snapshot).toMatchObject({ terminalId: DEV, status: 'exited', pid: null, history: '' })
+      expect(host.requests).toHaveLength(0)
+    })
+
+    it('rejects preparing a non-reserved id', () => {
+      const service = setup()
+
+      expect(() =>
+        service.prepareCommandSession({ projectId: 'project-1', terminalId: 'term-1' })
+      ).toThrow('Command sessions need a reserved id.')
+    })
+
+    it('runs a command through a login shell in the project folder, after an announcement', async () => {
+      const service = setup({ extraEnv: () => ({ API_URL: 'http://localhost:3000' }) })
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+
+      const handle = await service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+      host.ptys[0]?.emitData('VITE ready')
+      await vi.advanceTimersByTimeAsync(16)
+
+      expect(handle).toBe(host.ptys[0])
+      expect(host.requests[0]).toMatchObject({
+        file: '/bin/bash',
+        args: ['-lc', 'pnpm run dev'],
+        cwd: '/repo/app',
+        cols: 120,
+        rows: 30
+      })
+      expect(host.requests[0]?.env).toMatchObject({
+        TERM: 'xterm-256color',
+        API_URL: 'http://localhost:3000'
+      })
+      expect(host.requests[0]?.env).not.toHaveProperty('VITE_PORT')
+      expect(events).toEqual([
+        { type: 'output', terminalId: DEV, data: `${ESC}[2m$ pnpm run dev${ESC}[22m\r\n` },
+        { type: 'output', terminalId: DEV, data: 'VITE ready' }
+      ])
+    })
+
+    it('keeps the history across runs and uses the last attached size', async () => {
+      const service = setup()
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+      await service.open({ projectId: 'project-1', terminalId: DEV, cols: 90, rows: 20 })
+      await service.runCommand({ terminalId: DEV, command: 'pnpm install' })
+      host.ptys[0]?.emitData('done\r\n')
+      host.ptys[0]?.emitExit({ exitCode: 0, signal: null })
+
+      await service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+      const snapshot = await service.open({
+        projectId: 'project-1',
+        terminalId: DEV,
+        cols: 90,
+        rows: 20
+      })
+
+      expect(host.requests[1]).toMatchObject({ cols: 90, rows: 20 })
+      expect(snapshot.status).toBe('running')
+      expect(snapshot.history).toBe(
+        `${ESC}[2m$ pnpm install${ESC}[22m\r\ndone\r\n\r\n${ESC}[2m$ pnpm run dev${ESC}[22m\r\n`
+      )
+    })
+
+    it('refuses a second command while one runs, and unknown sessions', async () => {
+      const service = setup()
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+      await service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+
+      await expect(
+        service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+      ).rejects.toThrow('A command is already running in this terminal.')
+      await expect(
+        service.runCommand({ terminalId: 'dev-unknown', command: 'pnpm run dev' })
+      ).rejects.toThrow('This terminal is not available.')
+    })
+
+    it('is neither listed nor closable by a renderer, but takes keystrokes', async () => {
+      const service = setup()
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+      await service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+      await expect(service.close({ terminalId: DEV })).resolves.toBe(false)
+      expect(service.write({ terminalId: DEV, data: '\u0003' })).toBe(true)
+      expect(host.ptys[0]?.writes).toEqual(['\u0003'])
+      expect(host.ptys[0]?.kills).toEqual([])
     })
   })
 

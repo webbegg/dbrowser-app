@@ -91,6 +91,17 @@ export const MAX_TERMINAL_DIMENSION = 4096
 /** Largest single write, in characters; a renderer splits bigger pastes. */
 export const MAX_TERMINAL_WRITE_LENGTH = 1024 * 1024
 
+/**
+ * Ids with this prefix name sessions main runs itself (a project's dev
+ * server). A renderer may attach to, type into and resize them, but never
+ * creates, lists or closes them; renderers mint `term-` ids.
+ */
+export const RESERVED_TERMINAL_ID_PREFIX = 'dev-'
+
+export function isReservedTerminalId(terminalId: string): boolean {
+  return terminalId.startsWith(RESERVED_TERMINAL_ID_PREFIX)
+}
+
 type UnknownRecord = Record<string, unknown>
 
 const TERMINAL_ID = /^[A-Za-z0-9_-]+$/

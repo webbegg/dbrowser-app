@@ -4,6 +4,10 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
+import { createDevServerService } from './devServer/devServerService'
+import { httpProbe } from './devServer/probe'
+import { inspectProject } from './devServer/project'
+import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trustStore'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -109,6 +113,23 @@ const terminalService = createTerminalService({
   }
 })
 
+// Dev servers run their commands in the terminal service's command sessions,
+// so their output reaches the drawer like any terminal. Running a project's
+// commands needs the user's trust, remembered in userData.
+const devServerService = createDevServerService({
+  terminals: terminalService,
+  resolveProject: (projectId) => projectService.getProject(projectId),
+  inspect: (dir) => inspectProject(dir),
+  trustStore: createTrustStore(join(app.getPath('userData'), TRUST_FILE_NAME), nodeTrustFs),
+  probe: (url) => httpProbe(url),
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.devServerEvent, event)
+    }
+  }
+})
+
 const providerRegistry = createProviderRegistry({
   ready: shellEnvironmentReady,
   probes: {
@@ -208,7 +229,8 @@ app.whenReady().then(async () => {
     gitHubAuth,
     pullRequests: pullRequestService,
     openExternal: (url) => shell.openExternal(url),
-    terminals: terminalService
+    terminals: terminalService,
+    devServers: devServerService
   })
 
   nativeTheme.on('updated', () => {
@@ -240,15 +262,19 @@ app.on('will-quit', () => {
   projectCloneTracker.dispose()
 })
 
-// Shells would outlive the app too. Quitting waits for them: the first
-// will-quit is cancelled, every terminal gets SIGHUP (SIGKILL after a grace
-// period), then the pty host is killed and the quit runs again. The pty host
-// is killed even when stopping the terminals timed out, which ends any shell
-// left.
+// Shells and dev servers would outlive the app too. Quitting waits for them:
+// the first will-quit is cancelled, every dev server's process group gets
+// SIGTERM (SIGKILL after a grace period), every terminal gets SIGHUP (SIGKILL
+// after a grace period), then the pty host is killed and the quit runs again.
+// The pty host is killed even when stopping them timed out, which ends any
+// shell left.
 app.on(
   'will-quit',
   createQuitGuard({
-    stop: () => terminalService.disposeAll(),
+    stop: async () => {
+      await devServerService.stopAll()
+      await terminalService.disposeAll()
+    },
     quit: () => {
       ptyHost.dispose()
       app.quit()

@@ -45,6 +45,12 @@ export interface PtyHandle {
   resize(cols: number, rows: number): void
   /** Sends a POSIX signal name (node-pty's default when omitted). */
   kill(signal?: string): void
+  /**
+   * Signals the pty's whole process group (a plain kill on Windows). Sent
+   * even after the exit: the command's children may outlive it, and the
+   * host still reaches their group for a few seconds.
+   */
+  killGroup(signal: 'SIGTERM' | 'SIGKILL'): void
   /** Output arriving before the first listener is attached is dropped. */
   onData(listener: (data: string) => void): () => void
   /** Called once; a listener attached after the exit is called right away. */
@@ -149,6 +155,7 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
         ifLive(() =>
           send(signal === undefined ? { type: 'kill', id } : { type: 'kill', id, signal })
         ),
+      killGroup: (signal) => send({ type: 'kill', id, signal, group: true }),
       onData(listener) {
         if (session.exit) return () => {}
         session.dataListeners.add(listener)

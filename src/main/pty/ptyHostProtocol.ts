@@ -34,6 +34,11 @@ export interface PtyKillRequest {
   readonly id: string
   /** A POSIX signal name such as `SIGTERM`; node-pty's default when omitted. */
   readonly signal?: string
+  /**
+   * Signals the pty's whole process group (`SIGTERM` when `signal` is
+   * omitted), so a command's children end with it. On Windows, a plain kill.
+   */
+  readonly group?: true
 }
 
 export type PtyHostRequest = PtySpawnRequest | PtyWriteRequest | PtyResizeRequest | PtyKillRequest
@@ -139,11 +144,14 @@ export function decodePtyHostRequest(value: unknown): PtyHostRequest | null {
       return isDimension(value.cols) && isDimension(value.rows)
         ? { type: 'resize', id, cols: value.cols, rows: value.rows }
         : null
-    case 'kill':
-      if (value.signal === undefined) return { type: 'kill', id }
+    case 'kill': {
+      if (value.group !== undefined && typeof value.group !== 'boolean') return null
+      const group = value.group === true ? { group: true as const } : {}
+      if (value.signal === undefined) return { type: 'kill', id, ...group }
       return typeof value.signal === 'string' && SIGNAL_NAME.test(value.signal)
-        ? { type: 'kill', id, signal: value.signal }
+        ? { type: 'kill', id, signal: value.signal, ...group }
         : null
+    }
     default:
       return null
   }

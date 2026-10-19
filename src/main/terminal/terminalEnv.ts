@@ -135,6 +135,24 @@ function shellArgs(file: string, platform: NodeJS.Platform): string[] {
 }
 
 /**
+ * Arguments that make `shell` run one command line and exit. POSIX shells run
+ * it as a login shell (`-lc`), so the user's profile (version managers,
+ * PATH additions) applies as in their own terminal.
+ */
+export function commandShellArgs(
+  shell: string,
+  command: string,
+  platform: NodeJS.Platform
+): string[] {
+  if (platform !== 'win32') return ['-lc', command]
+  const name = basename(shell)
+  if (name === 'powershell.exe' || name === 'pwsh.exe') {
+    return ['-NoLogo', '-NoProfile', '-Command', command]
+  }
+  return ['/d', '/s', '/c', command]
+}
+
+/**
  * The user's shell: `$SHELL`, then `/bin/zsh`, `/bin/bash`, `/bin/sh` (the
  * first absolute path that exists; `/bin/sh` when none does). On Windows,
  * `COMSPEC`, then `powershell.exe`.

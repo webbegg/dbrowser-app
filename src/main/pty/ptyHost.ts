@@ -49,6 +49,9 @@ export interface PtyHostDependencies {
   readonly outputFlushMs?: number
   /** Pending output of this many characters is posted at once. */
   readonly outputFlushChars?: number
+  /** Sends a signal to a pid, or to a process group as `-pgid`; defaults to `process.kill`. */
+  readonly signalProcess?: (pid: number, signal: string) => void
+  readonly now?: () => number
 }
 
 export interface PtyHost {
@@ -67,6 +70,13 @@ const TERMINAL_NAME = 'xterm-256color'
  */
 const DEFAULT_OUTPUT_FLUSH_MS = 5
 const DEFAULT_OUTPUT_FLUSH_CHARS = 64 * 1024
+/**
+ * How long the process group of an exited pty can still be signalled. A
+ * command's children may outlive the shell that started them (and ignore the
+ * hangup), so a stop's last SIGKILL can arrive after the exit. Bounded so a
+ * late kill never reaches a recycled group id.
+ */
+const EXITED_GROUP_TTL_MS = 10_000
 
 interface PtySession {
   readonly pty: PtyProcess
@@ -86,7 +96,12 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
   const platform = dependencies.platform ?? process.platform
   const outputFlushMs = dependencies.outputFlushMs ?? DEFAULT_OUTPUT_FLUSH_MS
   const outputFlushChars = dependencies.outputFlushChars ?? DEFAULT_OUTPUT_FLUSH_CHARS
+  const signalProcess =
+    dependencies.signalProcess ?? ((pid: number, signal: string) => process.kill(pid, signal))
+  const now = dependencies.now ?? Date.now
   const sessions = new Map<string, PtySession>()
+  /** Process groups of ptys that exited recently, by session id (POSIX only). */
+  const exitedGroups = new Map<string, { readonly pid: number; readonly exitedAt: number }>()
   let ptyModule: PtyModule | null = null
   let disposed = false
 
@@ -165,11 +180,46 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
         // The last output belongs before the exit.
         flushOutput(id, session)
         endSession(id)
+        rememberExitedGroup(id, pty.pid)
         post({ type: 'exit', id, exitCode, signal: signal ? signal : null })
       })
     )
     sessions.set(id, session)
     post({ type: 'spawned', id, pid: pty.pid })
+  }
+
+  function rememberExitedGroup(id: string, pid: number): void {
+    if (platform === 'win32') return
+    const at = now()
+    for (const [key, group] of exitedGroups) {
+      if (at - group.exitedAt > EXITED_GROUP_TTL_MS) exitedGroups.delete(key)
+    }
+    exitedGroups.set(id, { pid, exitedAt: at })
+  }
+
+  /**
+   * Signals the process group a pty leads (node-pty starts each pty in its
+   * own session, so its pid is the group id). Windows has no process groups:
+   * the pty is killed instead, and only while it runs.
+   */
+  function killGroup(id: string, signal: string | undefined): void {
+    if (platform === 'win32') {
+      withSession(id, (pty) => pty.kill())
+      return
+    }
+    let pid = sessions.get(id)?.pty.pid
+    if (pid === undefined) {
+      const exited = exitedGroups.get(id)
+      if (!exited || now() - exited.exitedAt > EXITED_GROUP_TTL_MS) return
+      pid = exited.pid
+    }
+    try {
+      signalProcess(-pid, signal ?? 'SIGTERM')
+    } catch (error) {
+      // The group is already gone: nothing left to stop.
+      if ((error as { code?: unknown }).code === 'ESRCH') return
+      post({ type: 'error', id, message: errorMessage(error) })
+    }
   }
 
   /** Runs `action` on a live session; requests for ended sessions are races, not errors. */
@@ -201,6 +251,10 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
           withSession(request.id, (pty) => pty.resize(request.cols, request.rows))
           return
         case 'kill':
+          if (request.group) {
+            killGroup(request.id, request.signal)
+            return
+          }
           // node-pty rejects POSIX signal names on Windows.
           withSession(request.id, (pty) =>
             pty.kill(platform === 'win32' ? undefined : request.signal)

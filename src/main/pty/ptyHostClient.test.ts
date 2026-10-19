@@ -174,6 +174,22 @@ describe('createPtyHostClient', () => {
     ])
   })
 
+  it('sends group kills, also after the session exited', async () => {
+    const { client, children } = setup()
+    const pending = client.spawn(spawnOptions)
+    children[0]?.acceptLastSpawn(10)
+    const handle = await pending
+
+    handle.killGroup('SIGTERM')
+    children[0]?.emit({ type: 'exit', id: handle.id, exitCode: 0, signal: null })
+    handle.killGroup('SIGKILL')
+
+    expect(children[0]?.sent.slice(1)).toEqual([
+      { type: 'kill', id: handle.id, signal: 'SIGTERM', group: true },
+      { type: 'kill', id: handle.id, signal: 'SIGKILL', group: true }
+    ])
+  })
+
   it('stops sending requests once the session exited', async () => {
     const { client, children } = setup()
     const pending = client.spawn(spawnOptions)

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC_CHANNELS,
   type DesktopBridge,
+  type DevServerEvent,
   type Project,
   type ProjectCloneSnapshot,
   type TerminalEvent
@@ -76,6 +77,19 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.terminalEvent, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.terminalEvent, handler)
+    }
+  },
+  getDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerGet, input),
+  trustDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerTrust, input),
+  startDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerStart, input),
+  stopDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerStop, input),
+  onDevServerEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, devServerEvent: DevServerEvent): void => {
+      listener(devServerEvent)
+    }
+    ipcRenderer.on(IPC_CHANNELS.devServerEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.devServerEvent, handler)
     }
   }
 }

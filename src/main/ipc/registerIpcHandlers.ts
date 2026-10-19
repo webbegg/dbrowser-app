@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
+  decodeDevServerProjectInput,
   decodePullRequestListInput,
   decodeTerminalCloseInput,
   decodeTerminalListInput,
@@ -13,6 +14,7 @@ import {
   type ClientSettings,
   type CreateNewProjectInput,
   type CreateNewProjectResult,
+  type DevServerSnapshot,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
@@ -33,6 +35,7 @@ import type { SettingsStore } from '../settings/settingsStore'
 import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
+import type { DevServerService } from '../devServer/devServerService'
 import type { TerminalService } from '../terminal/terminalService'
 
 export interface IpcHandlerDependencies {
@@ -53,6 +56,7 @@ export interface IpcHandlerDependencies {
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
+  readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
   readonly now?: () => Date
 }
 
@@ -338,4 +342,17 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     }
     deps.terminals.resize(resize)
   })
+
+  // Dev servers: the renderer names a project; main picks the folder, commands and env.
+  const devServerActions = [
+    [IPC_CHANNELS.devServerGet, deps.devServers.get],
+    [IPC_CHANNELS.devServerTrust, deps.devServers.trust],
+    [IPC_CHANNELS.devServerStart, deps.devServers.start],
+    [IPC_CHANNELS.devServerStop, deps.devServers.stop]
+  ] as const
+  for (const [channel, action] of devServerActions) {
+    ipcMain.handle(channel, (_event, input: unknown): Promise<DevServerSnapshot> =>
+      action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
+    )
+  }
 }

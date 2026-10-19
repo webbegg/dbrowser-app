@@ -38,4 +38,12 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.terminalList).toBe('desktop:terminal-list')
     expect(IPC_CHANNELS.terminalEvent).toBe('desktop:terminal-event')
   })
+
+  it('exposes the dev server channels', () => {
+    expect(IPC_CHANNELS.devServerGet).toBe('desktop:dev-server-get')
+    expect(IPC_CHANNELS.devServerTrust).toBe('desktop:dev-server-trust')
+    expect(IPC_CHANNELS.devServerStart).toBe('desktop:dev-server-start')
+    expect(IPC_CHANNELS.devServerStop).toBe('desktop:dev-server-stop')
+    expect(IPC_CHANNELS.devServerEvent).toBe('desktop:dev-server-event')
+  })
 })

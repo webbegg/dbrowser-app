@@ -60,9 +60,15 @@ interface HostSetup {
   readonly events: PtyHostEvent[]
 }
 
-function setup(
-  options: { platform?: NodeJS.Platform; outputFlushMs?: number; outputFlushChars?: number } = {}
-): HostSetup {
+interface SetupOptions {
+  platform?: NodeJS.Platform
+  outputFlushMs?: number
+  outputFlushChars?: number
+  signalProcess?: (pid: number, signal: string) => void
+  now?: () => number
+}
+
+function setup(options: SetupOptions = {}): HostSetup {
   const ptys: FakePty[] = []
   const spawnCalls: Array<{ file: string; args: string[]; options: PtySpawnOptions }> = []
   let nextPid = 100
@@ -84,7 +90,9 @@ function setup(
     ...(options.outputFlushMs === undefined ? {} : { outputFlushMs: options.outputFlushMs }),
     ...(options.outputFlushChars === undefined
       ? {}
-      : { outputFlushChars: options.outputFlushChars })
+      : { outputFlushChars: options.outputFlushChars }),
+    ...(options.signalProcess ? { signalProcess: options.signalProcess } : {}),
+    ...(options.now ? { now: options.now } : {})
   })
   return { host, ptys, spawnCalls, loadPty, events }
 }
@@ -242,6 +250,69 @@ describe('createPtyHost', () => {
     host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGKILL' })
 
     expect(ptys[0]?.kills).toEqual([undefined])
+  })
+
+  it('signals the whole process group for a group kill on POSIX', () => {
+    const signalProcess = vi.fn()
+    const { host, ptys } = setup({ platform: 'darwin', signalProcess })
+    host.handleMessage(spawnRequest('a'))
+
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGTERM', group: true })
+    host.handleMessage({ type: 'kill', id: 'a', group: true })
+
+    expect(signalProcess.mock.calls).toEqual([
+      [-100, 'SIGTERM'],
+      [-100, 'SIGTERM']
+    ])
+    expect(ptys[0]?.kills).toEqual([])
+  })
+
+  it('still reaches the group of a pty that exited moments ago, not later', () => {
+    const signalProcess = vi.fn()
+    let now = 0
+    const { host, ptys } = setup({ platform: 'linux', signalProcess, now: () => now })
+    host.handleMessage(spawnRequest('a'))
+    ptys[0]?.emitExit(0)
+
+    now = 9_999
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGKILL', group: true })
+    now = 10_001
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGKILL', group: true })
+
+    expect(signalProcess.mock.calls).toEqual([[-100, 'SIGKILL']])
+  })
+
+  it('ignores a group that is already gone and reports other failures', () => {
+    const signalProcess = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+      })
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+      })
+    const { host, events } = setup({ platform: 'darwin', signalProcess })
+    host.handleMessage(spawnRequest('a'))
+
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGTERM', group: true })
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGTERM', group: true })
+
+    expect(events.filter((event) => event.type === 'error')).toEqual([
+      { type: 'error', id: 'a', message: 'kill EPERM' }
+    ])
+  })
+
+  it('kills the pty itself for a group kill on Windows', () => {
+    const signalProcess = vi.fn()
+    const { host, ptys } = setup({ platform: 'win32', signalProcess })
+    host.handleMessage(spawnRequest('a'))
+
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGTERM', group: true })
+    ptys[0]?.emitExit(0)
+    host.handleMessage({ type: 'kill', id: 'a', signal: 'SIGKILL', group: true })
+
+    expect(ptys[0]?.kills).toEqual([undefined])
+    expect(signalProcess).not.toHaveBeenCalled()
   })
 
   it('ignores requests for sessions that already exited', () => {

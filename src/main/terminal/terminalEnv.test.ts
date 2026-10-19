@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildTerminalEnv, resolveTerminalShell } from './terminalEnv'
+import { buildTerminalEnv, commandShellArgs, resolveTerminalShell } from './terminalEnv'
 
 describe('buildTerminalEnv', () => {
   it('keeps the user environment and drops undefined values', () => {
@@ -131,5 +131,27 @@ describe('resolveTerminalShell', () => {
       file: 'powershell.exe',
       args: ['-NoLogo']
     })
+  })
+})
+
+describe('commandShellArgs', () => {
+  it('runs the command through a login shell on POSIX', () => {
+    expect(commandShellArgs('/bin/zsh', 'pnpm run dev', 'darwin')).toEqual(['-lc', 'pnpm run dev'])
+    expect(commandShellArgs('/bin/bash', 'npm install', 'linux')).toEqual(['-lc', 'npm install'])
+  })
+
+  it('uses the Windows shells own flags', () => {
+    expect(commandShellArgs('C:\\Windows\\System32\\cmd.exe', 'npm run dev', 'win32')).toEqual([
+      '/d',
+      '/s',
+      '/c',
+      'npm run dev'
+    ])
+    expect(commandShellArgs('pwsh.exe', 'npm run dev', 'win32')).toEqual([
+      '-NoLogo',
+      '-NoProfile',
+      '-Command',
+      'npm run dev'
+    ])
   })
 })

@@ -8,7 +8,8 @@ import {
   decodeTerminalListInput,
   decodeTerminalOpenInput,
   decodeTerminalResizeInput,
-  decodeTerminalWriteInput
+  decodeTerminalWriteInput,
+  isReservedTerminalId
 } from './terminal'
 
 describe('decodeTerminalOpenInput', () => {
@@ -109,5 +110,13 @@ describe('decodeTerminalCloseInput and decodeTerminalListInput', () => {
     expect(decodeTerminalCloseInput('term-1')).toBeNull()
     expect(decodeTerminalListInput({ projectId: '' })).toBeNull()
     expect(decodeTerminalListInput(null)).toBeNull()
+  })
+})
+
+describe('isReservedTerminalId', () => {
+  it('reserves the dev- prefix for sessions main runs itself', () => {
+    expect(isReservedTerminalId('dev-0123456789abcdef')).toBe(true)
+    expect(isReservedTerminalId('term-1')).toBe(false)
+    expect(isReservedTerminalId('devtools')).toBe(false)
   })
 })

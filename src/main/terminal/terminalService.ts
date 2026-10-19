@@ -17,6 +17,12 @@
  *   is forgotten either way and nothing it outputs later is emitted. A
  *   session whose shell exited stays listed, history included, until it is
  *   closed; closing a session still being created waits for it first.
+ * - Command sessions (reserved `dev-` ids) belong to main: the dev server
+ *   prepares one per project and runs its commands in it, one at a time,
+ *   each as `<shell> -lc <command>` with the same folder and environment
+ *   rules. Their history spans runs. Renderers attach to them, type into
+ *   them and resize them like any terminal, but cannot create, list or
+ *   close them.
  *
  * dbrowser changes from upstream: sessions are keyed by project instead of
  * thread, history lives in memory only, and plain promises and timers
@@ -24,18 +30,19 @@
  */
 import { randomUUID } from 'node:crypto'
 
-import type {
-  TerminalCloseInput,
-  TerminalEvent,
-  TerminalListInput,
-  TerminalOpenInput,
-  TerminalResizeInput,
-  TerminalSnapshot,
-  TerminalSummary,
-  TerminalWriteInput
+import {
+  isReservedTerminalId,
+  type TerminalCloseInput,
+  type TerminalEvent,
+  type TerminalListInput,
+  type TerminalOpenInput,
+  type TerminalResizeInput,
+  type TerminalSnapshot,
+  type TerminalSummary,
+  type TerminalWriteInput
 } from '@shared/contracts/terminal'
 import type { PtyExit, PtyHandle, PtyHostClient } from '../pty/ptyHostClient'
-import { buildTerminalEnv, resolveTerminalShell } from './terminalEnv'
+import { buildTerminalEnv, commandShellArgs, resolveTerminalShell } from './terminalEnv'
 import { TerminalHistory, type TerminalHistoryLimits } from './terminalHistory'
 
 export interface TerminalServiceOptions {
@@ -66,6 +73,18 @@ export interface TerminalServiceOptions {
   readonly historyLimits?: TerminalHistoryLimits
 }
 
+export interface CommandSessionInput {
+  readonly projectId: string
+  /** A reserved id (see `isReservedTerminalId`). */
+  readonly terminalId: string
+}
+
+export interface RunCommandInput {
+  readonly terminalId: string
+  /** A command line built by main from known tokens, never from renderer input. */
+  readonly command: string
+}
+
 export interface TerminalService {
   /**
    * Starts a shell for the project, or re-attaches to `terminalId` when that
@@ -83,6 +102,18 @@ export interface TerminalService {
   close(input: TerminalCloseInput): Promise<boolean>
   /** A project's sessions in creation order, without history. */
   list(input: TerminalListInput): TerminalSummary[]
+  /**
+   * Creates the empty command session for a reserved id, so a renderer can
+   * attach to it before (and between) runs. Does nothing when it exists.
+   */
+  prepareCommandSession(input: CommandSessionInput): void
+  /**
+   * Runs `command` in a prepared command session, in its project's folder,
+   * after a dim `$ command` line in its output. Rejects while a command
+   * still runs there. The caller owns the process: it follows and stops it
+   * through the returned handle, while the session records its output.
+   */
+  runCommand(input: RunCommandInput): Promise<PtyHandle>
   /** Ends every shell (app quit) and refuses new sessions; resolves once all ended or gave up. */
   disposeAll(): Promise<void>
 }
@@ -96,12 +127,21 @@ const DEFAULT_OUTPUT_FLUSH_CHARS = 64 * 1024
  * re-attach, and several terminals (plus a dev server) run per project.
  */
 const DEFAULT_HISTORY_LIMITS: TerminalHistoryLimits = { maxLines: 5_000, maxBytes: 2 * 1024 * 1024 }
+/** The size a command starts with before any renderer attached to its session. */
+const DEFAULT_COMMAND_SIZE = { cols: 120, rows: 30 } as const
+const NOT_AVAILABLE = 'This terminal is not available.'
 
 interface TerminalSession {
   readonly terminalId: string
   readonly projectId: string
-  readonly shell: string
+  /** Main runs commands in it; renderers only attach (see `prepareCommandSession`). */
+  readonly command: boolean
+  shell: string
   readonly createdAt: string
+  /** The last size a renderer gave it; a command session's next run starts at it. */
+  size: { cols: number; rows: number }
+  /** A command session whose next run is being spawned. */
+  launching: boolean
   /** `null` once the shell exited. */
   handle: PtyHandle | null
   exitCode: number | null
@@ -111,8 +151,8 @@ interface TerminalSession {
   pendingOutput: string[]
   pendingChars: number
   flushTimer: ReturnType<typeof setTimeout> | null
-  readonly exited: Promise<void>
-  readonly markExited: () => void
+  exited: Promise<void>
+  markExited: () => void
   /** The running close/dispose escalation, shared by concurrent callers. */
   stopping: Promise<void> | null
   /** Set once the session is forgotten: its late output and exit are ignored. */
@@ -233,10 +273,18 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     if (sessions.get(session.terminalId) === session) sessions.delete(session.terminalId)
   }
 
+  /** A promise the next exit of the session resolves. */
+  function exitSignal(): { exited: Promise<void>; markExited: () => void } {
+    let markExited: () => void = () => {}
+    const exited = new Promise<void>((resolve) => (markExited = resolve))
+    return { exited, markExited }
+  }
+
   function attach(session: TerminalSession, input: TerminalOpenInput): TerminalSnapshot {
     if (session.projectId !== input.projectId) {
       throw new Error('The terminal belongs to another project.')
     }
+    session.size = { cols: input.cols, rows: input.rows }
     session.handle?.resize(input.cols, input.rows)
     // Every output event sent before the snapshot is part of its history.
     flushOutput(session)
@@ -270,13 +318,14 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       handle.kill('SIGKILL')
       throw new Error('Terminals are shutting down.')
     }
-    let markExited: () => void = () => {}
-    const exited = new Promise<void>((resolve) => (markExited = resolve))
     const session: TerminalSession = {
       terminalId,
       projectId: input.projectId,
+      command: false,
       shell: shell.file,
       createdAt: now().toISOString(),
+      size: { cols: input.cols, rows: input.rows },
+      launching: false,
       handle,
       exitCode: null,
       signal: null,
@@ -284,8 +333,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       pendingOutput: [],
       pendingChars: 0,
       flushTimer: null,
-      exited,
-      markExited,
+      ...exitSignal(),
       stopping: null,
       closed: false
     }
@@ -295,9 +343,59 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     return snapshot(session)
   }
 
+  async function launchCommand(session: TerminalSession, command: string): Promise<PtyHandle> {
+    const project = await resolveProject(session.projectId)
+    if (!project) throw new Error('Project not found')
+    await ready
+    const extraEnv = (await options.extraEnv?.(session.projectId)) ?? {}
+    if (disposed) throw new Error('Terminals are shutting down.')
+    const env = baseEnv()
+    const shell = resolveTerminalShell({
+      env,
+      platform,
+      ...(options.fileExists ? { fileExists: options.fileExists } : {})
+    })
+    // Announced before the spawn, so a failed start still shows what was tried.
+    const separator = session.history.byteLength > 0 ? '\r\n' : ''
+    handleOutput(session, `${separator}\u001b[2m$ ${command}\u001b[22m\r\n`)
+    flushOutput(session)
+    const handle = await ptyHost.spawn({
+      file: shell.file,
+      args: commandShellArgs(shell.file, command, platform),
+      cwd: project.workspaceRoot,
+      env: buildTerminalEnv(env, extraEnv, platform),
+      cols: session.size.cols,
+      rows: session.size.rows
+    })
+    if (disposed) {
+      handle.killGroup('SIGKILL')
+      throw new Error('Terminals are shutting down.')
+    }
+    Object.assign(session, {
+      shell: shell.file,
+      handle,
+      exitCode: null,
+      signal: null,
+      ...exitSignal()
+    })
+    // Only the current run feeds the session.
+    handle.onData((data) => {
+      if (session.handle === handle) handleOutput(session, data)
+    })
+    handle.onExit((exit) => {
+      if (session.handle === handle) handleExit(session, exit)
+    })
+    return handle
+  }
+
   return {
     async open(input) {
       if (disposed) throw new Error('Terminals are shutting down.')
+      if (input.terminalId !== undefined && isReservedTerminalId(input.terminalId)) {
+        const existing = sessions.get(input.terminalId)
+        if (!existing) throw new Error(NOT_AVAILABLE)
+        return attach(existing, input)
+      }
       if (input.terminalId !== undefined) {
         // Only yield when a creation is in flight: the check-and-register
         // below must stay synchronous so two opens never both spawn.
@@ -324,13 +422,17 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     },
 
     resize({ terminalId, cols, rows }) {
-      const handle = sessions.get(terminalId)?.handle
+      const session = sessions.get(terminalId)
+      if (session) session.size = { cols, rows }
+      const handle = session?.handle
       if (!handle) return false
       handle.resize(cols, rows)
       return true
     },
 
     async close({ terminalId }) {
+      // Command sessions end with their owner (the dev server), not with a tab.
+      if (isReservedTerminalId(terminalId)) return false
       const inFlight = opening.get(terminalId)
       if (inFlight) await inFlight.catch(() => null)
       const session = sessions.get(terminalId)
@@ -342,8 +444,55 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
 
     list({ projectId }) {
       return [...sessions.values()]
-        .filter((session) => session.projectId === projectId)
+        .filter((session) => session.projectId === projectId && !session.command)
         .map(summary)
+    },
+
+    prepareCommandSession({ projectId, terminalId }) {
+      if (!isReservedTerminalId(terminalId)) {
+        throw new Error('Command sessions need a reserved id.')
+      }
+      if (disposed) throw new Error('Terminals are shutting down.')
+      const existing = sessions.get(terminalId)
+      if (existing) {
+        if (existing.projectId !== projectId) {
+          throw new Error('The terminal belongs to another project.')
+        }
+        return
+      }
+      sessions.set(terminalId, {
+        terminalId,
+        projectId,
+        command: true,
+        shell: '',
+        createdAt: now().toISOString(),
+        size: { ...DEFAULT_COMMAND_SIZE },
+        launching: false,
+        handle: null,
+        exitCode: null,
+        signal: null,
+        history: new TerminalHistory(historyLimits),
+        pendingOutput: [],
+        pendingChars: 0,
+        flushTimer: null,
+        ...exitSignal(),
+        stopping: null,
+        closed: false
+      })
+    },
+
+    async runCommand({ terminalId, command }) {
+      const session = sessions.get(terminalId)
+      if (!session?.command) throw new Error(NOT_AVAILABLE)
+      if (session.handle || session.launching) {
+        throw new Error('A command is already running in this terminal.')
+      }
+      session.launching = true
+      try {
+        return await launchCommand(session, command)
+      } finally {
+        session.launching = false
+      }
     },
 
     async disposeAll() {

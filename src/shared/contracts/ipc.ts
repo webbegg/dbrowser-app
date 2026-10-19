@@ -6,6 +6,7 @@
  * convention of the upstream desktop IPC channels.
  */
 
+import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type {
   AddProjectResult,
@@ -64,7 +65,12 @@ export const IPC_CHANNELS = {
   terminalResize: 'desktop:terminal-resize',
   terminalClose: 'desktop:terminal-close',
   terminalList: 'desktop:terminal-list',
-  terminalEvent: 'desktop:terminal-event'
+  terminalEvent: 'desktop:terminal-event',
+  devServerGet: 'desktop:dev-server-get',
+  devServerTrust: 'desktop:dev-server-trust',
+  devServerStart: 'desktop:dev-server-start',
+  devServerStop: 'desktop:dev-server-stop',
+  devServerEvent: 'desktop:dev-server-event'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -182,7 +188,8 @@ export interface DesktopBridge {
   resizeTerminal: (input: TerminalResizeInput) => void
   /**
    * Ends a terminal (SIGTERM, then SIGKILL after a second) and forgets it,
-   * history included; resolves `false` for an unknown terminal.
+   * history included; resolves `false` for an unknown terminal and for a dev
+   * server's terminal (a reserved id), which only its dev server ends.
    */
   closeTerminal: (input: TerminalCloseInput) => Promise<boolean>
   /**
@@ -192,4 +199,21 @@ export interface DesktopBridge {
   listTerminals: (input: TerminalListInput) => Promise<TerminalSummary[]>
   /** Output, exit and error events of every terminal; returns the unsubscribe function. */
   onTerminalEvent: (listener: (event: TerminalEvent) => void) => () => void
+  /**
+   * How the project's dev server runs (the exact commands), whether the
+   * project is trusted, and its state. Rejects for an unknown project.
+   */
+  getDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
+  /** Allows running the project's install and dev commands, remembered across launches. */
+  trustDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
+  /**
+   * Installs when `node_modules` is missing, then starts the dev script;
+   * the output streams to the snapshot's `terminalId`. Rejects for a project
+   * that cannot run or is not trusted.
+   */
+  startDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
+  /** Stops the dev server's whole process tree. */
+  stopDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
+  /** State changes of every project's dev server; returns the unsubscribe function. */
+  onDevServerEvent: (listener: (event: DevServerEvent) => void) => () => void
 }

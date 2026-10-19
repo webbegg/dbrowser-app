@@ -37,6 +37,16 @@ describe('decodePtyHostRequest', () => {
     })
   })
 
+  it('decodes a process group kill', () => {
+    expect(
+      decodePtyHostRequest({ type: 'kill', id: 'pty-1', signal: 'SIGTERM', group: true })
+    ).toEqual({ type: 'kill', id: 'pty-1', signal: 'SIGTERM', group: true })
+    expect(decodePtyHostRequest({ type: 'kill', id: 'pty-1', group: false })).toEqual({
+      type: 'kill',
+      id: 'pty-1'
+    })
+  })
+
   it('drops unknown fields instead of passing them through', () => {
     expect(decodePtyHostRequest({ type: 'write', id: 'pty-1', data: 'x', extra: true })).toEqual({
       type: 'write',
@@ -62,7 +72,8 @@ describe('decodePtyHostRequest', () => {
     ['zero columns', { ...spawnRequest, cols: 0 }],
     ['fractional rows', { ...spawnRequest, rows: 2.5 }],
     ['huge columns', { type: 'resize', id: 'pty-1', cols: 100_000, rows: 24 }],
-    ['a malformed signal', { type: 'kill', id: 'pty-1', signal: 'kill -9' }]
+    ['a malformed signal', { type: 'kill', id: 'pty-1', signal: 'kill -9' }],
+    ['a non-boolean group', { type: 'kill', id: 'pty-1', group: 'yes' }]
   ])('rejects %s', (_label, value) => {
     expect(decodePtyHostRequest(value)).toBeNull()
   })

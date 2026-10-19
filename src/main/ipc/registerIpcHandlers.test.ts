@@ -30,6 +30,7 @@ import {
   type PullRequestListResponse,
   type TerminalSnapshot
 } from '@shared/contracts'
+import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
@@ -70,6 +71,16 @@ let gitHubAuth: IpcHandlerDependencies['gitHubAuth']
 let pullRequests: IpcHandlerDependencies['pullRequests']
 let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
+let devServers: IpcHandlerDependencies['devServers']
+
+const DEV_SERVER: DevServerSnapshot = {
+  projectId: 'project-1',
+  terminalId: 'dev-0123456789abcdef',
+  state: { status: 'idle' },
+  plan: null,
+  problem: { code: 'NOT_VITE', message: 'Not a Vite project.' },
+  trusted: false
+}
 
 const TERMINAL: TerminalSnapshot = {
   terminalId: 'term-1',
@@ -169,8 +180,15 @@ beforeEach(() => {
     close: vi.fn(async () => true),
     list: vi.fn(() => [])
   }
+  devServers = {
+    get: vi.fn(async () => DEV_SERVER),
+    trust: vi.fn(async () => DEV_SERVER),
+    start: vi.fn(async () => DEV_SERVER),
+    stop: vi.fn(async () => DEV_SERVER)
+  }
   deps = {
     terminals,
+    devServers,
     settingsStore,
     gitHubAuth,
     pullRequests,
@@ -437,6 +455,23 @@ describe('registerIpcHandlers', () => {
     expect(terminals.resize).toHaveBeenCalledWith({ terminalId: 'term-1', cols: 100, rows: 30 })
     expect(warn).toHaveBeenCalledTimes(2)
     warn.mockRestore()
+  })
+
+  it('runs dev server actions for a decoded project id only', async () => {
+    const channels = [
+      [IPC_CHANNELS.devServerGet, devServers.get],
+      [IPC_CHANNELS.devServerTrust, devServers.trust],
+      [IPC_CHANNELS.devServerStart, devServers.start],
+      [IPC_CHANNELS.devServerStop, devServers.stop]
+    ] as const
+    for (const [channel, action] of channels) {
+      await expect(
+        invoke(channel, { projectId: PROJECT.id, command: 'rm -rf /', cwd: '/' })
+      ).resolves.toEqual(DEV_SERVER)
+      expect(action).toHaveBeenCalledWith({ projectId: PROJECT.id })
+      await expect(invoke(channel, { projectId: 7 })).rejects.toThrow('Invalid dev server input')
+      expect(action).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('opens only https://github.com/ pages in the browser', async () => {
