@@ -5,6 +5,11 @@
  * active terminal. It takes its height out of the page column, so the page
  * content above shrinks instead of being covered.
  *
+ * A project whose dev server ran also gets a "Dev server" tab first: the
+ * same terminal view attached to the dev server's command session, so
+ * keystrokes such as Ctrl+C reach it. It has no close button; the dev
+ * server control on the page starts and stops it.
+ *
  * Only the active tab's view is mounted. Switching tabs re-attaches, which
  * replays the session history from the main process: one xterm instance at
  * a time, and no fitting of hidden terminals (a hidden element measures 0x0).
@@ -16,10 +21,13 @@
 import { ChevronDownIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 
+import type { DevServerState } from '@shared/contracts/devServer'
 import { DEFAULT_RESOLVED_KEYBINDINGS, shortcutLabelForCommand } from '@shared/keybindings'
 import { Button } from '@renderer/components/ui/button'
 import { PanelTabCloseButton } from '@renderer/components/ui/panel-tab-close-button'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useDevServerStore } from '@renderer/devServerStore'
+import { devServerStatusLabel } from '@renderer/devServerStore.logic'
 import { cn } from '@renderer/lib/utils'
 import { useTerminalStore, type TerminalTab } from '@renderer/terminalStore'
 import { clampDrawerHeight } from '@renderer/terminalStore.logic'
@@ -40,6 +48,34 @@ function StatusDot({ tab }: { tab: TerminalTab }): React.JSX.Element {
       )}
     />
   )
+}
+
+function DevServerStatusDot({ state }: { state: DevServerState }): React.JSX.Element {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        'size-1.5 rounded-full',
+        (state.status === 'installing' || state.status === 'starting') &&
+          'animate-pulse bg-warning',
+        state.status === 'running' && 'bg-success',
+        state.status === 'error' && 'bg-destructive',
+        (state.status === 'idle' || state.status === 'stopped') && 'bg-muted-foreground'
+      )}
+    />
+  )
+}
+
+/** The view's tab for the dev server output: always "running", so no exit overlay shows. */
+function devServerTab(terminalId: string): TerminalTab {
+  return {
+    terminalId,
+    title: 'Dev server',
+    status: 'running',
+    exitCode: null,
+    error: null,
+    generation: 0
+  }
 }
 
 function statusLabel(tab: TerminalTab): string {
@@ -119,12 +155,19 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
   const closeTerminal = useTerminalStore((state) => state.closeTerminal)
   const restartTerminal = useTerminalStore((state) => state.restartTerminal)
   const setDrawerOpen = useTerminalStore((state) => state.setDrawerOpen)
+  const devServerState = useDevServerStore((state) => state.projects[projectId]?.state) ?? {
+    status: 'idle'
+  }
   const { height, handleProps } = useDrawerResize()
 
   if (!entry?.drawerOpen) return null
   const shortcut = shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle')
   const hideLabel = shortcut ? `Hide terminal (${shortcut})` : 'Hide terminal'
   const activeTab = entry.tabs.find((tab) => tab.terminalId === entry.activeTerminalId) ?? null
+  const devServerTerminalId = entry.devServerTerminalId
+  const showDevServer =
+    devServerTerminalId !== null &&
+    (entry.activeTerminalId === devServerTerminalId || activeTab === null)
 
   return (
     <section
@@ -147,8 +190,30 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
           aria-label="Terminals"
           className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
         >
+          {devServerTerminalId !== null ? (
+            <div
+              className={cn(
+                'flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs',
+                showDevServer
+                  ? 'bg-accent text-foreground'
+                  : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
+              )}
+            >
+              <DevServerStatusDot state={devServerState} />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={showDevServer}
+                aria-description={devServerStatusLabel(devServerState)}
+                className="cursor-pointer outline-none focus-visible:underline"
+                onClick={() => setActiveTerminal(projectId, devServerTerminalId)}
+              >
+                Dev server
+              </button>
+            </div>
+          ) : null}
           {entry.tabs.map((tab) => {
-            const selected = tab.terminalId === entry.activeTerminalId
+            const selected = !showDevServer && tab.terminalId === entry.activeTerminalId
             return (
               <div
                 key={tab.terminalId}
@@ -211,7 +276,16 @@ export function TerminalDrawer({ projectId }: { projectId: string }): React.JSX.
         </Tooltip>
       </div>
       <div role="tabpanel" className="min-h-0 flex-1">
-        {activeTab ? (
+        {showDevServer ? (
+          <TerminalView
+            key={devServerTerminalId}
+            projectId={projectId}
+            tab={devServerTab(devServerTerminalId)}
+            focusOnAttach
+            onRestart={() => undefined}
+            onClose={() => undefined}
+          />
+        ) : activeTab ? (
           <TerminalView
             key={`${activeTab.terminalId}:${activeTab.generation}`}
             projectId={projectId}

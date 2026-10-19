@@ -3,6 +3,7 @@ import { FolderIcon, FolderOpenIcon, FolderXIcon, Trash2Icon } from 'lucide-reac
 import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
+import { DevServerControl } from '@renderer/components/devServer/DevServerControl'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
   AlertDialog,
@@ -23,6 +24,8 @@ import {
   EmptyTitle
 } from '@renderer/components/ui/empty'
 import { toastManager } from '@renderer/components/ui/toast'
+import { useDevServerStore } from '@renderer/devServerStore'
+import { devServerHasOutput } from '@renderer/devServerStore.logic'
 import { getLocalFileManagerName } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useTerminalStore } from '@renderer/terminalStore'
@@ -32,8 +35,9 @@ export const Route = createFileRoute('/projects/$projectId')({
 })
 
 /**
- * A project's home, with the terminal drawer at the bottom. Later phases put
- * the dev server and the embedded browser here.
+ * A project's home: its dev server control, and the terminal drawer at the
+ * bottom (shell tabs plus the dev server output). A later phase puts the
+ * embedded browser here.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -46,6 +50,12 @@ function ProjectHomeRoute(): React.JSX.Element {
   const revealProject = useProjectsStore((state) => state.revealProject)
   const removeProject = useProjectsStore((state) => state.removeProject)
   const loadTerminals = useTerminalStore((state) => state.loadTerminals)
+  const setDevServerTerminal = useTerminalStore((state) => state.setDevServerTerminal)
+  const loadDevServer = useDevServerStore((state) => state.loadDevServer)
+  const devServerTerminalId = useDevServerStore((state) => {
+    const entry = state.projects[projectId]
+    return entry?.info && devServerHasOutput(entry.state) ? entry.info.terminalId : null
+  })
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const projectExists = project !== null
 
@@ -62,6 +72,17 @@ function ProjectHomeRoute(): React.JSX.Element {
     if (!projectExists) return
     void loadTerminals(projectId)
   }, [loadTerminals, projectExists, projectId])
+
+  // The dev server keeps running across pages; read where it stands.
+  useEffect(() => {
+    if (!projectExists) return
+    void loadDevServer(projectId)
+  }, [loadDevServer, projectExists, projectId])
+
+  // Once the dev server ran, its output gets a drawer tab.
+  useEffect(() => {
+    if (devServerTerminalId !== null) setDevServerTerminal(projectId, devServerTerminalId)
+  }, [devServerTerminalId, projectId, setDevServerTerminal])
 
   if (!project) {
     return (
@@ -122,6 +143,7 @@ function ProjectHomeRoute(): React.JSX.Element {
             Remove project
           </Button>
         </div>
+        <DevServerControl projectId={project.id} projectTitle={project.title} />
       </div>
       <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
         <AlertDialogPopup>
