@@ -11,9 +11,12 @@
  *   in.
  * - Output is coalesced per session before it is emitted (16 ms, or at once
  *   past 64 Ki characters) and is always emitted before the exit.
- * - Closing a running session sends SIGTERM, then SIGKILL after a grace
- *   period. A session whose shell exited stays listed, history included,
- *   until it is closed.
+ * - Closing a running session sends SIGHUP (what a terminal emulator sends
+ *   when its window closes; interactive shells ignore SIGTERM), then SIGKILL
+ *   after a grace period, then gives up after another one. A closed session
+ *   is forgotten either way and nothing it outputs later is emitted. A
+ *   session whose shell exited stays listed, history included, until it is
+ *   closed; closing a session still being created waits for it first.
  *
  * dbrowser changes from upstream: sessions are keyed by project instead of
  * thread, history lives in memory only, and plain promises and timers
@@ -73,7 +76,10 @@ export interface TerminalService {
   write(input: TerminalWriteInput): boolean
   /** `false` for an unknown or exited session. */
   resize(input: TerminalResizeInput): boolean
-  /** Ends the shell when it runs and forgets the session; `false` when unknown. */
+  /**
+   * Ends the shell when it runs and forgets the session, waiting for one
+   * still being created; `false` when unknown or its creation failed.
+   */
   close(input: TerminalCloseInput): Promise<boolean>
   /** A project's sessions in creation order, without history. */
   list(input: TerminalListInput): TerminalSummary[]
@@ -109,6 +115,8 @@ interface TerminalSession {
   readonly markExited: () => void
   /** The running close/dispose escalation, shared by concurrent callers. */
   stopping: Promise<void> | null
+  /** Set once the session is forgotten: its late output and exit are ignored. */
+  closed: boolean
 }
 
 export function createTerminalService(options: TerminalServiceOptions): TerminalService {
@@ -155,6 +163,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
   }
 
   function handleOutput(session: TerminalSession, data: string): void {
+    if (session.closed) return
     session.history.append(data)
     session.pendingOutput.push(data)
     session.pendingChars += data.length
@@ -166,7 +175,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
   }
 
   function handleExit(session: TerminalSession, exit: PtyExit): void {
-    if (!session.handle) return
+    if (session.closed || !session.handle) return
     flushOutput(session)
     session.handle = null
     session.exitCode = exit.exitCode
@@ -196,17 +205,32 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     )
   }
 
-  /** SIGTERM, then SIGKILL after the grace period, then gives up after another one. */
+  /**
+   * SIGHUP, then SIGKILL after the grace period, then gives up after another
+   * one. The pty host drops signal names on Windows, where node-pty ends the
+   * process its own way.
+   */
   function stop(session: TerminalSession): Promise<void> {
     if (!session.handle) return Promise.resolve()
     session.stopping ??= (async () => {
-      session.handle?.kill('SIGTERM')
-      if (await waitForExit(session, killGraceMs)) return
-      session.handle?.kill('SIGKILL')
-      // A host that does not answer any more is killed with the pty host itself.
-      await waitForExit(session, killGraceMs)
+      try {
+        session.handle?.kill('SIGHUP')
+        if (await waitForExit(session, killGraceMs)) return
+        session.handle?.kill('SIGKILL')
+        // A host that does not answer any more is killed with the pty host itself.
+        await waitForExit(session, killGraceMs)
+      } finally {
+        session.stopping = null
+      }
     })()
     return session.stopping
+  }
+
+  /** Emits what is pending, then detaches the session from its pty for good. */
+  function forget(session: TerminalSession): void {
+    flushOutput(session)
+    session.closed = true
+    if (sessions.get(session.terminalId) === session) sessions.delete(session.terminalId)
   }
 
   function attach(session: TerminalSession, input: TerminalOpenInput): TerminalSnapshot {
@@ -262,7 +286,8 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       flushTimer: null,
       exited,
       markExited,
-      stopping: null
+      stopping: null,
+      closed: false
     }
     sessions.set(terminalId, session)
     handle.onData((data) => handleOutput(session, data))
@@ -306,13 +331,12 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     },
 
     async close({ terminalId }) {
+      const inFlight = opening.get(terminalId)
+      if (inFlight) await inFlight.catch(() => null)
       const session = sessions.get(terminalId)
-      if (!session) return false
+      if (!session || session.closed) return false
       await stop(session)
-      if (sessions.get(terminalId) === session) {
-        flushOutput(session)
-        sessions.delete(terminalId)
-      }
+      forget(session)
       return true
     },
 
@@ -325,10 +349,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     async disposeAll() {
       disposed = true
       await Promise.all([...sessions.values()].map(stop))
-      for (const session of sessions.values()) {
-        if (session.flushTimer) clearTimeout(session.flushTimer)
-      }
-      sessions.clear()
+      for (const session of [...sessions.values()]) forget(session)
     }
   }
 }

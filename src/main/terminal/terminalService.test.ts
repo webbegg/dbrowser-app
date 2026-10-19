@@ -405,13 +405,13 @@ describe('createTerminalService', () => {
       await expect(service.close({ terminalId: 'missing' })).resolves.toBe(false)
     })
 
-    it('ends a running session with SIGTERM and removes it', async () => {
+    it('ends a running session with SIGHUP and removes it', async () => {
       const service = setup()
       const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
 
       await expect(service.close({ terminalId })).resolves.toBe(true)
 
-      expect(host.ptys[0]?.kills).toEqual(['SIGTERM'])
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
       expect(events.at(-1)).toEqual({ type: 'exited', terminalId, exitCode: 0, signal: 15 })
       expect(service.list({ projectId: 'project-1' })).toEqual([])
     })
@@ -419,30 +419,90 @@ describe('createTerminalService', () => {
     it('escalates to SIGKILL when the process outlives the grace period', async () => {
       const service = setup({ killGraceMs: 1_000 })
       const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
-      host.ptys[0]?.ignoredSignals.add('SIGTERM')
+      host.ptys[0]?.ignoredSignals.add('SIGHUP')
 
       let closed = false
       const closing = service.close({ terminalId }).then(() => (closed = true))
       await vi.advanceTimersByTimeAsync(999)
-      expect(host.ptys[0]?.kills).toEqual(['SIGTERM'])
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
       expect(closed).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       await closing
 
-      expect(host.ptys[0]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP', 'SIGKILL'])
       expect(service.list({ projectId: 'project-1' })).toEqual([])
     })
 
     it('gives up on a process that survives SIGKILL after another grace period', async () => {
       const service = setup({ killGraceMs: 1_000 })
       const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
-      host.ptys[0]?.ignoredSignals.add('SIGTERM').add('SIGKILL')
+      host.ptys[0]?.ignoredSignals.add('SIGHUP').add('SIGKILL')
 
       const closing = service.close({ terminalId })
       await vi.advanceTimersByTimeAsync(2_000)
 
       await expect(closing).resolves.toBe(true)
       expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+
+    it('ignores later output and exit of a session it gave up on', async () => {
+      const service = setup({ killGraceMs: 1_000 })
+      const { terminalId } = await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      const pty = host.ptys[0]
+      pty?.ignoredSignals.add('SIGHUP').add('SIGKILL')
+      pty?.emitData('before')
+
+      const closing = service.close({ terminalId })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await closing
+      pty?.emitData('late')
+      pty?.emitExit({ exitCode: 0, signal: 9 })
+      await vi.runAllTimersAsync()
+
+      expect(events).toEqual([{ type: 'output', terminalId, data: 'before' }])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('waits for a session still being created, then ends and removes it', async () => {
+      let resolveReady: () => void = () => {}
+      const ready = new Promise<void>((resolve) => (resolveReady = resolve))
+      const service = setup({ ready })
+
+      const opening = service.open({
+        projectId: 'project-1',
+        terminalId: 'tab-a',
+        cols: 80,
+        rows: 24
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const closing = service.close({ terminalId: 'tab-a' })
+      resolveReady()
+      await opening
+
+      await expect(closing).resolves.toBe(true)
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+    })
+
+    it('answers false when the session being created fails to start', async () => {
+      let resolveReady: () => void = () => {}
+      const ready = new Promise<void>((resolve) => (resolveReady = resolve))
+      const service = setup({ ready })
+      host.failNext = new Error('posix_spawnp failed.')
+
+      const opening = service.open({
+        projectId: 'project-1',
+        terminalId: 'tab-a',
+        cols: 80,
+        rows: 24
+      })
+      const rejection = expect(opening).rejects.toThrow('posix_spawnp failed.')
+      await vi.advanceTimersByTimeAsync(0)
+      const closing = service.close({ terminalId: 'tab-a' })
+      resolveReady()
+      await rejection
+
+      await expect(closing).resolves.toBe(false)
     })
 
     it('marks every session exited with an error when the pty host crashes', async () => {
@@ -485,14 +545,14 @@ describe('createTerminalService', () => {
       const service = setup({ killGraceMs: 1_000 })
       await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
       await service.open({ projectId: 'project-2', cols: 80, rows: 24 })
-      host.ptys[1]?.ignoredSignals.add('SIGTERM')
+      host.ptys[1]?.ignoredSignals.add('SIGHUP')
 
       const disposing = service.disposeAll()
       await vi.advanceTimersByTimeAsync(1_000)
       await disposing
 
-      expect(host.ptys[0]?.kills).toEqual(['SIGTERM'])
-      expect(host.ptys[1]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+      expect(host.ptys[1]?.kills).toEqual(['SIGHUP', 'SIGKILL'])
       await expect(service.open({ projectId: 'project-1', cols: 80, rows: 24 })).rejects.toThrow(
         'Terminals are shutting down.'
       )

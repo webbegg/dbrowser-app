@@ -90,6 +90,16 @@ describe('TerminalHistory', () => {
 
     expect(buffer.toString()).toBe('prompt after')
   })
+
+  it('drops an unterminated sequence that grows past 64 KiB, then keeps later output', () => {
+    const buffer = history()
+
+    buffer.append(`before ${ESC}]0;${'x'.repeat(64 * 1024)}`)
+    expect(buffer.toString()).toBe('before ')
+    buffer.append('after')
+
+    expect(buffer.toString()).toBe('before after')
+  })
 })
 
 describe('sanitizeTerminalOutput', () => {

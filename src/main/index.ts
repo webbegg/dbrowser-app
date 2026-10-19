@@ -24,6 +24,7 @@ import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
 import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
+import { createQuitGuard } from './terminal/quitGuard'
 import { createTerminalService } from './terminal/terminalService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
@@ -240,21 +241,22 @@ app.on('will-quit', () => {
 })
 
 // Shells would outlive the app too. Quitting waits for them: the first
-// will-quit is cancelled, every terminal gets SIGTERM (SIGKILL after a grace
-// period), the pty host is killed, and the quit runs again.
-let terminalsStopped = false
-app.on('will-quit', (event) => {
-  if (terminalsStopped) return
-  terminalsStopped = true
-  event.preventDefault()
-  void terminalService
-    .disposeAll()
-    .catch((cause: unknown) => console.warn('Could not stop every terminal.', cause))
-    .finally(() => {
+// will-quit is cancelled, every terminal gets SIGHUP (SIGKILL after a grace
+// period), then the pty host is killed and the quit runs again. The pty host
+// is killed even when stopping the terminals timed out, which ends any shell
+// left.
+app.on(
+  'will-quit',
+  createQuitGuard({
+    stop: () => terminalService.disposeAll(),
+    quit: () => {
       ptyHost.dispose()
       app.quit()
-    })
-})
+    },
+    timeoutMs: 5_000,
+    onError: (cause) => console.warn('Could not stop every terminal.', cause)
+  })
+)
 
 // In this file you can include the rest of your app's specific main process
 // code. You can also put them in separate files and require them here.
