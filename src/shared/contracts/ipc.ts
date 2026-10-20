@@ -8,6 +8,7 @@
 
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type { LocalServersSnapshot } from './localServers'
 import type {
   AddProjectResult,
   CreateNewProjectInput,
@@ -23,7 +24,14 @@ import type {
   SetProjectEnvOverridesInput,
   SetProjectSecretInput
 } from './projectEnv'
-import type { ServerProvider } from './provider'
+import type {
+  PreviewNavigateInput,
+  PreviewProjectInput,
+  PreviewRegisterInput,
+  PreviewShortcutEvent,
+  PreviewState
+} from './preview'
+import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
@@ -31,6 +39,7 @@ import type {
   TerminalCloseInput,
   TerminalEvent,
   TerminalListInput,
+  SetupTerminalOpenInput,
   TerminalOpenInput,
   TerminalResizeInput,
   TerminalSnapshot,
@@ -47,6 +56,7 @@ export const IPC_CHANNELS = {
   setOnboardingCompleted: 'desktop:set-onboarding-completed',
   getProviders: 'desktop:get-providers',
   refreshProviders: 'desktop:refresh-providers',
+  refreshProvider: 'desktop:refresh-provider',
   listProjects: 'desktop:list-projects',
   addProject: 'desktop:add-project',
   createNewProject: 'desktop:create-new-project',
@@ -69,6 +79,7 @@ export const IPC_CHANNELS = {
   refreshPullRequests: 'desktop:refresh-pull-requests',
   openPullRequestUrl: 'desktop:open-pull-request-url',
   terminalOpen: 'desktop:terminal-open',
+  terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
   terminalResize: 'desktop:terminal-resize',
   terminalClose: 'desktop:terminal-close',
@@ -84,7 +95,24 @@ export const IPC_CHANNELS = {
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
   projectEnvSetSecret: 'desktop:project-env-set-secret',
   projectEnvDeleteSecret: 'desktop:project-env-delete-secret',
-  projectEnvRevealSecret: 'desktop:project-env-reveal-secret'
+  projectEnvRevealSecret: 'desktop:project-env-reveal-secret',
+  previewRegisterWebview: 'desktop:preview-register-webview',
+  previewGetState: 'desktop:preview-get-state',
+  previewPartition: 'desktop:preview-partition',
+  previewNavigate: 'desktop:preview-navigate',
+  previewGoBack: 'desktop:preview-go-back',
+  previewGoForward: 'desktop:preview-go-forward',
+  previewRefresh: 'desktop:preview-refresh',
+  previewHardReload: 'desktop:preview-hard-reload',
+  previewZoomIn: 'desktop:preview-zoom-in',
+  previewZoomOut: 'desktop:preview-zoom-out',
+  previewResetZoom: 'desktop:preview-reset-zoom',
+  previewOpenDevTools: 'desktop:preview-open-devtools',
+  previewStateChange: 'desktop:preview-state-change',
+  previewShortcut: 'desktop:preview-shortcut',
+  localServersRetain: 'desktop:local-servers-retain',
+  localServersRelease: 'desktop:local-servers-release',
+  localServersChanged: 'desktop:local-servers-changed'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -122,6 +150,12 @@ export interface DesktopBridge {
   getProviders: () => Promise<ServerProvider[]>
   /** Re-probes every provider. */
   refreshProviders: () => Promise<ServerProvider[]>
+  /**
+   * Re-probes one provider with a probe that starts after the call (one
+   * already in flight is waited out, not shared), e.g. after its setup shell
+   * closed.
+   */
+  refreshProvider: (input: ProviderRefreshInput) => Promise<ServerProvider>
   /** Projects persisted in `<userData>/projects.json`, in the order they were added. */
   listProjects: () => Promise<Project[]>
   /**
@@ -194,6 +228,14 @@ export interface DesktopBridge {
    */
   openTerminal: (input: TerminalOpenInput) => Promise<TerminalSnapshot>
   /**
+   * Opens the provider's setup shell (`setupTerminalId(provider)`) in the
+   * user's home folder and types the action's vendor command at its prompt
+   * without Enter, or re-attaches to the one already running (nothing typed
+   * again). Main picks the command, shell and environment. The session then
+   * works like any terminal: write, resize and close by its id.
+   */
+  openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  /**
    * Types into a running terminal. Fire-and-forget (keystrokes are the hot
    * path): malformed input and unknown or exited terminals are ignored.
    */
@@ -203,7 +245,7 @@ export interface DesktopBridge {
   /**
    * Ends a terminal (SIGHUP, then SIGKILL after a second) and forgets it,
    * history included; resolves `false` for an unknown terminal and for a dev
-   * server's terminal (a reserved id), which only its dev server ends.
+   * server's terminal (a `dev-` id), which only its dev server ends.
    */
   closeTerminal: (input: TerminalCloseInput) => Promise<boolean>
   /**
@@ -256,4 +298,54 @@ export interface DesktopBridge {
   deleteProjectSecret: (input: ProjectSecretKeyInput) => Promise<ProjectEnvSnapshot>
   /** One secret's value, on explicit request; `null` when there is no such secret. */
   revealProjectSecret: (input: ProjectSecretKeyInput) => Promise<string | null>
+  /**
+   * Registers the project's `<webview>` (`webview.getWebContentsId()`, once
+   * it attached). Main accepts only a live guest of this window on the
+   * project's own partition, replacing the project's previous guest, and
+   * resolves with its state. Rejects for anything else.
+   */
+  registerPreview: (input: PreviewRegisterInput) => Promise<PreviewState>
+  /** The project's browser state; `attached: false` without a registered guest. */
+  getPreviewState: (input: PreviewProjectInput) => Promise<PreviewState>
+  /**
+   * The partition main minted for the project's `<webview>`
+   * (`persist:dbrowser-preview-<16 hex>`). Rejects for an unknown project.
+   */
+  getPreviewPartition: (input: PreviewProjectInput) => Promise<string>
+  /**
+   * Loads an absolute http(s) URL in the project's guest (the current URL is
+   * reloaded). Rejects for any other URL or without a registered guest; a
+   * load that fails is pushed as the state's `failure`, not rejected.
+   */
+  navigatePreview: (input: PreviewNavigateInput) => Promise<PreviewState>
+  goBackPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  goForwardPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  reloadPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Reloads bypassing the cache. */
+  hardReloadPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Zoom is the project's (kept without a guest, applied to every guest). */
+  zoomInPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  zoomOutPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  resetPreviewZoom: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Opens the guest's DevTools in their own window, or focuses them. */
+  openPreviewDevTools: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Every project's browser state changes; returns the unsubscribe function. */
+  onPreviewState: (listener: (state: PreviewState) => void) => () => void
+  /**
+   * App shortcuts pressed while a guest had the keyboard (the page never
+   * sees them), as app commands; returns the unsubscribe function.
+   */
+  onPreviewShortcut: (listener: (event: PreviewShortcutEvent) => void) => () => void
+  /**
+   * Adds one retain of local server discovery for this window: main scans
+   * the machine's loopback HTTP servers while any window retains it, and
+   * pushes the list on `onLocalServers` (at once when it has a current one,
+   * then on every change). Retains are counted per window and forgotten when
+   * the window reloads or closes.
+   */
+  retainLocalServers: () => Promise<void>
+  /** Removes one retain; polling stops when no window retains discovery. */
+  releaseLocalServers: () => Promise<void>
+  /** The discovered local servers, on every change; returns the unsubscribe function. */
+  onLocalServers: (listener: (snapshot: LocalServersSnapshot) => void) => () => void
 }

@@ -23,15 +23,25 @@
  *   rules. Their history spans runs. Renderers attach to them, type into
  *   them and resize them like any terminal, but cannot create, list or
  *   close them.
+ * - Setup sessions (reserved `setup-` ids) are onboarding's install and
+ *   sign-in shells: one per provider, in the user's home folder, with the
+ *   terminal environment but no project variables. Main types the command
+ *   it chose at the prompt, without Enter, once the shell printed something
+ *   and went quiet (rc files can take seconds), so the user reviews it and
+ *   presses Enter. Opening a running one re-attaches to it; renderers close
+ *   them like their own shells.
  *
  * dbrowser changes from upstream: sessions are keyed by project instead of
  * thread, history lives in memory only, and plain promises and timers
  * replace Effect fibers.
  */
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 
 import {
+  isCommandTerminalId,
   isReservedTerminalId,
+  isSetupTerminalId,
   type TerminalCloseInput,
   type TerminalEvent,
   type TerminalListInput,
@@ -74,12 +84,27 @@ export interface TerminalServiceOptions {
   /** Pending output of this many characters is emitted at once. */
   readonly outputFlushChars?: number
   readonly historyLimits?: TerminalHistoryLimits
+  /** The folder setup sessions start in; defaults to `os.homedir()`. */
+  readonly homeDir?: () => string
+  /** How long a setup shell's output must pause before its command is typed. */
+  readonly setupReadySettleMs?: number
+  /** The longest a setup shell's first output can delay typing its command. */
+  readonly setupReadyMaxWaitMs?: number
 }
 
 export interface CommandSessionInput {
   readonly projectId: string
   /** A reserved id (see `isReservedTerminalId`). */
   readonly terminalId: string
+}
+
+export interface SetupSessionInput {
+  /** A setup id (see `isSetupTerminalId`). */
+  readonly terminalId: string
+  /** Typed at the prompt without Enter; chosen by main, never by a renderer. */
+  readonly command: string
+  readonly cols: number
+  readonly rows: number
 }
 
 export interface RunCommandInput {
@@ -118,6 +143,12 @@ export interface TerminalService {
    */
   runCommand(input: RunCommandInput): Promise<PtyHandle>
   /**
+   * Starts a setup shell in the user's home folder and types `command` once
+   * it is ready, or re-attaches to the running one with that id (resized,
+   * nothing typed again). An exited one is replaced by a fresh shell.
+   */
+  openSetupSession(input: SetupSessionInput): Promise<TerminalSnapshot>
+  /**
    * Ends and forgets every session of a removed project, its command session
    * included, waiting for those still being created; resolves once all ended
    * or gave up.
@@ -139,6 +170,12 @@ const DEFAULT_HISTORY_LIMITS: TerminalHistoryLimits = { maxLines: 5_000, maxByte
 /** The size a command starts with before any renderer attached to its session. */
 const DEFAULT_COMMAND_SIZE = { cols: 120, rows: 30 } as const
 const NOT_AVAILABLE = 'This terminal is not available.'
+/** Setup sessions belong to no project. */
+const SETUP_PROJECT_ID = ''
+const DEFAULT_SETUP_READY_SETTLE_MS = 250
+const DEFAULT_SETUP_READY_MAX_WAIT_MS = 2_000
+/** Windows install commands are PowerShell, whatever `COMSPEC` says. */
+const WINDOWS_SETUP_SHELL = { file: 'powershell.exe', args: ['-NoLogo'] } as const
 
 interface TerminalSession {
   readonly terminalId: string
@@ -179,6 +216,9 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
   const outputFlushMs = options.outputFlushMs ?? DEFAULT_OUTPUT_FLUSH_MS
   const outputFlushChars = options.outputFlushChars ?? DEFAULT_OUTPUT_FLUSH_CHARS
   const historyLimits = options.historyLimits ?? DEFAULT_HISTORY_LIMITS
+  const homeDir = options.homeDir ?? homedir
+  const setupReadySettleMs = options.setupReadySettleMs ?? DEFAULT_SETUP_READY_SETTLE_MS
+  const setupReadyMaxWaitMs = options.setupReadyMaxWaitMs ?? DEFAULT_SETUP_READY_MAX_WAIT_MS
   const sessions = new Map<string, TerminalSession>()
   /** Sessions being created, so a second `open` of the same id waits instead of spawning. */
   const opening = new Map<string, { projectId: string; creating: Promise<TerminalSnapshot> }>()
@@ -289,15 +329,46 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     return { exited, markExited }
   }
 
-  function attach(session: TerminalSession, input: TerminalOpenInput): TerminalSnapshot {
-    if (session.projectId !== input.projectId) {
-      throw new Error('The terminal belongs to another project.')
+  function newSession(fields: {
+    terminalId: string
+    projectId: string
+    isCommandSession: boolean
+    shell: string
+    size: { cols: number; rows: number }
+    handle: PtyHandle | null
+  }): TerminalSession {
+    return {
+      ...fields,
+      createdAt: now().toISOString(),
+      launching: false,
+      exitCode: null,
+      signal: null,
+      history: new TerminalHistory(historyLimits),
+      pendingOutput: [],
+      pendingChars: 0,
+      flushTimer: null,
+      ...exitSignal(),
+      stopping: null,
+      closed: false
     }
-    session.size = { cols: input.cols, rows: input.rows }
-    session.handle?.resize(input.cols, input.rows)
+  }
+
+  function attach(
+    session: TerminalSession,
+    size: { readonly cols: number; readonly rows: number }
+  ): TerminalSnapshot {
+    session.size = { cols: size.cols, rows: size.rows }
+    session.handle?.resize(size.cols, size.rows)
     // Every output event sent before the snapshot is part of its history.
     flushOutput(session)
     return snapshot(session)
+  }
+
+  function attachToProject(session: TerminalSession, input: TerminalOpenInput): TerminalSnapshot {
+    if (session.projectId !== input.projectId) {
+      throw new Error('The terminal belongs to another project.')
+    }
+    return attach(session, input)
   }
 
   async function createSession(
@@ -327,28 +398,100 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       handle.kill('SIGKILL')
       throw new Error('Terminals are shutting down.')
     }
-    const session: TerminalSession = {
+    const session = newSession({
       terminalId,
       projectId: input.projectId,
       isCommandSession: false,
       shell: shell.file,
-      createdAt: now().toISOString(),
       size: { cols: input.cols, rows: input.rows },
-      launching: false,
-      handle,
-      exitCode: null,
-      signal: null,
-      history: new TerminalHistory(historyLimits),
-      pendingOutput: [],
-      pendingChars: 0,
-      flushTimer: null,
-      ...exitSignal(),
-      stopping: null,
-      closed: false
-    }
+      handle
+    })
     sessions.set(terminalId, session)
     handle.onData((data) => handleOutput(session, data))
     handle.onExit((exit) => handleExit(session, exit))
+    return snapshot(session)
+  }
+
+  /**
+   * Types `command` (no Enter) once the shell is ready: its first output
+   * starts a settle delay that each later chunk restarts, capped at the
+   * maximum wait from that first output. Nothing is typed into a shell that
+   * exited or was closed first.
+   */
+  function typeWhenReady(
+    session: TerminalSession,
+    handle: PtyHandle,
+    command: string
+  ): { onOutput: () => void; cancel: () => void } {
+    let firstOutputAt: number | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let done = false
+    const cancel = (): void => {
+      done = true
+      if (timer) clearTimeout(timer)
+      timer = null
+    }
+    const type = (): void => {
+      const alive = !session.closed && session.handle === handle
+      cancel()
+      if (alive) handle.write(command)
+    }
+    return {
+      onOutput: () => {
+        if (done) return
+        const at = Date.now()
+        firstOutputAt ??= at
+        if (timer) clearTimeout(timer)
+        const left = firstOutputAt + setupReadyMaxWaitMs - at
+        timer = setTimeout(type, Math.max(0, Math.min(setupReadySettleMs, left)))
+      },
+      cancel
+    }
+  }
+
+  async function createSetupSession(input: SetupSessionInput): Promise<TerminalSnapshot> {
+    await ready
+    if (disposed) throw new Error('Terminals are shutting down.')
+    const env = baseEnv()
+    const shell =
+      platform === 'win32'
+        ? WINDOWS_SETUP_SHELL
+        : resolveTerminalShell({
+            env,
+            platform,
+            ...(options.fileExists ? { fileExists: options.fileExists } : {})
+          })
+    const handle = await ptyHost.spawn({
+      file: shell.file,
+      args: [...shell.args],
+      cwd: homeDir(),
+      // No project: none of a project's overrides or secrets.
+      env: buildTerminalEnv(env, {}, platform),
+      cols: input.cols,
+      rows: input.rows
+    })
+    if (disposed) {
+      handle.kill('SIGKILL')
+      throw new Error('Terminals are shutting down.')
+    }
+    const session = newSession({
+      terminalId: input.terminalId,
+      projectId: SETUP_PROJECT_ID,
+      isCommandSession: false,
+      shell: shell.file,
+      size: { cols: input.cols, rows: input.rows },
+      handle
+    })
+    sessions.set(input.terminalId, session)
+    const typing = typeWhenReady(session, handle, input.command)
+    handle.onData((data) => {
+      handleOutput(session, data)
+      typing.onOutput()
+    })
+    handle.onExit((exit) => {
+      typing.cancel()
+      handleExit(session, exit)
+    })
     return snapshot(session)
   }
 
@@ -401,9 +544,12 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     async open(input) {
       if (disposed) throw new Error('Terminals are shutting down.')
       if (input.terminalId !== undefined && isReservedTerminalId(input.terminalId)) {
-        const existing = sessions.get(input.terminalId)
+        // Setup sessions are opened (and re-attached) through `openSetupSession`.
+        const existing = isCommandTerminalId(input.terminalId)
+          ? sessions.get(input.terminalId)
+          : undefined
         if (!existing) throw new Error(NOT_AVAILABLE)
-        return attach(existing, input)
+        return attachToProject(existing, input)
       }
       if (input.terminalId !== undefined) {
         // Only yield when a creation is in flight: the check-and-register
@@ -411,7 +557,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
         const inFlight = opening.get(input.terminalId)
         if (inFlight) await inFlight.creating
         const existing = sessions.get(input.terminalId)
-        if (existing) return attach(existing, input)
+        if (existing) return attachToProject(existing, input)
       }
       const terminalId = input.terminalId ?? createId()
       const creating = createSession(terminalId, input)
@@ -441,7 +587,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
 
     async close({ terminalId }) {
       // Command sessions end with their owner (the dev server), not with a tab.
-      if (isReservedTerminalId(terminalId)) return false
+      if (isCommandTerminalId(terminalId)) return false
       const inFlight = opening.get(terminalId)
       if (inFlight) await inFlight.creating.catch(() => null)
       const session = sessions.get(terminalId)
@@ -458,7 +604,7 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     },
 
     prepareCommandSession({ projectId, terminalId }) {
-      if (!isReservedTerminalId(terminalId)) {
+      if (!isCommandTerminalId(terminalId)) {
         throw new Error('Command sessions need a reserved id.')
       }
       if (disposed) throw new Error('Terminals are shutting down.')
@@ -469,25 +615,17 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
         }
         return
       }
-      sessions.set(terminalId, {
+      sessions.set(
         terminalId,
-        projectId,
-        isCommandSession: true,
-        shell: '',
-        createdAt: now().toISOString(),
-        size: { ...DEFAULT_COMMAND_SIZE },
-        launching: false,
-        handle: null,
-        exitCode: null,
-        signal: null,
-        history: new TerminalHistory(historyLimits),
-        pendingOutput: [],
-        pendingChars: 0,
-        flushTimer: null,
-        ...exitSignal(),
-        stopping: null,
-        closed: false
-      })
+        newSession({
+          terminalId,
+          projectId,
+          isCommandSession: true,
+          shell: '',
+          size: { ...DEFAULT_COMMAND_SIZE },
+          handle: null
+        })
+      )
     },
 
     async runCommand({ terminalId, command }) {
@@ -501,6 +639,28 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
         return await launchCommand(session, command)
       } finally {
         session.launching = false
+      }
+    },
+
+    async openSetupSession(input) {
+      if (disposed) throw new Error('Terminals are shutting down.')
+      const { terminalId } = input
+      if (!isSetupTerminalId(terminalId)) throw new Error('Setup sessions need a setup id.')
+      // Same check-and-register rule as `open`: only yield while a creation
+      // is in flight, so two opens never both spawn.
+      for (let inFlight = opening.get(terminalId); inFlight; inFlight = opening.get(terminalId)) {
+        await inFlight.creating.catch(() => null)
+      }
+      const existing = sessions.get(terminalId)
+      if (existing?.handle) return attach(existing, input)
+      // An exited shell is replaced; its renderer closes it on the exit anyway.
+      if (existing) forget(existing)
+      const creating = createSetupSession(input)
+      opening.set(terminalId, { projectId: SETUP_PROJECT_ID, creating })
+      try {
+        return await creating
+      } finally {
+        opening.delete(terminalId)
       }
     },
 

@@ -6,6 +6,9 @@
  * - `getProviders` reuses an installed snapshot but always re-probes a
  *   provider whose last snapshot said "not installed", so a CLI installed a
  *   moment ago shows up without a manual refresh.
+ * - `refreshProvider` forces a probe that starts after the call: it waits
+ *   out a probe already in flight (it may have started before a setup shell
+ *   installed or signed in the CLI) instead of sharing its result.
  */
 import {
   SERVER_PROVIDER_KINDS,
@@ -18,6 +21,8 @@ export type ProviderProbe = () => Promise<ServerProvider>
 export interface ProviderRegistry {
   getProviders(): Promise<ServerProvider[]>
   refreshProviders(): Promise<ServerProvider[]>
+  /** Re-probes one provider with a probe that starts after this call. */
+  refreshProvider(kind: ServerProviderKind): Promise<ServerProvider>
 }
 
 const DISPLAY_NAMES: Record<ServerProviderKind, string> = {
@@ -73,6 +78,13 @@ export function createProviderRegistry(options: {
           return cached?.installed && !inFlight.has(kind) ? cached : probe(kind)
         })
       ),
-    refreshProviders: () => Promise.all(SERVER_PROVIDER_KINDS.map(probe))
+    refreshProviders: () => Promise.all(SERVER_PROVIDER_KINDS.map(probe)),
+    refreshProvider: async (kind) => {
+      // A probe in flight never rejects (failures become error snapshots).
+      // Once it settled it left `inFlight`, so the next probe is a fresh one
+      // or one another caller started after this call.
+      await inFlight.get(kind)
+      return probe(kind)
+    }
   }
 }

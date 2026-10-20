@@ -3,9 +3,10 @@
  * The root route composes the app shell the same way upstream does: the
  * command palette wraps the sidebar layout, which wraps the routed page. The
  * toast provider is mounted once, around everything, with the clone toasts
- * (Git URL clones keep reporting while the palette is closed). The first-run gate
- * holds everything back until settings load; `/welcome` renders outside the
- * shell.
+ * (Git URL clones keep reporting while the palette is closed). The browser host
+ * sits beside the routed page so each project's embedded browser survives
+ * route changes. The first-run gate holds everything back until settings
+ * load; `/welcome` renders outside the shell.
  */
 import {
   createRootRoute,
@@ -16,6 +17,7 @@ import {
 } from '@tanstack/react-router'
 import { useEffect } from 'react'
 
+import { BrowserHost } from '@renderer/browser/BrowserHost'
 import { AppSidebarLayout } from '@renderer/components/AppSidebarLayout'
 import { CommandPalette } from '@renderer/components/CommandPalette'
 import { GlobalShortcuts } from '@renderer/components/GlobalShortcuts'
@@ -43,6 +45,7 @@ function RootRouteView(): React.JSX.Element {
         ) : (
           <>
             <GlobalShortcuts />
+            <BrowserHost />
             <CommandPalette>
               <AppSidebarLayout sidebar={<ConnectedProjectsSidebar />}>
                 <Outlet />
