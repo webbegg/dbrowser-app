@@ -23,6 +23,23 @@ export interface AddProjectResult {
   readonly created: boolean
 }
 
+/** What "New project" asks for: a name and the folder to create it in. */
+export interface CreateNewProjectInput {
+  readonly name: string
+  /** An existing folder (`~` is expanded); the project goes in `<parentPath>/<slug>`. */
+  readonly parentPath: string
+}
+
+/** A non-fatal problem: the project exists, but without a repository or a first commit. */
+export interface NewProjectWarning {
+  readonly kind: 'git-missing' | 'commit-failed'
+  readonly message: string
+}
+
+export interface CreateNewProjectResult extends AddProjectResult {
+  readonly warning: NewProjectWarning | null
+}
+
 export interface StoredProjectsFile {
   readonly version: 1
   readonly projects: ReadonlyArray<Project>

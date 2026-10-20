@@ -3,7 +3,7 @@
  * session and keyed by the listed directory (plus the relative-path base).
  * Like the upstream query atoms, a listing is fetched when the directory part
  * of the typed path changes; typing the leaf only filters the cached list.
- * `load` never rejects: a failure (such as a folder that does not exist yet)
+ * `load` never rejects: a failure (such as a folder that does not exist)
  * is stored as an entry, and the browser treats it as "no listing".
  *
  * A tiny external store, so components read it with `useSyncExternalStore`.
