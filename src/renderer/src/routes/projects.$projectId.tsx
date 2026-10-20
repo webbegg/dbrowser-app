@@ -1,9 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { FolderIcon, FolderOpenIcon, FolderXIcon, Trash2Icon } from 'lucide-react'
+import { EllipsisIcon, FolderOpenIcon, FolderXIcon, KeyRoundIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
-import { DevServerControl } from '@renderer/components/devServer/DevServerControl'
+import { ProjectBrowser } from '@renderer/components/browser/ProjectBrowser'
 import { EnvironmentSection } from '@renderer/components/projectEnv/EnvironmentSection'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
@@ -24,6 +24,8 @@ import {
   EmptyMedia,
   EmptyTitle
 } from '@renderer/components/ui/empty'
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@renderer/components/ui/menu'
+import { Sheet, SheetHeader, SheetPopup, SheetTitle } from '@renderer/components/ui/sheet'
 import { toastManager } from '@renderer/components/ui/toast'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerHasOutput } from '@renderer/devServerStore.logic'
@@ -36,10 +38,11 @@ export const Route = createFileRoute('/projects/$projectId')({
 })
 
 /**
- * A project's home: its dev server control, its environment (`.env*` files,
- * overrides and secrets), and the terminal drawer at the bottom (shell tabs
- * plus the dev server output). A later phase puts the
- * embedded browser here.
+ * A project's home: the embedded browser fills the page (its toolbar holds
+ * the URL bar and the dev server control), with the terminal drawer at the
+ * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
+ * the folder, opens the environment (`.env*` files, overrides and secrets)
+ * in a sheet until it moves to the right panel, and removes the project.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -59,6 +62,7 @@ function ProjectHomeRoute(): React.JSX.Element {
     return entry?.info && devServerHasOutput(entry.state) ? entry.info.terminalId : null
   })
   const [confirmingRemove, setConfirmingRemove] = useState(false)
+  const [environmentOpen, setEnvironmentOpen] = useState(false)
   const projectExists = project !== null
 
   // Opening a project bumps it to the top of the palette's quick switcher.
@@ -111,43 +115,57 @@ function ProjectHomeRoute(): React.JSX.Element {
 
   const fileManagerName = getLocalFileManagerName(navigator.platform)
 
+  const reveal = (): void => {
+    void revealProject(project.id).catch((cause: unknown) => {
+      toastManager.add({
+        type: 'error',
+        title: `Could not open in ${fileManagerName}`,
+        description: ipcErrorMessage(cause)
+      })
+    })
+  }
+
   return (
-    <WorkspacePage title={project.title} footer={<TerminalDrawer projectId={project.id} />}>
-      <div className="flex flex-col gap-6 py-8">
-        <div className="flex items-start gap-3">
-          <FolderIcon className="mt-1 size-5 shrink-0 text-icon-muted" />
-          <div className="flex min-w-0 flex-col gap-1">
-            <h2 className="truncate font-semibold text-lg text-foreground">{project.title}</h2>
-            <p className="break-all font-mono text-muted-foreground text-xs">
-              {project.workspaceRoot}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void revealProject(project.id).catch((cause: unknown) => {
-                toastManager.add({
-                  type: 'error',
-                  title: `Could not open in ${fileManagerName}`,
-                  description: ipcErrorMessage(cause)
-                })
-              })
-            }}
+    <WorkspacePage
+      title={project.title}
+      fill
+      headerActions={
+        <Menu>
+          <MenuTrigger
+            render={<Button size="icon-sm" variant="ghost" aria-label="Project actions" />}
           >
-            <FolderOpenIcon className="size-3.5" />
-            {`Reveal in ${fileManagerName}`}
-          </Button>
-          <Button size="sm" variant="destructive-outline" onClick={() => setConfirmingRemove(true)}>
-            <Trash2Icon className="size-3.5" />
-            Remove project
-          </Button>
-        </div>
-        <DevServerControl projectId={project.id} projectTitle={project.title} />
-        <EnvironmentSection projectId={project.id} />
-      </div>
+            <EllipsisIcon />
+          </MenuTrigger>
+          <MenuPopup align="end" side="bottom">
+            <MenuItem onClick={reveal}>
+              <FolderOpenIcon />
+              {`Reveal in ${fileManagerName}`}
+            </MenuItem>
+            <MenuItem onClick={() => setEnvironmentOpen(true)}>
+              <KeyRoundIcon />
+              Environment
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem variant="destructive" onClick={() => setConfirmingRemove(true)}>
+              <Trash2Icon />
+              Remove project
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      }
+      footer={<TerminalDrawer projectId={project.id} />}
+    >
+      <ProjectBrowser projectId={project.id} projectTitle={project.title} />
+      <Sheet open={environmentOpen} onOpenChange={setEnvironmentOpen}>
+        <SheetPopup side="right" className="w-[min(40rem,100vw)] max-w-none">
+          <SheetHeader>
+            <SheetTitle>Environment</SheetTitle>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+            <EnvironmentSection projectId={project.id} />
+          </div>
+        </SheetPopup>
+      </Sheet>
       <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
         <AlertDialogPopup>
           <AlertDialogHeader>

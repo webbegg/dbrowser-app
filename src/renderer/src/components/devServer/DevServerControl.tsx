@@ -1,34 +1,27 @@
 /**
- * The project page's dev server control: its state, the local URL once it
- * answers, Run / Stop, and a button that shows its output in the terminal
- * drawer. Running an untrusted project first asks for trust. The URL opens
- * in the system browser for now (the window open handler sends it there);
- * the embedded browser comes later.
+ * The dev server control in the browser toolbar: a status dot and label
+ * (the error or the command in its tooltip), the output, restart and
+ * Run / Stop buttons. Running an untrusted project first asks for trust. The
+ * browser loads the dev server's URL on its own once it runs.
  */
-import {
-  ExternalLinkIcon,
-  PlayIcon,
-  RotateCcwIcon,
-  SquareIcon,
-  SquareTerminalIcon
-} from 'lucide-react'
-import { useState } from 'react'
+import { PlayIcon, RotateCcwIcon, SquareIcon, SquareTerminalIcon } from 'lucide-react'
 
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { toastManager } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useDevServerStore } from '@renderer/devServerStore'
 import {
   devServerControl,
   devServerHasOutput,
   devServerStatusLabel,
-  EMPTY_DEV_SERVER
+  EMPTY_DEV_SERVER,
+  type DevServerEntry
 } from '@renderer/devServerStore.logic'
 import { cn } from '@renderer/lib/utils'
 import { useTerminalStore } from '@renderer/terminalStore'
-import { DevServerTrustDialog } from './DevServerTrustDialog'
+import { reportDevServerFailure, useDevServerRun } from './useDevServerRun'
 
-function StatusDot({ status }: { status: string }): React.JSX.Element {
+export function DevServerStatusDot({ status }: { status: string }): React.JSX.Element {
   return (
     <span
       aria-hidden
@@ -43,12 +36,14 @@ function StatusDot({ status }: { status: string }): React.JSX.Element {
   )
 }
 
-function reportFailure(title: string, cause: unknown): void {
-  toastManager.add({
-    type: 'error',
-    title,
-    description: cause instanceof Error ? cause.message : 'An error occurred.'
-  })
+/** The status tooltip: why it failed, what it runs, or where it answers. */
+function statusDetail(entry: DevServerEntry): string | null {
+  const { state, info, loadError } = entry
+  if (state.status === 'running') return state.url
+  if (state.status === 'error') return state.message
+  if (loadError !== null) return `Could not read the project: ${loadError}`
+  if (info?.problem) return info.problem.message
+  return info?.plan?.devCommand ?? null
 }
 
 export function DevServerControl({
@@ -59,108 +54,114 @@ export function DevServerControl({
   projectTitle: string
 }): React.JSX.Element {
   const entry = useDevServerStore((state) => state.projects[projectId]) ?? EMPTY_DEV_SERVER
-  const startDevServer = useDevServerStore((state) => state.startDevServer)
-  const trustAndStartDevServer = useDevServerStore((state) => state.trustAndStartDevServer)
   const stopDevServer = useDevServerStore((state) => state.stopDevServer)
+  const restartDevServer = useDevServerStore((state) => state.restartDevServer)
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
   const showDevServerOutput = useTerminalStore((state) => state.showDevServerOutput)
-  const [confirmingTrust, setConfirmingTrust] = useState(false)
-  const { state, info, loadError } = entry
+  const { run, dialog } = useDevServerRun(projectId, projectTitle)
+  const { state, loadError } = entry
   const control = devServerControl(entry)
   const busy = state.status === 'installing' || state.status === 'starting'
-
-  const run = (): void => {
-    void startDevServer(projectId)
-      .then((result) => {
-        if (result === 'needs-trust') setConfirmingTrust(true)
-        else showDevServerOutput(projectId)
-      })
-      .catch((cause: unknown) => reportFailure('Could not start the dev server', cause))
-  }
-
-  const trustAndRun = (): void => {
-    setConfirmingTrust(false)
-    void trustAndStartDevServer(projectId)
-      .then(() => showDevServerOutput(projectId))
-      .catch((cause: unknown) => reportFailure('Could not start the dev server', cause))
-  }
+  const detail = statusDetail(entry)
 
   const stop = (): void => {
     void stopDevServer(projectId).catch((cause: unknown) =>
-      reportFailure('Could not stop the dev server', cause)
+      reportDevServerFailure('Could not stop the dev server', cause)
     )
   }
 
+  const restart = (): void => {
+    void restartDevServer(projectId).catch((cause: unknown) =>
+      reportDevServerFailure('Could not restart the dev server', cause)
+    )
+  }
+
+  const status = (
+    <span className="flex items-center gap-1.5 px-1 text-muted-foreground text-xs">
+      <DevServerStatusDot status={state.status} />
+      <span role="status" className="whitespace-nowrap">
+        {devServerStatusLabel(state)}
+      </span>
+      {busy ? <Spinner size="sm" /> : null}
+    </span>
+  )
+
   return (
-    <section
-      aria-label="Dev server"
-      className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
-    >
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <StatusDot status={state.status} />
-            <h3 className="font-medium text-foreground text-sm">Dev server</h3>
-            <span role="status" className="text-muted-foreground text-xs">
-              {devServerStatusLabel(state)}
-            </span>
-            {busy ? <Spinner size="sm" /> : null}
-          </div>
-          {state.status === 'running' ? (
-            <a
-              href={state.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex w-fit items-center gap-1 font-mono text-foreground text-xs underline-offset-4 hover:underline"
-            >
-              {state.url}
-              <ExternalLinkIcon className="size-3" />
-            </a>
-          ) : state.status === 'error' ? (
-            <p className="text-destructive-foreground text-xs">{state.message}</p>
-          ) : loadError !== null ? (
-            <p className="text-destructive-foreground text-xs">
-              {`Could not read the project: ${loadError}`}
-            </p>
-          ) : info?.problem ? (
-            <p className="text-muted-foreground text-xs">{info.problem.message}</p>
-          ) : info?.plan ? (
-            <p className="font-mono text-muted-foreground text-xs">{info.plan.devCommand}</p>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2">
-          {devServerHasOutput(state) ? (
-            <Button size="sm" variant="ghost" onClick={() => showDevServerOutput(projectId)}>
-              <SquareTerminalIcon className="size-3.5" />
-              Output
-            </Button>
-          ) : null}
-          {loadError !== null ? (
-            <Button size="sm" variant="outline" onClick={() => void loadDevServer(projectId)}>
-              <RotateCcwIcon className="size-3.5" />
-              Retry
-            </Button>
-          ) : null}
-          {control.action === 'stop' ? (
-            <Button size="sm" variant="outline" disabled={control.disabled} onClick={stop}>
-              <SquareIcon className="size-3.5" />
-              Stop
-            </Button>
-          ) : (
-            <Button size="sm" disabled={control.disabled} onClick={run}>
-              <PlayIcon className="size-3.5" />
-              Run dev server
-            </Button>
-          )}
-        </div>
-      </div>
-      <DevServerTrustDialog
-        open={confirmingTrust}
-        onOpenChange={setConfirmingTrust}
-        projectTitle={projectTitle}
-        plan={info?.plan ?? null}
-        onTrust={trustAndRun}
-      />
-    </section>
+    <div role="group" aria-label="Dev server" className="flex shrink-0 items-center gap-0.5">
+      {detail === null ? (
+        status
+      ) : (
+        <Tooltip>
+          <TooltipTrigger render={<span className="cursor-default" />}>{status}</TooltipTrigger>
+          <TooltipPopup className="max-w-sm break-all font-mono text-xs">{detail}</TooltipPopup>
+        </Tooltip>
+      )}
+      {devServerHasOutput(state) ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Show dev server output"
+                onClick={() => showDevServerOutput(projectId)}
+              />
+            }
+          >
+            <SquareTerminalIcon />
+          </TooltipTrigger>
+          <TooltipPopup>Output</TooltipPopup>
+        </Tooltip>
+      ) : null}
+      {loadError !== null ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={() => void loadDevServer(projectId)}
+        >
+          <RotateCcwIcon />
+          Retry
+        </Button>
+      ) : null}
+      {state.status === 'running' ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Restart the dev server"
+                disabled={control.disabled}
+                onClick={restart}
+              />
+            }
+          >
+            <RotateCcwIcon />
+          </TooltipTrigger>
+          <TooltipPopup>Restart</TooltipPopup>
+        </Tooltip>
+      ) : null}
+      {control.action === 'stop' ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={control.disabled}
+          onClick={stop}
+        >
+          <SquareIcon />
+          Stop
+        </Button>
+      ) : (
+        <Button type="button" size="xs" disabled={control.disabled} onClick={run}>
+          <PlayIcon />
+          Run
+        </Button>
+      )}
+      {dialog}
+    </div>
   )
 }
