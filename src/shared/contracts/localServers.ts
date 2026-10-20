@@ -57,6 +57,22 @@ function isPort(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) > 0 && (value as number) < 65536
 }
 
+/**
+ * The port an http(s) URL connects to: its explicit port, else 80 for http
+ * and 443 for https; `null` for a malformed or non-http(s) URL.
+ */
+export function httpUrlPort(raw: string | URL): number | null {
+  let url: URL
+  try {
+    url = typeof raw === 'string' ? new URL(raw) : raw
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  if (url.port !== '') return Number(url.port)
+  return url.protocol === 'http:' ? 80 : 443
+}
+
 /** An http(s) URL on a loopback host whose port is `port`. */
 function isLoopbackUrlOnPort(value: unknown, port: number): value is string {
   if (typeof value !== 'string' || value.length > MAX_LOCAL_SERVER_URL_LENGTH) return false
@@ -66,10 +82,9 @@ function isLoopbackUrlOnPort(value: unknown, port: number): value is string {
   } catch {
     return false
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
   if (!LOOPBACK_HOSTNAMES.has(url.hostname)) return false
-  const effectivePort = url.port === '' ? (url.protocol === 'http:' ? 80 : 443) : Number(url.port)
-  return effectivePort === port
+  // `null` (not http(s)) never equals a port.
+  return httpUrlPort(url) === port
 }
 
 export function decodeDiscoveredLocalServer(value: unknown): DiscoveredLocalServer | null {

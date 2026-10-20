@@ -28,7 +28,7 @@
 import { execFile } from 'node:child_process'
 import { readdir, readFile, readlink } from 'node:fs/promises'
 
-import type { DiscoveredLocalServer } from '@shared/contracts/localServers'
+import { httpUrlPort, type DiscoveredLocalServer } from '@shared/contracts/localServers'
 
 const LSOF_ARGS = ['-iTCP', '-sTCP:LISTEN', '-P', '-n', '-F', 'pcn'] as const
 const LISTENER_COMMAND_TIMEOUT_MS = 5_000
@@ -456,14 +456,7 @@ export function createPortScanner(deps: PortScannerDependencies): PortScanner {
 
 /** The port an http(s) URL connects to, e.g. the renderer's dev server; `null` without one. */
 export function portOfUrl(raw: string | undefined): number | null {
-  if (raw === undefined) return null
-  try {
-    const url = new URL(raw)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    return url.port === '' ? (url.protocol === 'http:' ? 80 : 443) : Number(url.port)
-  } catch {
-    return null
-  }
+  return raw === undefined ? null : httpUrlPort(raw)
 }
 
 export const execFileText: ExecFileText = (file, args, options) =>

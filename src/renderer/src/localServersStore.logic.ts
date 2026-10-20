@@ -8,17 +8,7 @@
  * (`apps/web/src/components/preview/PreviewLocalServerCard.tsx`) for the
  * label; t3code has no URL bar suggestions.
  */
-import type { DiscoveredLocalServer } from '@shared/contracts/localServers'
-
-function portOf(rawUrl: string): number | null {
-  try {
-    const url = new URL(rawUrl)
-    if (url.port !== '') return Number(url.port)
-    return url.protocol === 'http:' ? 80 : url.protocol === 'https:' ? 443 : null
-  } catch {
-    return null
-  }
-}
+import { httpUrlPort, type DiscoveredLocalServer } from '@shared/contracts/localServers'
 
 /**
  * The servers other than the project's own running dev server, which the
@@ -30,7 +20,7 @@ export function otherLocalServers(
   devServerUrl: string | null
 ): readonly DiscoveredLocalServer[] {
   if (devServerUrl === null) return servers
-  const port = portOf(devServerUrl)
+  const port = httpUrlPort(devServerUrl)
   if (port === null) return servers
   return servers.filter((server) => server.port !== port)
 }

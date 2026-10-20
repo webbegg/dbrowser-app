@@ -4,6 +4,7 @@ import {
   MAX_LOCAL_SERVERS,
   decodeDiscoveredLocalServer,
   decodeLocalServersSnapshot,
+  httpUrlPort,
   type DiscoveredLocalServer
 } from './localServers'
 
@@ -87,5 +88,21 @@ describe('decodeLocalServersSnapshot', () => {
     expect(decodeLocalServersSnapshot({ scannedAt: '' })).toBeNull()
     expect(decodeLocalServersSnapshot({ servers: [] })).toBeNull()
     expect(decodeLocalServersSnapshot('servers')).toBeNull()
+  })
+})
+
+describe('httpUrlPort', () => {
+  it('reads the explicit port, else the scheme’s default', () => {
+    expect(httpUrlPort('http://localhost:5173/')).toBe(5173)
+    expect(httpUrlPort('https://127.0.0.1:8443')).toBe(8443)
+    expect(httpUrlPort('http://localhost/')).toBe(80)
+    expect(httpUrlPort('https://localhost')).toBe(443)
+    expect(httpUrlPort(new URL('http://[::1]:3000/app'))).toBe(3000)
+  })
+
+  it('has none for a malformed or non-http(s) URL', () => {
+    expect(httpUrlPort('not a url')).toBeNull()
+    expect(httpUrlPort('file:///index.html')).toBeNull()
+    expect(httpUrlPort('ws://localhost:5173')).toBeNull()
   })
 })
