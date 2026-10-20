@@ -4,6 +4,7 @@ import {
   EnvValueNotRepresentableError,
   encodeEnvValue,
   envFileEntries,
+  normalizeEnvLineBreaks,
   parseEnvFile,
   serializeEnvFile,
   setEnvFileValue
@@ -115,6 +116,23 @@ describe('setEnvFileValue', () => {
       expect(envFileEntries(parseEnvFile(content))).toEqual([{ key: 'KEY', value }])
       expect(content.startsWith('# head\n')).toBe(true)
     }
+  })
+
+  it('writes a carriage return as the line feed dotenv reads it as', () => {
+    // dotenv (as Vite uses it) turns every CRLF and lone CR into LF before parsing.
+    for (const [value, read] of [
+      ['one\r\ntwo', 'one\ntwo'],
+      ['one\rtwo', 'one\ntwo'],
+      ['trailing\r', 'trailing\n'],
+      ["it's\r\nquoted", "it's\nquoted"]
+    ] as const) {
+      const document = setEnvFileValue(parseEnvFile('KEY=old\r\n'), 'KEY', value)
+      const content = serializeEnvFile(document)
+      expect(content).not.toMatch(/\r(?!\n$)/)
+      expect(envFileEntries(parseEnvFile(content))).toEqual([{ key: 'KEY', value: read }])
+      expect(envFileEntries(document)).toEqual([{ key: 'KEY', value: read }])
+    }
+    expect(normalizeEnvLineBreaks('a\r\nb\rc\n')).toBe('a\nb\nc\n')
   })
 
   it('refuses a value no dotenv quoting can hold, without echoing it', () => {

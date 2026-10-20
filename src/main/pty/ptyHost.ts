@@ -272,6 +272,18 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
           // Already gone.
         }
       }
+      // Children that outlived their shell would otherwise outlive the app:
+      // their stop's last SIGKILL may never come now.
+      const at = now()
+      for (const { pid, exitedAt } of exitedGroups.values()) {
+        if (at - exitedAt > EXITED_GROUP_TTL_MS) continue
+        try {
+          signalProcess(-pid, 'SIGKILL')
+        } catch {
+          // The group is already gone.
+        }
+      }
+      exitedGroups.clear()
     }
   }
 }

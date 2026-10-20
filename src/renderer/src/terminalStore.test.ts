@@ -350,4 +350,18 @@ describe('terminalStore', () => {
 
     expect(bridge.onTerminalEvent).toHaveBeenCalledTimes(1)
   })
+
+  it("forgets a removed project's tabs and drawer, and ignores its late events", async () => {
+    const store = setup()
+    store.getState().toggleDrawer('project-1')
+    store.getState().setDevServerTerminal('project-1', 'dev-1')
+    store.getState().toggleDrawer('project-2')
+    await vi.waitFor(() => expect(store.getState().projects['project-2']?.tabs).toHaveLength(1))
+
+    store.getState().forgetProject('project-1')
+    bridge.emit({ type: 'exited', terminalId: 'term-1', exitCode: 0, signal: null })
+
+    expect(store.getState().projects['project-1']).toBeUndefined()
+    expect(store.getState().projects['project-2']?.tabs).toHaveLength(1)
+  })
 })

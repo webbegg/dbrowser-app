@@ -411,6 +411,25 @@ describe('createPtyHost', () => {
     expect(events).toHaveLength(eventCount)
   })
 
+  it('kills the groups of ptys that exited moments ago on dispose', () => {
+    const signalProcess = vi.fn()
+    let now = 0
+    const { host, ptys } = setup({ platform: 'darwin', signalProcess, now: () => now })
+    host.handleMessage(spawnRequest('old'))
+    host.handleMessage(spawnRequest('recent'))
+    host.handleMessage(spawnRequest('live'))
+    ptys[0]?.emitExit(0)
+    now = 5_000
+    ptys[1]?.emitExit(0)
+
+    now = 11_000
+    host.dispose()
+
+    // The live pty is killed directly; only the recently exited group is still safe to signal.
+    expect(signalProcess.mock.calls).toEqual([[-101, 'SIGKILL']])
+    expect(ptys[2]?.kills).toEqual([undefined])
+  })
+
   it('refuses new sessions after dispose', () => {
     const { host, ptys, events } = setup()
     host.dispose()

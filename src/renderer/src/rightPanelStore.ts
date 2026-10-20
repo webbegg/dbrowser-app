@@ -1,79 +1,109 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * Right-panel visibility and the active surface kind.
+ * Right-panel visibility and active tab, per project.
  *
- * Upstream keeps an ordered set of surfaces per chat thread. dbrowser has one
- * workspace-level panel for now, so the store holds whether it is open and
- * which kind of surface it shows; per-project surfaces arrive with the
- * preview, terminal and pull-request phases.
+ * Upstream keeps an ordered set of surfaces per chat thread. dbrowser keys
+ * the panel by project and has one tab per kind (`environment` for now), so
+ * each project remembers whether its panel is open and which tab it shows;
+ * the pure transitions live in `rightPanelStore.logic.ts`. Pages that are not
+ * a project have no panel.
+ *
+ * Kept in localStorage. v2 replaced the global v1 panel (placeholder kinds,
+ * no project), which is discarded; a removed project's entry is dropped.
  */
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 
-export const RIGHT_PANEL_KINDS = ['preview', 'terminal', 'pull-request'] as const
-export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number]
+import { useProjectsStore, watchRemovedProjects } from './projectsStore'
+import {
+  closeRightPanel,
+  decodePersistedRightPanel,
+  forgetRightPanelProject,
+  openRightPanel,
+  projectRightPanel,
+  toggleRightPanel,
+  type ProjectRightPanel,
+  type RightPanelByProject,
+  type RightPanelKind
+} from './rightPanelStore.logic'
 
-export const RIGHT_PANEL_STORAGE_KEY = 'dbrowser:right-panel-state:v1'
-const RIGHT_PANEL_STORAGE_VERSION = 1
+export {
+  DEFAULT_RIGHT_PANEL_KIND,
+  RIGHT_PANEL_KINDS,
+  type ProjectRightPanel,
+  type RightPanelKind
+} from './rightPanelStore.logic'
+
+export const RIGHT_PANEL_STORAGE_KEY = 'dbrowser:right-panel-state:v2'
+const RIGHT_PANEL_STORAGE_VERSION = 2
+/** Where the global v1 panel was kept; removed on load. */
+export const LEGACY_RIGHT_PANEL_STORAGE_KEY = 'dbrowser:right-panel-state:v1'
 
 export interface RightPanelState {
-  isOpen: boolean
-  /** The surface the panel shows, kept while it is hidden so reopening restores it. */
-  activeKind: RightPanelKind | null
+  readonly byProjectId: RightPanelByProject
 }
 
 interface RightPanelStoreState extends RightPanelState {
-  open: (kind: RightPanelKind) => void
-  close: () => void
-  toggle: (kind: RightPanelKind) => void
-  /** Shows or hides the panel without choosing a surface. */
-  toggleVisibility: () => void
+  open: (projectId: string, kind: RightPanelKind) => void
+  close: (projectId: string) => void
+  /** Shows the project's panel on its last tab, or hides it. */
+  toggle: (projectId: string) => void
+  /** Drops a removed project's panel. */
+  forgetProject: (projectId: string) => void
 }
 
-function isRightPanelKind(value: unknown): value is RightPanelKind {
-  return typeof value === 'string' && (RIGHT_PANEL_KINDS as readonly string[]).includes(value)
+try {
+  globalThis.localStorage?.removeItem(LEGACY_RIGHT_PANEL_STORAGE_KEY)
+} catch {
+  // Storage may be unavailable (private mode); the stale entry is harmless.
 }
 
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
-    (set, get) => ({
-      isOpen: false,
-      activeKind: null,
-      open: (kind) => set({ isOpen: true, activeKind: kind }),
-      close: () => {
-        if (!get().isOpen) return
-        set({ isOpen: false })
-      },
-      toggle: (kind) => {
-        const { isOpen, activeKind } = get()
-        if (isOpen && activeKind === kind) {
-          set({ isOpen: false })
-          return
-        }
-        set({ isOpen: true, activeKind: kind })
-      },
-      toggleVisibility: () => set({ isOpen: !get().isOpen })
-    }),
+    (set, get) => {
+      const update = (next: RightPanelByProject): void => {
+        if (next !== get().byProjectId) set({ byProjectId: next })
+      }
+      return {
+        byProjectId: {},
+        open: (projectId, kind) => update(openRightPanel(get().byProjectId, projectId, kind)),
+        close: (projectId) => update(closeRightPanel(get().byProjectId, projectId)),
+        toggle: (projectId) => update(toggleRightPanel(get().byProjectId, projectId)),
+        forgetProject: (projectId) => update(forgetRightPanelProject(get().byProjectId, projectId))
+      }
+    },
     {
       name: RIGHT_PANEL_STORAGE_KEY,
       version: RIGHT_PANEL_STORAGE_VERSION,
       storage: createJSONStorage(() => localStorage),
-      partialize: (state): RightPanelState => ({
-        isOpen: state.isOpen,
-        activeKind: state.activeKind
-      }),
-      merge: (persisted, current) => {
-        const value = (persisted ?? {}) as Partial<Record<keyof RightPanelState, unknown>>
-        return {
-          ...current,
-          isOpen: value.isOpen === true,
-          activeKind: isRightPanelKind(value.activeKind) ? value.activeKind : null
-        }
-      }
+      partialize: (state): RightPanelState => ({ byProjectId: state.byProjectId }),
+      // No earlier version was ever stored under this key; read anything older as nothing.
+      migrate: () => ({ byProjectId: {} }),
+      merge: (persisted, current) => ({
+        ...current,
+        byProjectId: decodePersistedRightPanel(persisted)
+      })
     }
   )
 )
 
-export function selectActiveRightPanel(state: RightPanelState): RightPanelKind | null {
-  return state.isOpen ? state.activeKind : null
+watchRemovedProjects(useProjectsStore, (projectId) =>
+  useRightPanelStore.getState().forgetProject(projectId)
+)
+
+export function selectProjectRightPanel(
+  state: RightPanelState,
+  projectId: string
+): ProjectRightPanel {
+  return projectRightPanel(state.byProjectId, projectId)
+}
+
+/** The tab the project's panel shows, or `null` while it is hidden or off a project page. */
+export function selectActiveRightPanel(
+  state: RightPanelState,
+  projectId: string | null
+): RightPanelKind | null {
+  if (projectId === null) return null
+  const panel = projectRightPanel(state.byProjectId, projectId)
+  return panel.isOpen ? panel.activeKind : null
 }

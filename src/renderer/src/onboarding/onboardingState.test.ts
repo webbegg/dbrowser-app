@@ -6,7 +6,6 @@ import { DEFAULT_CLIENT_SETTINGS } from '@shared/contracts/settings'
 import { useClientSettingsStore } from '@renderer/clientSettingsStore'
 import { useProvidersStore } from '@renderer/providersStore'
 import { consumePendingAddProject, requestAddProjectAfterOnboarding } from './pendingAddProject'
-import { toOnboardingPlatform } from './onboardingPlatform'
 
 const COMPLETED: ClientSettings = {
   onboardingCompletedAt: '2026-10-14T10:00:00.000Z',
@@ -162,15 +161,5 @@ describe('pendingAddProject', () => {
     requestAddProjectAfterOnboarding()
     expect(consumePendingAddProject()).toBe(true)
     expect(consumePendingAddProject()).toBe(false)
-  })
-})
-
-describe('toOnboardingPlatform', () => {
-  it('maps Node platforms to onboarding shells', () => {
-    expect(toOnboardingPlatform('darwin')).toBe('darwin')
-    expect(toOnboardingPlatform('linux')).toBe('linux')
-    expect(toOnboardingPlatform('win32')).toBe('windows')
-    expect(toOnboardingPlatform('freebsd')).toBe('unknown')
-    expect(toOnboardingPlatform(undefined)).toBe('unknown')
   })
 })

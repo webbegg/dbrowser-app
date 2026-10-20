@@ -16,7 +16,13 @@ export const KEYBINDING_COMMANDS = [
   'terminal.toggle',
   'settings.open',
   'navigation.back',
-  'navigation.forward'
+  'navigation.forward',
+  'preview.refresh',
+  'preview.focusUrl',
+  'preview.zoomIn',
+  'preview.zoomOut',
+  'preview.resetZoom',
+  'preview.devtools'
 ] as const
 
 export type KeybindingCommand = (typeof KEYBINDING_COMMANDS)[number]

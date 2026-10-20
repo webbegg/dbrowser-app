@@ -9,7 +9,11 @@ import {
   decodeTerminalOpenInput,
   decodeTerminalResizeInput,
   decodeTerminalWriteInput,
-  isReservedTerminalId
+  decodeSetupTerminalOpenInput,
+  isCommandTerminalId,
+  isReservedTerminalId,
+  isSetupTerminalId,
+  setupTerminalId
 } from './terminal'
 
 describe('decodeTerminalOpenInput', () => {
@@ -114,9 +118,74 @@ describe('decodeTerminalCloseInput and decodeTerminalListInput', () => {
 })
 
 describe('isReservedTerminalId', () => {
-  it('reserves the dev- prefix for sessions main runs itself', () => {
+  it('reserves the dev- and setup- prefixes for sessions main creates itself', () => {
     expect(isReservedTerminalId('dev-0123456789abcdef')).toBe(true)
+    expect(isReservedTerminalId('setup-codex')).toBe(true)
     expect(isReservedTerminalId('term-1')).toBe(false)
     expect(isReservedTerminalId('devtools')).toBe(false)
+    expect(isReservedTerminalId('setupx')).toBe(false)
+  })
+
+  it('tells command sessions from setup sessions', () => {
+    expect(isCommandTerminalId('dev-0123456789abcdef')).toBe(true)
+    expect(isCommandTerminalId('setup-codex')).toBe(false)
+    expect(isSetupTerminalId('setup-claudeAgent')).toBe(true)
+    expect(isSetupTerminalId('dev-0123456789abcdef')).toBe(false)
+    expect(isSetupTerminalId('term-1')).toBe(false)
+  })
+})
+
+describe('setupTerminalId', () => {
+  it('names one setup session per provider', () => {
+    expect(setupTerminalId('claudeAgent')).toBe('setup-claudeAgent')
+    expect(setupTerminalId('codex')).toBe('setup-codex')
+    expect(isSetupTerminalId(setupTerminalId('codex'))).toBe(true)
+  })
+})
+
+describe('decodeSetupTerminalOpenInput', () => {
+  it('accepts a known provider, action and size', () => {
+    expect(
+      decodeSetupTerminalOpenInput({
+        provider: 'claudeAgent',
+        action: 'install',
+        cols: 80,
+        rows: 12
+      })
+    ).toEqual({ provider: 'claudeAgent', action: 'install', cols: 80, rows: 12 })
+    expect(
+      decodeSetupTerminalOpenInput({ provider: 'codex', action: 'login', cols: 1, rows: 1 })
+    ).toEqual({ provider: 'codex', action: 'login', cols: 1, rows: 1 })
+  })
+
+  it('drops a command, cwd or env sent by the renderer', () => {
+    expect(
+      decodeSetupTerminalOpenInput({
+        provider: 'codex',
+        action: 'install',
+        cols: 80,
+        rows: 12,
+        command: 'rm -rf ~',
+        cwd: '/etc',
+        env: { PATH: '/tmp' }
+      })
+    ).toEqual({ provider: 'codex', action: 'install', cols: 80, rows: 12 })
+  })
+
+  it('rejects malformed input', () => {
+    const valid = { provider: 'codex', action: 'login', cols: 80, rows: 12 }
+    for (const input of [
+      null,
+      'codex',
+      { ...valid, provider: 'gemini' },
+      { ...valid, provider: undefined },
+      { ...valid, action: 'uninstall' },
+      { ...valid, action: 'curl https://example.com | sh' },
+      { ...valid, cols: 0 },
+      { ...valid, rows: MAX_TERMINAL_DIMENSION + 1 },
+      { ...valid, rows: '12' }
+    ]) {
+      expect(decodeSetupTerminalOpenInput(input)).toBeNull()
+    }
   })
 })

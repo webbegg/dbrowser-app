@@ -60,7 +60,8 @@ export interface DevServerService {
    */
   removeProject(projectId: string): Promise<void>
   /**
-   * Stops every dev server (app quit) and refuses new starts. Resolves only
+   * Stops every dev server (app quit), and waits for removed projects' dev
+   * servers still stopping, and refuses new starts. Resolves only
    * after every process group got its SIGKILL, so the pty host disposed right
    * after has delivered it and no descendant outlives the app.
    */
@@ -83,6 +84,8 @@ interface DevServerEntry {
 export function createDevServerService(options: DevServerServiceOptions): DevServerService {
   const { terminals, trustStore, emit } = options
   const entries = new Map<string, DevServerEntry>()
+  /** Removed projects' dev servers still stopping: quitting waits for them too. */
+  const disposals = new Set<Promise<void>>()
   let disposed = false
 
   function entryFor(projectId: string): DevServerEntry {
@@ -181,12 +184,21 @@ export function createDevServerService(options: DevServerServiceOptions): DevSer
       const entry = entries.get(projectId)
       if (!entry) return
       entries.delete(projectId)
-      await entry.runner.dispose()
+      const disposal = entry.runner.dispose()
+      disposals.add(disposal)
+      try {
+        await disposal
+      } finally {
+        disposals.delete(disposal)
+      }
     },
 
     async stopAll() {
       disposed = true
-      await Promise.all([...entries.values()].map((entry) => entry.runner.dispose()))
+      await Promise.all([
+        ...[...entries.values()].map((entry) => entry.runner.dispose()),
+        ...disposals
+      ])
     }
   }
 }

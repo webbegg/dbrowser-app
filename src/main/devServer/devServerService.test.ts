@@ -283,4 +283,19 @@ describe('createDevServerService', () => {
     await service.stopAll()
     expect(processes[0]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
   })
+
+  it('waits on quit for a removal still stopping its dev server', async () => {
+    trusted.add('/repo/app')
+    const service = setup()
+    await service.start({ projectId: 'project-1' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const removing = service.removeProject('project-1')
+    const stopping = service.stopAll().then(() => [...(processes[0]?.kills ?? [])])
+    await vi.advanceTimersByTimeAsync(0)
+
+    // The group SIGKILL went out before quitting went on to dispose the pty host.
+    expect(await stopping).toEqual(['SIGTERM', 'SIGKILL'])
+    await removing
+  })
 })

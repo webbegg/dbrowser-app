@@ -2,12 +2,17 @@ import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
+  decodePreviewNavigateInput,
+  decodePreviewProjectInput,
+  decodePreviewRegisterInput,
   decodeProjectEnvProjectInput,
   decodeProjectSecretKeyInput,
   decodeSetProjectEnvFileValueInput,
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
   decodePullRequestListInput,
+  decodeProviderRefreshInput,
+  decodeSetupTerminalOpenInput,
   decodeTerminalCloseInput,
   decodeTerminalListInput,
   decodeTerminalOpenInput,
@@ -24,11 +29,13 @@ import {
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
   type PickFolderOptions,
+  type PreviewState,
   type Project,
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
   type ProjectEnvSnapshot,
   type PullRequestListResponse,
+  type SetupTerminalOpenInput,
   type TerminalSnapshot,
   type TerminalSummary
 } from '@shared/contracts'
@@ -42,6 +49,8 @@ import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
+import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
 
@@ -63,11 +72,29 @@ export interface IpcHandlerDependencies {
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
+  /** Opens a provider's setup shell; main maps provider and action to the command. */
+  readonly openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
+  readonly preview: Pick<
+    PreviewService,
+    | 'register'
+    | 'getState'
+    | 'partition'
+    | 'navigate'
+    | 'goBack'
+    | 'goForward'
+    | 'reload'
+    | 'hardReload'
+    | 'zoomIn'
+    | 'zoomOut'
+    | 'resetZoom'
+    | 'openDevTools'
+  >
   readonly projectEnv: Pick<
     ProjectEnvService,
     'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
   >
+  readonly localServers: Pick<LocalServerDiscovery, 'retain' | 'release' | 'drop'>
   readonly now?: () => Date
 }
 
@@ -193,6 +220,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.refreshProviders, (): Promise<ServerProvider[]> =>
     deps.providerRegistry.refreshProviders()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.refreshProvider, (_event, input: unknown): Promise<ServerProvider> =>
+    deps.providerRegistry.refreshProvider(
+      requireInput(input, decodeProviderRefreshInput, 'provider refresh input').provider
+    )
   )
 
   ipcMain.handle(IPC_CHANNELS.listProjects, (): Promise<Project[]> => deps.projectService.list())
@@ -325,6 +358,15 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     deps.terminals.open(requireInput(input, decodeTerminalOpenInput, 'terminal open input'))
   )
 
+  // Setup shells: the renderer names a provider and an action, never a command.
+  ipcMain.handle(
+    IPC_CHANNELS.terminalOpenSetup,
+    (_event, input: unknown): Promise<TerminalSnapshot> =>
+      deps.openSetupTerminal(
+        requireInput(input, decodeSetupTerminalOpenInput, 'setup terminal input')
+      )
+  )
+
   ipcMain.handle(IPC_CHANNELS.terminalClose, (_event, input: unknown): Promise<boolean> =>
     deps.terminals.close(requireInput(input, decodeTerminalCloseInput, 'terminal close input'))
   )
@@ -366,6 +408,74 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
     )
   }
+
+  // The embedded browser: the renderer names a project, its guest's
+  // webContents id and URLs. Main checks that the guest belongs to the
+  // asking window and the project's partition, and loads http(s) URLs only.
+  ipcMain.handle(
+    IPC_CHANNELS.previewRegisterWebview,
+    (event, input: unknown): Promise<PreviewState> =>
+      deps.preview.register(
+        requireInput(input, decodePreviewRegisterInput, 'preview register input'),
+        event.sender
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewNavigate, (_event, input: unknown): Promise<PreviewState> =>
+    deps.preview.navigate(requireInput(input, decodePreviewNavigateInput, 'preview navigate input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewGetState, (_event, input: unknown): PreviewState =>
+    deps.preview.getState(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewPartition, (_event, input: unknown): string =>
+    deps.preview.partition(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
+  const previewActions = [
+    [IPC_CHANNELS.previewGoBack, deps.preview.goBack],
+    [IPC_CHANNELS.previewGoForward, deps.preview.goForward],
+    [IPC_CHANNELS.previewRefresh, deps.preview.reload],
+    [IPC_CHANNELS.previewHardReload, deps.preview.hardReload],
+    [IPC_CHANNELS.previewZoomIn, deps.preview.zoomIn],
+    [IPC_CHANNELS.previewZoomOut, deps.preview.zoomOut],
+    [IPC_CHANNELS.previewResetZoom, deps.preview.resetZoom],
+    [IPC_CHANNELS.previewOpenDevTools, deps.preview.openDevTools]
+  ] as const
+  for (const [channel, action] of previewActions) {
+    ipcMain.handle(channel, (_event, input: unknown): Promise<PreviewState> =>
+      action(requireInput(input, decodePreviewProjectInput, 'preview input'))
+    )
+  }
+
+  // Local servers: a window retains discovery while it offers them. Retains
+  // are counted per window (no input is read) and forgotten when the window
+  // reloads, crashes or closes, so a renderer that never released them does
+  // not keep main scanning. The list goes to the retaining windows only.
+  const watchedLocalServerWindows = new Set<number>()
+  ipcMain.handle(IPC_CHANNELS.localServersRetain, (event): void => {
+    const sender = event.sender
+    const id = sender.id
+    if (!watchedLocalServerWindows.has(id)) {
+      watchedLocalServerWindows.add(id)
+      sender.once('destroyed', () => {
+        watchedLocalServerWindows.delete(id)
+        deps.localServers.drop(id)
+      })
+      sender.on('render-process-gone', () => deps.localServers.drop(id))
+      sender.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) deps.localServers.drop(id)
+      })
+    }
+    deps.localServers.retain(id, (snapshot) => {
+      if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.localServersChanged, snapshot)
+    })
+  })
+
+  ipcMain.handle(IPC_CHANNELS.localServersRelease, (event): void => {
+    deps.localServers.release(event.sender.id)
+  })
 
   // Env vars: the renderer names a project and a bare `.env*` file name;
   // main resolves every path. Secret values arrive only to be stored and

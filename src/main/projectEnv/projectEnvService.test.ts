@@ -194,6 +194,20 @@ describe('setFileValue', () => {
     await expect(stat(join(project, '.env.test'))).rejects.toThrow()
   })
 
+  it('writes a value with CRLF line breaks as the LF value Vite reads', async () => {
+    await writeFile(join(project, '.env'), 'A=1\r\n')
+
+    const snapshot = await service().setFileValue({
+      projectId: 'project-1',
+      name: '.env',
+      key: 'A',
+      value: 'one\r\ntwo'
+    })
+
+    expect(await readFile(join(project, '.env'), 'utf8')).toBe("A='one\ntwo'\r\n")
+    expect(snapshot.files[0]?.entries).toEqual([{ key: 'A', value: 'one\ntwo' }])
+  })
+
   it('keeps the file mode', async () => {
     if (process.platform === 'win32') return
     await writeFile(join(project, '.env'), 'A=1\n', { mode: 0o640 })
@@ -285,6 +299,25 @@ describe('overrides and secrets', () => {
     await expect(env.setSecret({ projectId: 'nope', key: 'A', value: '1' })).rejects.toThrow(
       'Project not found'
     )
+  })
+
+  it('spawns without overrides and secrets when they cannot be read, warning without details', async () => {
+    const store = createProjectEnvStore({ directory: join(root, 'userData'), safeStorage })
+    const warnings: unknown[][] = []
+    const env = createProjectEnvService({
+      resolveProject: async () => ({ workspaceRoot: project }),
+      store: {
+        ...store,
+        readSecrets: () => Promise.reject(new Error('EACCES: dummy-secret-value'))
+      },
+      runCommand: fakeGit,
+      warn: (...args) => warnings.push(args)
+    })
+    await store.writeOverrides('project-1', [{ key: 'A', value: 'dummy' }])
+
+    expect(await env.spawnEnv('project-1')).toEqual({})
+    expect(warnings).toHaveLength(1)
+    expect(JSON.stringify(warnings)).not.toMatch(/dummy|EACCES/)
   })
 
   it("forgets a removed project's overrides and secrets", async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { DesktopBridge, Project } from '@shared/contracts'
-import { createProjectsStore, ipcErrorMessage } from './projectsStore'
+import { createProjectsStore, ipcErrorMessage, watchRemovedProjects } from './projectsStore'
 
 function project(id: string, overrides: Partial<Project> = {}): Project {
   return {
@@ -159,5 +159,35 @@ describe('ipcErrorMessage', () => {
     ).toBe('Project not found')
     expect(ipcErrorMessage(new Error('plain'))).toBe('plain')
     expect(ipcErrorMessage('nope')).toBe('An error occurred.')
+  })
+})
+
+describe('watchRemovedProjects', () => {
+  it('reports the projects that leave the list, removed here or pushed from elsewhere', async () => {
+    const { bridge, emit } = fakeBridge([project('a'), project('b'), project('c')])
+    const store = createProjectsStore(() => bridge)
+    const removed: string[] = []
+    const stop = watchRemovedProjects(store, (projectId) => removed.push(projectId))
+
+    await store.getState().load()
+    await store.getState().removeProject('a')
+    emit([project('c'), project('d')])
+    stop()
+    emit([])
+
+    expect(removed).toEqual(['a', 'b'])
+  })
+
+  it('reports nothing when the list goes back to unloaded', async () => {
+    const { bridge } = fakeBridge([project('a'), project('b')])
+    const store = createProjectsStore(() => bridge)
+    const removed: string[] = []
+    const stop = watchRemovedProjects(store, (projectId) => removed.push(projectId))
+
+    await store.getState().load()
+    store.setState({ projects: null })
+    stop()
+
+    expect(removed).toEqual([])
   })
 })

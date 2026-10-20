@@ -29,7 +29,13 @@ import {
   type SetProjectSecretInput
 } from '@shared/contracts/projectEnv'
 import type { RunCommand } from '../providers/runCommand'
-import { envFileEntries, parseEnvFile, serializeEnvFile, setEnvFileValue } from './envFile'
+import {
+  envFileEntries,
+  normalizeEnvLineBreaks,
+  parseEnvFile,
+  serializeEnvFile,
+  setEnvFileValue
+} from './envFile'
 import { checkGitIgnored, listEnvFileNames, readEnvFile, updateEnvFile } from './envFiles'
 import type { ProjectEnvStore } from './projectEnvStore'
 
@@ -43,6 +49,8 @@ export interface ProjectEnvServiceOptions {
   readonly gitEnv?: () => NodeJS.ProcessEnv
   /** Settles once PATH is repaired from the login shell; git waits for it. */
   readonly ready?: Promise<unknown>
+  /** Reports a spawn that goes without overrides and secrets; defaults to `console.warn`. */
+  readonly warn?: (...args: unknown[]) => void
 }
 
 export interface ProjectEnvService {
@@ -55,7 +63,11 @@ export interface ProjectEnvService {
   deleteSecret(input: ProjectSecretKeyInput): Promise<ProjectEnvSnapshot>
   /** The secret's value, or `null` when the project has no such secret. */
   revealSecret(input: ProjectSecretKeyInput): Promise<string | null>
-  /** What dbrowser adds to the project's spawns: overrides, then secrets. */
+  /**
+   * What dbrowser adds to the project's spawns: overrides, then secrets.
+   * When either cannot be read (a damaged file, a key the OS no longer
+   * decrypts), it is empty with a warning, so the project still runs.
+   */
   spawnEnv(projectId: string): Promise<Record<string, string>>
   /** Deletes a removed project's overrides and secrets. */
   removeProject(projectId: string): Promise<void>
@@ -71,6 +83,7 @@ function toRecord(entries: readonly ProjectEnvEntry[]): Record<string, string> {
 
 export function createProjectEnvService(options: ProjectEnvServiceOptions): ProjectEnvService {
   const { store } = options
+  const warn = options.warn ?? ((...args: unknown[]) => console.warn(...args))
   const gitDeps = {
     runCommand: options.runCommand,
     env: options.gitEnv ?? (() => process.env),
@@ -128,9 +141,11 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
       updateEnvFile(root, name, (current) => {
         if (current === null && value === null) return null
         const next = serializeEnvFile(setEnvFileValue(parseEnvFile(current ?? ''), key, value))
-        // The new text must mean exactly the edit, read back the way Vite reads it.
+        // The new text must mean exactly the edit, read back the way Vite reads it
+        // (which turns carriage returns into line feeds).
+        const expected = value === null ? null : normalizeEnvLineBreaks(value)
         const effective = envFileEntries(parseEnvFile(next)).find((entry) => entry.key === key)
-        if ((effective?.value ?? null) !== value) {
+        if ((effective?.value ?? null) !== expected) {
           throw new Error('The edit could not be written without changing other values.')
         }
         return next
@@ -176,11 +191,20 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
     },
 
     async spawnEnv(projectId) {
-      const [overrides, secrets] = await Promise.all([
-        store.readOverrides(projectId),
-        store.readSecrets(projectId)
-      ])
-      return { ...toRecord(overrides), ...toRecord(secrets) }
+      try {
+        const [overrides, secrets] = await Promise.all([
+          store.readOverrides(projectId),
+          store.readSecrets(projectId)
+        ])
+        return { ...toRecord(overrides), ...toRecord(secrets) }
+      } catch {
+        // Neither half alone: an override could then stand in for the secret
+        // meant to win over it. The cause stays out: it may quote a value.
+        warn(
+          `Starting project ${projectId} without its environment overrides and secrets: they could not be read.`
+        )
+        return {}
+      }
     },
 
     removeProject: (projectId) => store.removeProject(projectId)
