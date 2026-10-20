@@ -28,6 +28,7 @@ class FakeGuest extends EventEmitter {
   forward = false
   zoomFactor = 1
   devToolsOpened = false
+  ignoreMenuShortcuts = false
   readonly loadURL = vi.fn(async (url: string) => {
     this.url = url
   })
@@ -70,6 +71,9 @@ class FakeGuest extends EventEmitter {
   }
   setZoomFactor(factor: number): void {
     this.zoomFactor = factor
+  }
+  setIgnoreMenuShortcuts(ignore: boolean): void {
+    this.ignoreMenuShortcuts = ignore
   }
   isDevToolsOpened(): boolean {
     return this.devToolsOpened
@@ -491,5 +495,56 @@ describe('createPreviewService shortcuts', () => {
     guest.emit('before-input-event', typing, { ...input, meta: false })
     expect(typing.defaultPrevented).toBe(false)
     expect(shortcuts).toHaveLength(1)
+  })
+
+  it('forwards the browser commands typed in the guest, so Cmd+R reloads the page', async () => {
+    const { guest, shortcuts } = await registered()
+    const event = new FakeEvent()
+    guest.emit('before-input-event', event, {
+      type: 'keyDown',
+      key: 'r',
+      code: 'KeyR',
+      meta: true,
+      control: false,
+      shift: false,
+      alt: false,
+      isAutoRepeat: false
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(shortcuts.map((entry) => entry.event)).toEqual([
+      { projectId: 'project-1', command: 'preview.refresh' }
+    ])
+  })
+
+  it("keeps the application menu's View chords away from the page, and only those", async () => {
+    const { guest } = await registered()
+    const key = (key: string, code: string, shift = false): Record<string, unknown> => ({
+      type: 'keyDown',
+      key,
+      code,
+      meta: true,
+      control: false,
+      shift,
+      alt: false,
+      isAutoRepeat: false
+    })
+
+    // Force Reload is not an app shortcut, so only the menu flag keeps it off the app.
+    const forceReload = new FakeEvent()
+    guest.emit('before-input-event', forceReload, key('R', 'KeyR', true))
+    expect(forceReload.defaultPrevented).toBe(false)
+    expect(guest.ignoreMenuShortcuts).toBe(true)
+
+    for (const [name, code] of [
+      ['q', 'KeyQ'],
+      ['c', 'KeyC'],
+      ['w', 'KeyW']
+    ]) {
+      guest.emit('before-input-event', new FakeEvent(), key(name, code))
+      expect(guest.ignoreMenuShortcuts).toBe(false)
+    }
+
+    guest.emit('before-input-event', new FakeEvent(), key('-', 'Minus'))
+    expect(guest.ignoreMenuShortcuts).toBe(true)
   })
 })

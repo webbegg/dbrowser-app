@@ -11,7 +11,7 @@ import {
 import { homedir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
@@ -26,6 +26,14 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
+import { createLocalServerDiscovery } from './preview/localServerDiscovery'
+import {
+  createPortScanner,
+  execFileText,
+  nodeProcFileSystem,
+  portOfUrl
+} from './preview/portScanner'
 import { createPreviewService } from './preview/previewService'
 import { syncPreviewPartitions } from './preview/syncPreviewPartitions'
 import {
@@ -114,6 +122,24 @@ const previewService = createPreviewService({
   },
   platform: process.platform,
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS
+})
+
+// Local servers: loopback HTTP servers the user started elsewhere (their own
+// terminal or agent), scanned only while a window offers them. Ports held by
+// dbrowser's own processes (main, renderers, GPU, utilities; not the shells
+// and dev servers they spawn) and, in development, the renderer's dev server
+// are never probed.
+const rendererDevServerPort = is.dev ? portOfUrl(process.env['ELECTRON_RENDERER_URL']) : null
+const localServerDiscovery = createLocalServerDiscovery({
+  scan: createPortScanner({
+    platform: process.platform,
+    exec: execFileText,
+    fs: nodeProcFileSystem,
+    fetch: (url, init) => fetch(url, init),
+    now: () => Date.now(),
+    excludedPids: () => new Set([process.pid, ...app.getAppMetrics().map((metric) => metric.pid)]),
+    excludedPorts: () => new Set(rendererDevServerPort === null ? [] : [rendererDevServerPort])
+  }).scan
 })
 
 const projectCloneTracker = createProjectCloneTracker({
@@ -290,11 +316,11 @@ app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+  // F12 toggles DevTools in development; reload, DevTools (production) and
+  // zoom-out chords never reach the application menu, but do reach the page,
+  // where the browser's URL bar uses them (see `hostWindowShortcuts`).
   app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    watchHostWindowShortcuts(window.webContents, { dev: is.dev })
   })
 
   // Apply the last appearance before the window exists so its native
@@ -322,7 +348,8 @@ app.whenReady().then(async () => {
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     devServers: devServerService,
     preview: previewService,
-    projectEnv: projectEnvService
+    projectEnv: projectEnvService,
+    localServers: localServerDiscovery
   })
 
   nativeTheme.on('updated', () => {
@@ -347,8 +374,10 @@ app.on('window-all-closed', () => {
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
+// Local server polling stops too.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
+  localServerDiscovery.dispose()
 })
 
 // Shells and dev servers would outlive the app too. Quitting waits for them:

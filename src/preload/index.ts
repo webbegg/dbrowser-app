@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   type DesktopBridge,
   type DevServerEvent,
+  type LocalServersSnapshot,
   type PreviewShortcutEvent,
   type PreviewState,
   type Project,
@@ -130,6 +131,17 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.previewShortcut, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.previewShortcut, handler)
+    }
+  },
+  retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),
+  releaseLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRelease),
+  onLocalServers: (listener) => {
+    const handler = (_event: IpcRendererEvent, snapshot: LocalServersSnapshot): void => {
+      listener(snapshot)
+    }
+    ipcRenderer.on(IPC_CHANNELS.localServersChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.localServersChanged, handler)
     }
   }
 }

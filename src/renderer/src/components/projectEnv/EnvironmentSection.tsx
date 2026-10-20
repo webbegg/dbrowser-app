@@ -1,7 +1,8 @@
 /**
- * The project page's Environment section, below the dev server control:
- * three tabs for the project's `.env*` files, the app overrides injected at
- * spawn, and the encrypted secrets. After overrides or secrets change while
+ * The Environment tab of the project's right panel: three tabs for the
+ * project's `.env*` files, the app overrides injected at spawn, and the
+ * encrypted secrets. The panel tab names it, so there is no heading or card
+ * frame of its own; the panel scrolls it. After overrides or secrets change while
  * the dev server runs, a hint offers to restart it (new terminals get the
  * change; running ones keep the environment they started with).
  *
@@ -71,13 +72,7 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
   }
 
   return (
-    <section
-      aria-labelledby={`environment-${projectId}`}
-      className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
-    >
-      <h3 id={`environment-${projectId}`} className="font-medium text-foreground text-sm">
-        Environment
-      </h3>
+    <div className="flex flex-col gap-3">
       {suggestRestart ? (
         <Alert variant="info">
           <AlertDescription>
@@ -144,6 +139,6 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
           </Tabs.Panel>
         </Tabs.Root>
       )}
-    </section>
+    </div>
   )
 }

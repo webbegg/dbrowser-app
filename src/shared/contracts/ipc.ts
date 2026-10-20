@@ -8,6 +8,7 @@
 
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type { LocalServersSnapshot } from './localServers'
 import type {
   AddProjectResult,
   CreateNewProjectInput,
@@ -108,7 +109,10 @@ export const IPC_CHANNELS = {
   previewResetZoom: 'desktop:preview-reset-zoom',
   previewOpenDevTools: 'desktop:preview-open-devtools',
   previewStateChange: 'desktop:preview-state-change',
-  previewShortcut: 'desktop:preview-shortcut'
+  previewShortcut: 'desktop:preview-shortcut',
+  localServersRetain: 'desktop:local-servers-retain',
+  localServersRelease: 'desktop:local-servers-release',
+  localServersChanged: 'desktop:local-servers-changed'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -332,4 +336,16 @@ export interface DesktopBridge {
    * sees them), as app commands; returns the unsubscribe function.
    */
   onPreviewShortcut: (listener: (event: PreviewShortcutEvent) => void) => () => void
+  /**
+   * Adds one retain of local server discovery for this window: main scans
+   * the machine's loopback HTTP servers while any window retains it, and
+   * pushes the list on `onLocalServers` (at once when it has a current one,
+   * then on every change). Retains are counted per window and forgotten when
+   * the window reloads or closes.
+   */
+  retainLocalServers: () => Promise<void>
+  /** Removes one retain; polling stops when no window retains discovery. */
+  releaseLocalServers: () => Promise<void>
+  /** The discovered local servers, on every change; returns the unsubscribe function. */
+  onLocalServers: (listener: (snapshot: LocalServersSnapshot) => void) => () => void
 }

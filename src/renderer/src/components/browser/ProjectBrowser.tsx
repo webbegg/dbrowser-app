@@ -7,10 +7,13 @@
  * replaces it otherwise (empty, unreachable, crashed, unavailable; see
  * `browserOverlay`).
  */
+import { useState } from 'react'
+
 import { BrowserSurfaceSlot } from '@renderer/browser/BrowserSurfaceSlot'
 import { displayedPageUrl, isBlankPage } from '@renderer/browser/browserView.logic'
 import { DevServerControl } from '@renderer/components/devServer/DevServerControl'
 import { isElectron } from '@renderer/lib/env'
+import { useProjectLocalServers } from '@renderer/localServersStore'
 import { BrowserToolbar } from './BrowserToolbar'
 import {
   BrowserCrashed,
@@ -22,7 +25,12 @@ import { reportInvalidAddress, useProjectBrowser } from './useProjectBrowser'
 
 const UNAVAILABLE = 'The browser is only available in the desktop app.'
 
-/** The browser's controls, laid out to fill the titlebar between its fixed ends. */
+/**
+ * The browser's controls, laid out to fill the titlebar between its fixed
+ * ends. Focus inside them is browser focus (`previewFocus`): the browser's
+ * shortcuts work from the URL bar and buttons. While the URL bar is focused,
+ * local servers are looked for and offered as suggestions.
+ */
 export function ProjectBrowserControls({
   projectId,
   projectTitle
@@ -32,21 +40,27 @@ export function ProjectBrowserControls({
 }): React.JSX.Element {
   const browser = useProjectBrowser(projectId)
   const { state } = browser
+  const [urlBarFocused, setUrlBarFocused] = useState(false)
+  const localServers = useProjectLocalServers(projectId, urlBarFocused)
   return (
-    <BrowserToolbar
-      url={displayedPageUrl(state)}
-      loading={state.loading}
-      canGoBack={state.attached && state.canGoBack}
-      canGoForward={state.attached && state.canGoForward}
-      canReload={state.attached && (state.failure !== null || !isBlankPage(state.url))}
-      inputDisabled={!state.attached}
-      onBack={browser.goBack}
-      onForward={browser.goForward}
-      onReload={browser.retry}
-      onOpen={browser.open}
-      onInvalidInput={reportInvalidAddress}
-      trailing={<DevServerControl projectId={projectId} projectTitle={projectTitle} />}
-    />
+    <div className="contents" data-preview-chrome={projectId}>
+      <BrowserToolbar
+        url={displayedPageUrl(state)}
+        loading={state.loading}
+        canGoBack={state.attached && state.canGoBack}
+        canGoForward={state.attached && state.canGoForward}
+        canReload={state.attached && (state.failure !== null || !isBlankPage(state.url))}
+        inputDisabled={!state.attached}
+        onBack={browser.goBack}
+        onForward={browser.goForward}
+        onReload={browser.retry}
+        onOpen={browser.open}
+        onInvalidInput={reportInvalidAddress}
+        suggestions={localServers}
+        onEditingChange={setUrlBarFocused}
+        trailing={<DevServerControl projectId={projectId} projectTitle={projectTitle} />}
+      />
+    </div>
   )
 }
 
