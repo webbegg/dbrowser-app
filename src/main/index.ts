@@ -1,9 +1,20 @@
-import { app, dialog, safeStorage, shell, BrowserWindow, nativeTheme } from 'electron'
+import {
+  app,
+  dialog,
+  safeStorage,
+  session,
+  shell,
+  webContents,
+  BrowserWindow,
+  nativeTheme
+} from 'electron'
 import { homedir } from 'os'
 import { join } from 'path'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { pathToFileURL } from 'url'
+import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
+import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
 import { createDevServerService } from './devServer/devServerService'
 import { httpProbe } from './devServer/probe'
 import { inspectProject } from './devServer/project'
@@ -15,6 +26,21 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
+import { createLocalServerDiscovery } from './preview/localServerDiscovery'
+import {
+  createPortScanner,
+  execFileText,
+  nodeProcFileSystem,
+  portOfUrl
+} from './preview/portScanner'
+import { createPreviewService } from './preview/previewService'
+import { syncPreviewPartitions } from './preview/syncPreviewPartitions'
+import {
+  createPreviewPartitions,
+  createWebviewSecurity,
+  previewPartitionFor
+} from './preview/webviewSecurity'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
@@ -51,14 +77,69 @@ const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady,
-  // A removed project's dev server and terminals stop, and its overrides and
-  // secrets are deleted; the services are created below and only called
-  // after a removal.
+  // A removed project's dev server and terminals stop, its overrides and
+  // secrets are deleted, its browser is forgotten and its browser storage is
+  // cleared; the services are created below and only called after a removal.
   onRemoved: async (projectId) => {
     await devServerService.removeProject(projectId)
     await terminalService.closeProject(projectId)
     await projectEnvService.removeProject(projectId)
+    previewService.removeProject(projectId)
+    await webviewSecurity.clearProject(projectId)
   }
+})
+
+// The embedded browser: only the current projects' preview partitions may
+// attach a `<webview>` to the window. The gate is synchronous, so the known
+// partitions follow the project list.
+const previewPartitions = createPreviewPartitions()
+syncPreviewPartitions({
+  list: () => projectService.list(),
+  subscribe: (listener) => projectService.subscribe(listener),
+  partitions: previewPartitions
+})
+const webviewSecurity = createWebviewSecurity({
+  isKnownPartition: (partition) => previewPartitions.has(partition),
+  openExternal: (url) => shell.openExternal(url),
+  sessionFor: (partition) => session.fromPartition(partition)
+})
+
+// The browsers' guests, registered by the renderer and driven from main. The
+// state goes to every window like the other pushes; a shortcut pressed in a
+// guest goes to the window hosting it.
+const previewService = createPreviewService({
+  fromId: (id) => webContents.fromId(id) ?? null,
+  sessionFor: (partition) => session.fromPartition(partition),
+  isKnownProject: (projectId) => previewPartitions.has(previewPartitionFor(projectId)),
+  emit: (state) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewStateChange, state)
+    }
+  },
+  emitShortcut: (event, host) => {
+    if (!host.isDestroyed()) host.send(IPC_CHANNELS.previewShortcut, event)
+  },
+  platform: process.platform,
+  keybindings: DEFAULT_RESOLVED_KEYBINDINGS
+})
+
+// Local servers: loopback HTTP servers the user started elsewhere (their own
+// terminal or agent), scanned only while a window offers them. Ports held by
+// dbrowser's own processes (main, renderers, GPU, utilities; not the shells
+// and dev servers they spawn) and, in development, the renderer's dev server
+// are never probed.
+const rendererDevServerPort = is.dev ? portOfUrl(process.env['ELECTRON_RENDERER_URL']) : null
+const localServerDiscovery = createLocalServerDiscovery({
+  scan: createPortScanner({
+    platform: process.platform,
+    exec: execFileText,
+    fs: nodeProcFileSystem,
+    fetch: (url, init) => fetch(url, init),
+    now: () => Date.now(),
+    excludedPids: () => new Set([process.pid, ...app.getAppMetrics().map((metric) => metric.pid)]),
+    excludedPorts: () => new Set(rendererDevServerPort === null ? [] : [rendererDevServerPort])
+  }).scan
 })
 
 const projectCloneTracker = createProjectCloneTracker({
@@ -190,7 +271,9 @@ function createWindow(): void {
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      // Preview guests; `webviewSecurity` gates every attach.
+      webviewTag: true
     }
   })
 
@@ -212,10 +295,17 @@ function createWindow(): void {
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  const rendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+  const rendererFile = join(__dirname, '../renderer/index.html')
+
+  // The window never leaves the app, and its `<webview>` guests are gated
+  // and hardened.
+  webviewSecurity.attach(mainWindow.webContents, rendererUrl ?? pathToFileURL(rendererFile).href)
+
+  if (rendererUrl) {
+    mainWindow.loadURL(rendererUrl)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(rendererFile)
   }
 }
 
@@ -226,11 +316,11 @@ app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+  // F12 toggles DevTools in development; reload, DevTools (production) and
+  // zoom-out chords never reach the application menu, but do reach the page,
+  // where the browser's URL bar uses them (see `hostWindowShortcuts`).
   app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    watchHostWindowShortcuts(window.webContents, { dev: is.dev })
   })
 
   // Apply the last appearance before the window exists so its native
@@ -257,7 +347,9 @@ app.whenReady().then(async () => {
     terminals: terminalService,
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     devServers: devServerService,
-    projectEnv: projectEnvService
+    preview: previewService,
+    projectEnv: projectEnvService,
+    localServers: localServerDiscovery
   })
 
   nativeTheme.on('updated', () => {
@@ -282,8 +374,10 @@ app.on('window-all-closed', () => {
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
+// Local server polling stops too.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
+  localServerDiscovery.dispose()
 })
 
 // Shells and dev servers would outlive the app too. Quitting waits for them:

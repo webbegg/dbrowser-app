@@ -140,6 +140,17 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: 'ctrl+`', command: 'terminal.toggle' },
   // Cmd+J toggles from inside the terminal too, and is the macOS label.
   { key: 'mod+j', command: 'terminal.toggle', when: 'isMac' },
+  // The project browser (its page, URL bar or navigation buttons) has focus.
+  { key: 'mod+r', command: 'preview.refresh', when: 'previewFocus' },
+  { key: 'mod+l', command: 'preview.focusUrl', when: 'previewFocus' },
+  // The `mod++` alias comes first so labels show `mod+=`, the chord a US
+  // layout types.
+  { key: 'mod++', command: 'preview.zoomIn', when: 'previewFocus' },
+  { key: 'mod+=', command: 'preview.zoomIn', when: 'previewFocus' },
+  { key: 'mod+-', command: 'preview.zoomOut', when: 'previewFocus' },
+  { key: 'mod+0', command: 'preview.resetZoom', when: 'previewFocus' },
+  // Not an upstream binding: Chrome's macOS DevTools chord, on every platform.
+  { key: 'mod+alt+i', command: 'preview.devtools', when: 'previewFocus' },
   { key: 'mod+shift+p', command: 'commandPalette.toggle', when: '!terminalFocus' },
   { key: 'mod+k', command: 'commandPalette.toggle', when: '!terminalFocus' },
   { key: 'mod+,', command: 'settings.open' }
