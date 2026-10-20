@@ -1,4 +1,4 @@
-import { app, dialog, shell, BrowserWindow, nativeTheme } from 'electron'
+import { app, dialog, safeStorage, shell, BrowserWindow, nativeTheme } from 'electron'
 import { homedir } from 'os'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -6,13 +6,22 @@ import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
+import { runCommand } from './providers/runCommand'
 import { createSettingsStore } from './settings/settingsStore'
 import { installShellEnvironment } from './shell/shellEnvironment'
+import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
+import { createGitHubCredentials } from './sourceControl/github/gitHubCredentials'
+import { createGitHubGraphQlClient } from './sourceControl/github/gitHubGraphQlClient'
+import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
+import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
+import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
+import { createPullRequestService } from './sourceControl/pullRequestService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
 
@@ -31,6 +40,49 @@ const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady
+})
+
+const projectCloneTracker = createProjectCloneTracker({
+  // The project is added (deduped, persisted, pushed to windows) once git succeeds.
+  addProject: (workspaceRoot) => projectService.addProject(workspaceRoot),
+  // Clones run `git`; wait for the login-shell PATH so it is found.
+  gitReady: shellEnvironmentReady
+})
+
+// GitHub for the pull request list. The token (Settings, GH_TOKEN /
+// GITHUB_TOKEN, or `gh auth token`) stays in this process; the Settings token
+// is encrypted with safeStorage in its own userData file.
+const gitHubTokenStore = createGitHubTokenStore({
+  directory: app.getPath('userData'),
+  safeStorage
+})
+const gitHubCredentials = createGitHubCredentials({
+  tokenStore: gitHubTokenStore,
+  env: () => process.env,
+  runCommand,
+  // `gh` is found through the login-shell PATH.
+  ready: shellEnvironmentReady
+})
+const gitHubClient = createGitHubGraphQlClient({
+  fetch: (input, init) => fetch(input, init),
+  rateLimit: createGitHubRateLimit()
+})
+const gitHubViewer = createGitHubViewerCache({ client: gitHubClient })
+const gitHubAuth = createGitHubAuth({
+  tokenStore: gitHubTokenStore,
+  credentials: gitHubCredentials,
+  viewer: gitHubViewer
+})
+const pullRequestService = createPullRequestService({
+  listProjects: () => projectService.list(),
+  credentials: gitHubCredentials,
+  resolver: createGitHubRepositoryResolver({
+    runCommand,
+    env: () => process.env,
+    ready: shellEnvironmentReady
+  }),
+  client: gitHubClient,
+  viewer: gitHubViewer
 })
 
 const providerRegistry = createProviderRegistry({
@@ -120,6 +172,7 @@ app.whenReady().then(async () => {
     settingsStore,
     providerRegistry,
     projectService,
+    projectCloneTracker,
     browseFilesystem: (input) => browseWorkspaceEntries(input),
     pickFolder: (options, owner) =>
       pickFolder({
@@ -127,7 +180,10 @@ app.whenReady().then(async () => {
         owner: owner ?? BrowserWindow.getFocusedWindow(),
         defaultPath: resolvePickFolderDefaultPath(options, homedir())
       }),
-    openPath: (path) => shell.openPath(path)
+    openPath: (path) => shell.openPath(path),
+    gitHubAuth,
+    pullRequests: pullRequestService,
+    openExternal: (url) => shell.openExternal(url)
   })
 
   nativeTheme.on('updated', () => {
@@ -152,6 +208,11 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
+})
+
+// A running `git clone` would outlive the app; end it (git removes its partial checkout).
+app.on('will-quit', () => {
+  projectCloneTracker.dispose()
 })
 
 // In this file you can include the rest of your app's specific main process

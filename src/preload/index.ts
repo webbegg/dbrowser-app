@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { IPC_CHANNELS, type DesktopBridge, type Project } from '@shared/contracts'
+import {
+  IPC_CHANNELS,
+  type DesktopBridge,
+  type Project,
+  type ProjectCloneSnapshot
+} from '@shared/contracts'
 
 const bridge: DesktopBridge = {
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getAppInfo),
@@ -35,8 +40,28 @@ const bridge: DesktopBridge = {
       ipcRenderer.removeListener(IPC_CHANNELS.projectsChanged, handler)
     }
   },
+  startProjectClone: (input) => ipcRenderer.invoke(IPC_CHANNELS.startProjectClone, input),
+  cancelProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.cancelProjectClone, cloneId),
+  retryProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.retryProjectClone, cloneId),
+  dismissProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.dismissProjectClone, cloneId),
+  listProjectClones: () => ipcRenderer.invoke(IPC_CHANNELS.listProjectClones),
+  onProjectClonesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, clones: ProjectCloneSnapshot[]): void => {
+      listener(clones)
+    }
+    ipcRenderer.on(IPC_CHANNELS.projectClonesChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.projectClonesChanged, handler)
+    }
+  },
   browseFilesystem: (input) => ipcRenderer.invoke(IPC_CHANNELS.browseFilesystem, input),
-  pickFolder: (options) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, options)
+  pickFolder: (options) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, options),
+  getGitHubAuthStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getGitHubAuthStatus),
+  setGitHubToken: (token) => ipcRenderer.invoke(IPC_CHANNELS.setGitHubToken, token),
+  clearGitHubToken: () => ipcRenderer.invoke(IPC_CHANNELS.clearGitHubToken),
+  listPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.listPullRequests, input),
+  refreshPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshPullRequests, input),
+  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url)
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

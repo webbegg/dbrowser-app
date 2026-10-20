@@ -1,0 +1,131 @@
+/**
+ * The pull request list as the page shows it: the last answer read (kept
+ * while a new question is in flight, so changing a filter never blanks the
+ * page), the question that answer belongs to, and the error of the last read
+ * when it failed. `load` goes through the main process's 30 s cache;
+ * `refresh` bypasses it. Answers to a question the page has since moved on
+ * from are dropped.
+ */
+import { create, type StoreApi, type UseBoundStore } from 'zustand'
+
+import type {
+  DesktopBridge,
+  PullRequestListError,
+  PullRequestListInput,
+  PullRequestListResponse,
+  PullRequestListResult
+} from '@shared/contracts'
+import { ipcErrorMessage } from './projectsStore'
+
+type PullRequestsBridge = Pick<
+  DesktopBridge,
+  'listPullRequests' | 'refreshPullRequests' | 'openPullRequestUrl'
+>
+
+export interface PullRequestsState {
+  /** The question the page is asking now. */
+  readonly key: string | null
+  /** The last answer read, possibly for an earlier question. */
+  readonly result: PullRequestListResult | null
+  /** The question `result` answers. */
+  readonly resultKey: string | null
+  /** Why the last read failed; cleared by the next answer. */
+  readonly error: PullRequestListError | null
+  /** A foreground read for `key` is in flight. */
+  readonly loading: boolean
+  /** An explicit refresh is in flight. */
+  readonly refreshing: boolean
+  /** Reads the list (`background` reads show no loading state). */
+  load: (input: PullRequestListInput) => Promise<void>
+  /** Reads the list again, bypassing the cache. */
+  refresh: (input: PullRequestListInput) => Promise<void>
+  /** Opens a pull request on github.com in the default browser. */
+  openUrl: (url: string) => Promise<void>
+}
+
+const DESKTOP_ONLY = 'Pull requests are only available in the desktop app.'
+
+/** What makes two reads the same question; `background` only changes how it is asked. */
+export function pullRequestListKey(input: PullRequestListInput): string {
+  return JSON.stringify({
+    state: input.state,
+    involvement: input.involvement ?? 'all',
+    filters: input.filters ?? {},
+    projectId: input.projectId ?? null,
+    query: input.query ?? ''
+  })
+}
+
+export function createPullRequestsStore(
+  readBridge: () => Partial<PullRequestsBridge> | undefined
+): UseBoundStore<StoreApi<PullRequestsState>> {
+  let sequence = 0
+
+  return create<PullRequestsState>()((set, get) => {
+    const read = async (
+      input: PullRequestListInput,
+      call: (bridge: Partial<PullRequestsBridge>) => Promise<PullRequestListResponse> | undefined,
+      mode: 'load' | 'background' | 'refresh'
+    ): Promise<void> => {
+      const key = pullRequestListKey(input)
+      const ticket = ++sequence
+      set({
+        key,
+        ...(mode === 'load' ? { loading: true } : {}),
+        ...(mode === 'refresh' ? { refreshing: true } : {})
+      })
+      let response: PullRequestListResponse
+      try {
+        const bridge = readBridge()
+        const pending = bridge ? call(bridge) : undefined
+        response = pending
+          ? await pending
+          : { ok: false, error: { kind: 'failed', message: DESKTOP_ONLY } }
+      } catch (cause) {
+        console.error('Could not load pull requests.', cause)
+        response = { ok: false, error: { kind: 'failed', message: ipcErrorMessage(cause) } }
+      }
+      // A later question owns the page now; this answer is for one it left.
+      if (ticket !== sequence || get().key !== key) {
+        if (mode === 'refresh') set({ refreshing: false })
+        return
+      }
+      set({
+        loading: false,
+        refreshing: false,
+        ...(response.ok
+          ? { result: response.result, resultKey: key, error: null }
+          : { error: response.error })
+      })
+    }
+
+    return {
+      key: null,
+      result: null,
+      resultKey: null,
+      error: null,
+      loading: false,
+      refreshing: false,
+      load: (input) =>
+        read(
+          input,
+          (bridge) => bridge.listPullRequests?.(input),
+          input.background === true ? 'background' : 'load'
+        ),
+      refresh: (input) => read(input, (bridge) => bridge.refreshPullRequests?.(input), 'refresh'),
+      openUrl: async (url) => {
+        const open = readBridge()?.openPullRequestUrl
+        if (!open) throw new Error(DESKTOP_ONLY)
+        await open(url)
+      }
+    }
+  })
+}
+
+function readWindowBridge(): Partial<PullRequestsBridge> | undefined {
+  return typeof window === 'undefined'
+    ? undefined
+    : (window as Partial<Pick<Window, 'desktopBridge'>>).desktopBridge
+}
+
+export const usePullRequestsStore = createPullRequestsStore(readWindowBridge)

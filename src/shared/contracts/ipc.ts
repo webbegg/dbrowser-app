@@ -13,8 +13,11 @@ import type {
   CreateNewProjectResult,
   Project
 } from './project'
+import type { ProjectCloneSnapshot, ProjectCloneStartInput } from './projectClone'
 import type { ServerProvider } from './provider'
+import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
+import type { GitHubAuthStatus } from './sourceControl'
 
 export const IPC_CHANNELS = {
   getAppInfo: 'desktop:get-app-info',
@@ -32,8 +35,20 @@ export const IPC_CHANNELS = {
   openProject: 'desktop:open-project',
   revealProject: 'desktop:reveal-project',
   projectsChanged: 'desktop:projects-changed',
+  startProjectClone: 'desktop:start-project-clone',
+  cancelProjectClone: 'desktop:cancel-project-clone',
+  retryProjectClone: 'desktop:retry-project-clone',
+  dismissProjectClone: 'desktop:dismiss-project-clone',
+  listProjectClones: 'desktop:list-project-clones',
+  projectClonesChanged: 'desktop:project-clones-changed',
   browseFilesystem: 'desktop:browse-filesystem',
-  pickFolder: 'desktop:pick-folder'
+  pickFolder: 'desktop:pick-folder',
+  getGitHubAuthStatus: 'desktop:get-github-auth-status',
+  setGitHubToken: 'desktop:set-github-token',
+  clearGitHubToken: 'desktop:clear-github-token',
+  listPullRequests: 'desktop:list-pull-requests',
+  refreshPullRequests: 'desktop:refresh-pull-requests',
+  openPullRequestUrl: 'desktop:open-pull-request-url'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -93,8 +108,46 @@ export interface DesktopBridge {
   revealProject: (projectId: string) => Promise<void>
   /** Pushed after every project list change; returns the unsubscribe function. */
   onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
+  /**
+   * Validates a Git URL and its destination (`<parentPath>/<repo>`, which must
+   * not exist or be an empty directory) and starts cloning in the background;
+   * rejects before cloning when either is unusable. The project is added once
+   * the clone succeeds (the snapshot's `projectId`).
+   */
+  startProjectClone: (input: ProjectCloneStartInput) => Promise<ProjectCloneSnapshot>
+  /** Ends a running clone and removes its partial checkout; `false` when not running. */
+  cancelProjectClone: (cloneId: string) => Promise<boolean>
+  /** Re-runs a failed or cancelled clone with the same request; `false` otherwise. */
+  retryProjectClone: (cloneId: string) => Promise<boolean>
+  /** Forgets a clone that is not running; `false` otherwise. */
+  dismissProjectClone: (cloneId: string) => Promise<boolean>
+  /** Every tracked clone (running, recently done, failed or cancelled). */
+  listProjectClones: () => Promise<ProjectCloneSnapshot[]>
+  /** Pushed after every clone change (progress is throttled); returns the unsubscribe function. */
+  onProjectClonesChanged: (listener: (clones: ProjectCloneSnapshot[]) => void) => () => void
   /** Lists the child directories of a typed path for the add-project folder browser. */
   browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
   /** Opens the native folder picker; resolves `null` when cancelled. */
   pickFolder: (options?: PickFolderOptions) => Promise<string | null>
+  /**
+   * Where the GitHub credential comes from (Settings, `GH_TOKEN` /
+   * `GITHUB_TOKEN`, `gh auth token`) and whose account it is. Never the token.
+   */
+  getGitHubAuthStatus: () => Promise<GitHubAuthStatus>
+  /**
+   * Saves a GitHub token encrypted with the OS keychain (`safeStorage`);
+   * rejects when the OS offers no encryption. Resolves with the new status.
+   */
+  setGitHubToken: (token: string) => Promise<GitHubAuthStatus>
+  /** Removes the token saved in Settings; the environment and `gh` still apply. */
+  clearGitHubToken: () => Promise<GitHubAuthStatus>
+  /**
+   * Pull requests across every project's GitHub repository, from one search
+   * per hundred repositories. Answers within 30 s are served from a cache.
+   */
+  listPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
+  /** The same read, bypassing the cache. */
+  refreshPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
+  /** Opens a pull request in the default browser; only `https://github.com/` URLs. */
+  openPullRequestUrl: (url: string) => Promise<void>
 }

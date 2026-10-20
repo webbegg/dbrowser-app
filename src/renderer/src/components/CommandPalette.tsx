@@ -19,6 +19,11 @@
  * change: the location is asked every time) reuses the folder browser to pick
  * the parent folder, where Cmd/Ctrl+Enter creates the Git repository.
  *
+ * The Git URL source turns the input into a clone URL field (with a preview of
+ * the normalized URL and the folder git creates), then reuses the same parent
+ * folder browser; Cmd/Ctrl+Enter or "Clone here" starts the clone in the main
+ * process and closes the palette, and the clone toast shows its progress.
+ *
  * Built on the upstream palette's chrome, view model and keyboard handling;
  * its thread, file and content-search flows are not part of this shell.
  */
@@ -28,7 +33,8 @@ import {
   CornerLeftUpIcon,
   FolderGit2Icon,
   FolderIcon,
-  FolderPlusIcon
+  FolderPlusIcon,
+  LinkIcon
 } from 'lucide-react'
 import {
   useCallback,
@@ -53,6 +59,7 @@ import {
   getBrowseDirectoryPath,
   isExplicitRelativeProjectPath
 } from '@shared/projectPaths'
+import { useCloneStore } from '@renderer/cloneStore'
 import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
 import { useTheme } from '@renderer/hooks/useTheme'
 import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
@@ -114,6 +121,17 @@ import {
   type NewProjectFlow,
   type NewProjectKeyAction
 } from './addProject/newProject.logic'
+import {
+  GIT_URL_CLONE_LABEL,
+  GIT_URL_PLACEHOLDER,
+  backFromGitUrlDestination,
+  continueGitUrl,
+  getGitUrlDestinationPreview,
+  getGitUrlInputState,
+  resolveGitUrlKeyAction,
+  type GitUrlFlow,
+  type GitUrlKeyAction
+} from './addProject/gitUrl.logic'
 import { Button } from './ui/button'
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from './ui/command'
 import { Kbd, KbdGroup } from './ui/kbd'
@@ -211,6 +229,7 @@ function OpenCommandPaletteDialog(props: {
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
   const addProjectToList = useProjectsStore((state) => state.addProject)
   const createNewProjectInList = useProjectsStore((state) => state.createNewProject)
+  const startClone = useCloneStore((state) => state.start)
   const currentProjectId = useParams({
     strict: false,
     select: (params) => params.projectId ?? null
@@ -240,6 +259,12 @@ function OpenCommandPaletteDialog(props: {
   const [newProjectFlow, setNewProjectFlow] = useState<NewProjectFlow | null>(null)
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false)
   const newProjectSubmittingRef = useRef(false)
+  // The Git URL steps, while its view is on top of the stack.
+  const [gitUrlFlow, setGitUrlFlow] = useState<GitUrlFlow | null>(null)
+  const [isStartingClone, setIsStartingClone] = useState(false)
+  const cloneSubmittingRef = useRef(false)
+  // Why the last "Clone here" was refused (destination not empty, ...), shown inline.
+  const [cloneError, setCloneError] = useState<string | null>(null)
   const [query, setQuery] = useState(openIntent?.kind === 'search' ? openIntent.query : '')
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null)
 
@@ -305,6 +330,16 @@ function OpenCommandPaletteDialog(props: {
     })
   }, [pushPaletteView])
 
+  // The Git URL source: the input becomes a clone URL field (step 1).
+  const startGitUrl = useCallback((): void => {
+    setGitUrlFlow({ step: 'url' })
+    setCloneError(null)
+    pushPaletteView({
+      addonIcon: <LinkIcon className={ADDON_ICON_CLASS} />,
+      groups: []
+    })
+  }, [pushPaletteView])
+
   const openProject = useCallback(
     async (project: Pick<Project, 'id'>): Promise<void> => {
       await navigate({ to: '/projects/$projectId', params: { projectId: project.id } })
@@ -316,7 +351,11 @@ function OpenCommandPaletteDialog(props: {
     () => ({
       addProject: {
         ...(canBrowseFilesystem
-          ? { onNewProject: startNewProject, onLocalFolder: startAddProjectBrowse }
+          ? {
+              onNewProject: startNewProject,
+              onLocalFolder: startAddProjectBrowse,
+              onGitUrl: startGitUrl
+            }
           : {}),
         onSetupProvider: () => {
           setOpen(false)
@@ -340,6 +379,7 @@ function OpenCommandPaletteDialog(props: {
       setAppearanceMode,
       setOpen,
       startAddProjectBrowse,
+      startGitUrl,
       startNewProject,
       toggleRightPanel
     ]
@@ -376,10 +416,15 @@ function OpenCommandPaletteDialog(props: {
     () => getFilesystemBrowsePath(query, platform, canBrowseFilesystem),
     [canBrowseFilesystem, platform, query]
   )
-  // A project name that looks like a path ("~/x") is still just a name.
   const isNewProjectNameStep = newProjectFlow?.step === 'name'
   const isNewProjectLocationStep = newProjectFlow?.step === 'location'
-  const isBrowsing = !isNewProjectNameStep && browsePath.isBrowsing
+  const isGitUrlStep = gitUrlFlow?.step === 'url'
+  const isGitUrlDestinationStep = gitUrlFlow?.step === 'destination'
+  // A project name or a clone URL that looks like a path ("~/x") is still just text.
+  const isTextStep = isNewProjectNameStep || isGitUrlStep
+  // New project and Git URL pick a parent folder with the folder browser.
+  const isParentFolderStep = isNewProjectLocationStep || isGitUrlDestinationStep
+  const isBrowsing = !isTextStep && browsePath.isBrowsing
   const mode = getCommandPaletteMode({ currentView, isBrowsing })
   const isSubmenu = mode === 'submenu' || mode === 'submenu-browse'
   const isActionsOnly = query.startsWith('>')
@@ -410,6 +455,8 @@ function OpenCommandPaletteDialog(props: {
   function popView(): void {
     browseNavigation.invalidate()
     setNewProjectFlow(null)
+    setGitUrlFlow(null)
+    setCloneError(null)
     setViewStack((previousViews) => previousViews.slice(0, -1))
     setHighlightedItemValue(null)
     setQuery('')
@@ -425,13 +472,29 @@ function OpenCommandPaletteDialog(props: {
     setQuery(transition.query)
   }
 
+  /** Git URL, destination step → URL step, with the typed URL back in the input. */
+  function backToGitUrl(): void {
+    if (gitUrlFlow?.step !== 'destination') return
+    const transition = backFromGitUrlDestination(gitUrlFlow)
+    browseNavigation.invalidate()
+    setGitUrlFlow(transition.flow)
+    setCloneError(null)
+    setHighlightedItemValue(null)
+    setQuery(transition.query)
+  }
+
   function handleQueryChange(nextQuery: string, reason: string): void {
     // Pressing a row would otherwise copy its value into the input.
     if (reason === 'item-press') return
     browseNavigation.invalidate()
     setHighlightedItemValue(null)
+    setCloneError(null)
     if (nextQuery === '' && isNewProjectLocationStep) {
       backToNewProjectName()
+      return
+    }
+    if (nextQuery === '' && isGitUrlDestinationStep) {
+      backToGitUrl()
       return
     }
     setQuery(nextQuery)
@@ -440,17 +503,23 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
+  /** Where the parent folder step starts: `~/projects/` (listed first), or `~/`. */
+  async function loadDefaultParentQuery(): Promise<string> {
+    const defaultDirectory = getBrowseDirectoryPath(NEW_PROJECT_DEFAULT_PARENT_QUERY)
+    await prefetchBrowsePath(defaultDirectory)
+    const listed = browseCache.read(browseInputFor(defaultDirectory))?.status === 'success'
+    const parentQuery = chooseNewProjectParentQuery(listed)
+    if (!listed) await prefetchBrowsePath(getBrowseDirectoryPath(parentQuery))
+    return parentQuery
+  }
+
   /** New project, name step → location step, browsing `~/projects/` (or `~/`). */
   async function continueToNewProjectLocation(): Promise<void> {
     if (newProjectFlow?.step !== 'name') return
     let parentQuery = NEW_PROJECT_DEFAULT_PARENT_QUERY
     await browseNavigation.run(
       async () => {
-        const defaultDirectory = getBrowseDirectoryPath(NEW_PROJECT_DEFAULT_PARENT_QUERY)
-        await prefetchBrowsePath(defaultDirectory)
-        const listed = browseCache.read(browseInputFor(defaultDirectory))?.status === 'success'
-        parentQuery = chooseNewProjectParentQuery(listed)
-        if (!listed) await prefetchBrowsePath(getBrowseDirectoryPath(parentQuery))
+        parentQuery = await loadDefaultParentQuery()
       },
       () => {
         const transition = continueNewProject(newProjectFlow, query, parentQuery)
@@ -461,6 +530,48 @@ function OpenCommandPaletteDialog(props: {
         setBrowseGeneration((generation) => generation + 1)
       }
     )
+  }
+
+  /** Git URL, URL step → destination step, browsing `~/projects/` (or `~/`). */
+  async function continueToGitUrlDestination(): Promise<void> {
+    if (gitUrlFlow?.step !== 'url') return
+    let parentQuery = NEW_PROJECT_DEFAULT_PARENT_QUERY
+    await browseNavigation.run(
+      async () => {
+        parentQuery = await loadDefaultParentQuery()
+      },
+      () => {
+        const transition = continueGitUrl(gitUrlFlow, query, parentQuery)
+        if (transition === null) return
+        setGitUrlFlow(transition.flow)
+        setCloneError(null)
+        setHighlightedItemValue(null)
+        setQuery(transition.query)
+        setBrowseGeneration((generation) => generation + 1)
+      }
+    )
+  }
+
+  /** Starts the clone into `<parent>/<repo>`; a refusal stays inline, progress goes to a toast. */
+  async function handleStartClone(rawParentPath: string): Promise<void> {
+    if (gitUrlFlow?.step !== 'destination' || cloneSubmittingRef.current) return
+    const checked = checkAddProjectPath(rawParentPath, { platform, currentProjectCwd })
+    if (!checked.ok) {
+      if (checked.error) setCloneError(checked.error)
+      return
+    }
+    cloneSubmittingRef.current = true
+    setIsStartingClone(true)
+    setCloneError(null)
+    try {
+      await startClone({ remoteUrl: gitUrlFlow.remoteUrl, parentPath: checked.path })
+      setOpen(false)
+    } catch (cause) {
+      setCloneError(ipcErrorMessage(cause))
+    } finally {
+      cloneSubmittingRef.current = false
+      setIsStartingClone(false)
+    }
   }
 
   async function handleCreateNewProject(rawParentPath: string): Promise<void> {
@@ -654,9 +765,11 @@ function OpenCommandPaletteDialog(props: {
     if (!pickedPath) {
       return
     }
-    // In the New project location step the picked folder is the parent.
+    // In the New project and Git URL parent steps the picked folder is the parent.
     if (isNewProjectLocationStep) {
       await handleCreateNewProject(pickedPath)
+    } else if (isGitUrlDestinationStep) {
+      await handleStartClone(pickedPath)
     } else {
       await handleAddProject(pickedPath)
     }
@@ -732,6 +845,29 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
+  function runGitUrlKeyAction(action: GitUrlKeyAction): void {
+    switch (action.kind) {
+      case 'continue':
+        void continueToGitUrlDestination()
+        return
+      case 'exit':
+        popView()
+        return
+      case 'back':
+        backToGitUrl()
+        return
+      case 'clone':
+        void handleStartClone(action.parentPath)
+        return
+      case 'open':
+      case 'up':
+        runLocalFolderKeyAction(action)
+        return
+      case 'none':
+        return
+    }
+  }
+
   function handleKeyDown(event: BaseUIKeyboardEvent): void {
     const isComposing = event.nativeEvent.isComposing || event.keyCode === 229
     const otherModifier =
@@ -756,6 +892,29 @@ function OpenCommandPaletteDialog(props: {
         event.preventDefault()
         event.stopPropagation()
         runNewProjectKeyAction(action)
+        return
+      }
+    }
+
+    // Git URL: Enter continues from a valid URL; in the destination step Enter
+    // browses and the primary modifier + Enter clones into `<parent>/<repo>`.
+    if (gitUrlFlow !== null && !isComposing) {
+      const action = resolveGitUrlKeyAction({
+        flow: gitUrlFlow,
+        key: event.key,
+        primaryModifier: isPrimaryModifierPressed(event),
+        otherModifier,
+        query,
+        canSubmitBrowsePath: submitState.canSubmitBrowsePath,
+        highlightedRow: highlightedBrowseRow,
+        exactEntry: exactBrowseEntry,
+        typedPath: resolvedAddProjectPath
+      })
+      if (action !== null) {
+        event.preventBaseUIHandler?.()
+        event.preventDefault()
+        event.stopPropagation()
+        runGitUrlKeyAction(action)
         return
       }
     }
@@ -808,25 +967,32 @@ function OpenCommandPaletteDialog(props: {
   }
 
   const newProjectNameState = getNewProjectNameState(query)
+  const gitUrlInputState = getGitUrlInputState(query)
   const browseSubmit = isNewProjectLocationStep
     ? {
         label: isCreatingNewProject ? 'Creating' : NEW_PROJECT_CREATE_LABEL,
         disabled: relativePathNeedsActiveProject || isCreatingNewProject,
         run: () => handleCreateNewProject(browseAddPath)
       }
-    : {
-        label: 'Add',
-        disabled: relativePathNeedsActiveProject,
-        run: () => handleAddProject(browseAddPath)
-      }
+    : isGitUrlDestinationStep
+      ? {
+          label: isStartingClone ? 'Cloning' : GIT_URL_CLONE_LABEL,
+          disabled: relativePathNeedsActiveProject || isStartingClone,
+          run: () => handleStartClone(browseAddPath)
+        }
+      : {
+          label: 'Add',
+          disabled: relativePathNeedsActiveProject,
+          run: () => handleAddProject(browseAddPath)
+        }
 
-  const inputAccessory = isNewProjectNameStep ? (
+  const inputAccessory = isTextStep ? (
     <InputAccessoryButton
       label="Continue"
       shortcutLabel="Enter"
-      disabled={!newProjectNameState.canContinue}
+      disabled={isGitUrlStep ? !gitUrlInputState.canContinue : !newProjectNameState.canContinue}
       onClick={() => {
-        void continueToNewProjectLocation()
+        void (isGitUrlStep ? continueToGitUrlDestination() : continueToNewProjectLocation())
       }}
     />
   ) : isBrowsing ? (
@@ -858,21 +1024,36 @@ function OpenCommandPaletteDialog(props: {
       ? 'Folder does not exist.'
       : isNewProjectLocationStep
         ? `No folders here. Press ${submitState.addShortcutLabel} to create the project here.`
-        : isBrowsing
-          ? `No matching folders. Press ${submitState.addShortcutLabel} to add the typed path as a project.`
-          : undefined
+        : isGitUrlDestinationStep
+          ? `No folders here. Press ${submitState.addShortcutLabel} to clone here.`
+          : isBrowsing
+            ? `No matching folders. Press ${submitState.addShortcutLabel} to add the typed path as a project.`
+            : undefined
 
-  const newProjectPreview = isNewProjectNameStep
+  const sourcePreview: {
+    readonly previewTitle: string
+    readonly previewDescription: string
+    readonly isError?: boolean
+  } | null = isNewProjectNameStep
     ? newProjectNameState
     : newProjectFlow?.step === 'location'
       ? getNewProjectLocationPreview({ name: newProjectFlow.name, parentPath: browseAddPath })
-      : null
+      : isGitUrlStep
+        ? gitUrlInputState
+        : gitUrlFlow?.step === 'destination'
+          ? getGitUrlDestinationPreview({ flow: gitUrlFlow, parentPath: browseAddPath })
+          : null
+  const SourcePreviewIcon = gitUrlFlow !== null ? LinkIcon : FolderGit2Icon
 
   const footerSecondaryAction =
     isBrowsing && submitState.footerAddLabel !== undefined
       ? {
           shortcutLabel: submitState.addShortcutLabel,
-          label: isNewProjectLocationStep ? NEW_PROJECT_CREATE_LABEL : submitState.footerAddLabel
+          label: isNewProjectLocationStep
+            ? NEW_PROJECT_CREATE_LABEL
+            : isGitUrlDestinationStep
+              ? GIT_URL_CLONE_LABEL
+              : submitState.footerAddLabel
         }
       : undefined
 
@@ -880,19 +1061,13 @@ function OpenCommandPaletteDialog(props: {
     <CommandPaletteContent
       // Remounting when folder rows appear or vanish resets Base UI's highlight,
       // so `..` (listed last) never inherits the auto-highlight.
-      key={`${viewStack.length}-${newProjectFlow?.step ?? 'none'}-${browseGeneration}-${isBrowsing}-${hasBrowseFolderRows}`}
+      key={`${viewStack.length}-${newProjectFlow?.step ?? 'none'}-${gitUrlFlow?.step ?? 'none'}-${browseGeneration}-${isBrowsing}-${hasBrowseFolderRows}`}
       aria-label="Command palette"
       autoHighlight={
-        isNewProjectNameStep
-          ? false
-          : isBrowsing
-            ? hasBrowseFolderRows
-              ? 'always'
-              : false
-            : 'always'
+        isTextStep ? false : isBrowsing ? (hasBrowseFolderRows ? 'always' : false) : 'always'
       }
       footerActionLabel={
-        isNewProjectNameStep ? 'Continue' : isBrowsing ? submitState.footerActionLabel : 'Select'
+        isTextStep ? 'Continue' : isBrowsing ? submitState.footerActionLabel : 'Select'
       }
       {...(footerSecondaryAction ? { footerSecondaryAction } : {})}
       footerTrailing={footerTrailing}
@@ -900,16 +1075,18 @@ function OpenCommandPaletteDialog(props: {
       inputProps={{
         // The submit button is absolutely positioned over the field, so the
         // inner input must reserve enough room for the full action label.
-        ...(isBrowsing || isNewProjectNameStep
+        ...(isBrowsing || isTextStep
           ? {
               className: browseInputEndPaddingClass({
-                wideSubmitLabel: isNewProjectLocationStep
+                wideSubmitLabel: isParentFolderStep
               })
             }
           : {}),
         placeholder: isNewProjectNameStep
           ? NEW_PROJECT_NAME_PLACEHOLDER
-          : getCommandPaletteInputPlaceholder(mode),
+          : isGitUrlStep
+            ? GIT_URL_PLACEHOLDER
+            : getCommandPaletteInputPlaceholder(mode),
         ...(isSubmenu
           ? {
               startAddon: (
@@ -917,7 +1094,13 @@ function OpenCommandPaletteDialog(props: {
                   type="button"
                   className="flex cursor-pointer items-center"
                   aria-label="Back"
-                  onClick={isNewProjectLocationStep ? backToNewProjectName : popView}
+                  onClick={
+                    isNewProjectLocationStep
+                      ? backToNewProjectName
+                      : isGitUrlDestinationStep
+                        ? backToGitUrl
+                        : popView
+                  }
                 >
                   <ArrowLeftIcon />
                 </button>
@@ -936,19 +1119,28 @@ function OpenCommandPaletteDialog(props: {
       showBackHint={isSubmenu}
       value={query}
     >
-      {newProjectPreview !== null ? (
+      {sourcePreview !== null ? (
         <div className="p-2 pb-0">
           <div className="flex min-h-8 items-center gap-2 rounded-sm px-2 py-1.5">
-            <FolderGit2Icon className={ITEM_ICON_CLASS} />
+            <SourcePreviewIcon className={ITEM_ICON_CLASS} />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-foreground text-sm">
-                {newProjectPreview.previewTitle}
-              </span>
-              <span className="truncate text-muted-foreground/85 text-xs">
-                {newProjectPreview.previewDescription}
+              <span className="truncate text-foreground text-sm">{sourcePreview.previewTitle}</span>
+              <span
+                className={
+                  sourcePreview.isError
+                    ? 'truncate text-destructive-foreground text-xs'
+                    : 'truncate text-muted-foreground/85 text-xs'
+                }
+              >
+                {sourcePreview.previewDescription}
               </span>
             </span>
           </div>
+          {cloneError !== null ? (
+            <p role="alert" className="px-2 pb-1.5 text-destructive-foreground text-xs">
+              {cloneError}
+            </p>
+          ) : null}
         </div>
       ) : null}
       {isBrowsePending && browseResult === null ? (
@@ -956,7 +1148,7 @@ function OpenCommandPaletteDialog(props: {
           Loading folders...
         </div>
       ) : null}
-      {isNewProjectNameStep ? null : (
+      {isTextStep ? null : (
         <CommandPaletteResults
           groups={displayedGroups}
           highlightedItemValue={displayedHighlightedValue}

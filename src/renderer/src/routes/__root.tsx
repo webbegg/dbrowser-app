@@ -2,7 +2,8 @@
 /**
  * The root route composes the app shell the same way upstream does: the
  * command palette wraps the sidebar layout, which wraps the routed page. The
- * toast provider is mounted once, around everything. The first-run gate
+ * toast provider is mounted once, around everything, with the clone toasts
+ * (Git URL clones keep reporting while the palette is closed). The first-run gate
  * holds everything back until settings load; `/welcome` renders outside the
  * shell.
  */
@@ -20,6 +21,7 @@ import { CommandPalette } from '@renderer/components/CommandPalette'
 import { GlobalShortcuts } from '@renderer/components/GlobalShortcuts'
 import { FirstRunGate } from '@renderer/components/onboarding/FirstRunGate'
 import { PendingAddProjectOpener } from '@renderer/components/onboarding/PendingAddProjectOpener'
+import { ProjectCloneToastCoordinator } from '@renderer/components/projectClone/ProjectCloneToastCoordinator'
 import { ProjectsSidebar } from '@renderer/components/ProjectsSidebar'
 import { RightPanel } from '@renderer/components/RightPanel'
 import { ToastProvider } from '@renderer/components/ui/toast'
@@ -34,6 +36,7 @@ function RootRouteView(): React.JSX.Element {
   const isWelcome = useLocation({ select: (location) => location.pathname === WELCOME_PATH })
   return (
     <ToastProvider>
+      <ProjectCloneToastCoordinator />
       <FirstRunGate>
         {isWelcome ? (
           <Outlet />

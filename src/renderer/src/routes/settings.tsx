@@ -1,12 +1,22 @@
 import { createFileRoute } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { AgentsSettings } from '@renderer/components/settings/AgentsSettings'
 import { AppearanceSettings } from '@renderer/components/settings/AppearanceSettings'
 import { OpenSourceLicenses } from '@renderer/components/settings/OpenSourceLicenses'
+import { SourceControlSettings } from '@renderer/components/settings/SourceControlSettings'
+
+/** `section` scrolls one section into view, e.g. from the pull requests' "Connect GitHub". */
+export interface SettingsSearch {
+  readonly section?: string
+}
 
 export const Route = createFileRoute('/settings')({
+  validateSearch: (raw: Record<string, unknown>): SettingsSearch =>
+    typeof raw.section === 'string' && /^[a-z-]{1,40}$/.test(raw.section)
+      ? { section: raw.section }
+      : {},
   component: SettingsRoute
 })
 
@@ -35,6 +45,10 @@ function SettingsSection({
 }
 
 function SettingsRoute(): React.JSX.Element {
+  const { section } = Route.useSearch()
+  useEffect(() => {
+    if (section) document.getElementById(section)?.scrollIntoView({ block: 'start' })
+  }, [section])
   return (
     <WorkspacePage title="Settings">
       <SettingsSection id="appearance" title="Appearance">
@@ -46,6 +60,13 @@ function SettingsRoute(): React.JSX.Element {
         description="Coding agents dbrowser can work with."
       >
         <AgentsSettings />
+      </SettingsSection>
+      <SettingsSection
+        id="source-control"
+        title="Source control"
+        description="Where the Pull Requests list reads from."
+      >
+        <SourceControlSettings />
       </SettingsSection>
       <SettingsSection
         id="open-source-licenses"
