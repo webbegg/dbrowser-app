@@ -13,8 +13,9 @@ import type {
 } from './types'
 
 /**
- * Context identifiers a `when` clause can read. Surfaces that do not exist yet
- * (terminal, preview) are always false until their phases land.
+ * Context identifiers a `when` clause can read. Each caller sets the ones it
+ * knows (the terminal sets `terminalFocus`, the app shortcuts `previewFocus`);
+ * the rest are false.
  */
 export interface ShortcutMatchContext {
   terminalFocus: boolean

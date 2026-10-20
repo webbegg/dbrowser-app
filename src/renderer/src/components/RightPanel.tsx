@@ -1,44 +1,89 @@
 /**
- * The workspace's right panel and its titlebar toggle. The panel is a
- * placeholder until the preview, terminal and pull-request surfaces land; the
- * store already tracks which of them is active.
+ * The workspace's right panel and its titlebar toggle. The panel belongs to
+ * the project being viewed: each project remembers whether it is open and
+ * which tab it shows (`rightPanelStore`), and the Environment tab holds the
+ * project's `.env*` files, overrides and secrets. Pages that are not a
+ * project (home, settings, pull requests) have no panel, so the toggle is
+ * disabled there, as upstream disables it without an active project.
+ *
+ * The panel sits beside the routed page, so opening it narrows the page and
+ * the browser slot with it (the slot is measured; the guest never covers the
+ * panel). Closing it unmounts its content, as the earlier Environment sheet
+ * did: unsaved drafts and revealed secrets are dropped.
  */
-import { PanelRightIcon } from 'lucide-react'
+import { useParams } from '@tanstack/react-router'
 
 import { DEFAULT_RESOLVED_KEYBINDINGS, shortcutLabelForCommand } from '@shared/keybindings'
-import { isElectron } from '@renderer/lib/env'
-import { cn } from '@renderer/lib/utils'
-import { useRightPanelStore, type RightPanelKind } from '@renderer/rightPanelStore'
+import { useProjectsStore } from '@renderer/projectsStore'
+import {
+  selectProjectRightPanel,
+  useRightPanelStore,
+  type RightPanelKind
+} from '@renderer/rightPanelStore'
+import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
 import { PanelLayoutControls } from './PanelLayoutControls'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './ui/empty'
+import { RightPanelTabs } from './RightPanelTabs'
+import { EnvironmentSection } from './projectEnv/EnvironmentSection'
 
-const RIGHT_PANEL_TITLES: Record<RightPanelKind, string> = {
-  preview: 'Preview',
-  terminal: 'Terminal',
-  'pull-request': 'Pull request'
+/** The project whose panel the window shows, or `null` off a (known) project page. */
+function useRightPanelProjectId(): string | null {
+  const routeProjectId = useParams({
+    strict: false,
+    select: (params) => params.projectId ?? null
+  })
+  const projects = useProjectsStore((state) => state.projects)
+  return rightPanelProjectId(routeProjectId, projects)
 }
 
-/** The titlebar toggle every workspace page shows at its trailing edge. */
-export function RightPanelToggle(): React.JSX.Element {
-  const isOpen = useRightPanelStore((state) => state.isOpen)
-  const toggleVisibility = useRightPanelStore((state) => state.toggleVisibility)
+/**
+ * The titlebar toggle every workspace page shows at its trailing edge; it
+ * opens `projectId`'s panel on its last tab, and is disabled without one.
+ */
+export function RightPanelToggle({ projectId }: { projectId: string | null }): React.JSX.Element {
+  const isOpen = useRightPanelStore(
+    (state) => projectId !== null && selectProjectRightPanel(state, projectId).isOpen
+  )
+  const toggle = useRightPanelStore((state) => state.toggle)
   return (
     <PanelLayoutControls
-      rightPanelAvailable
+      rightPanelAvailable={projectId !== null}
       rightPanelOpen={isOpen}
       rightPanelShortcutLabel={shortcutLabelForCommand(
         DEFAULT_RESOLVED_KEYBINDINGS,
         'rightPanel.toggle'
       )}
-      onToggleRightPanel={toggleVisibility}
+      rightPanelUnavailableLabel="Open a project to use the right panel"
+      onToggleRightPanel={() => {
+        if (projectId !== null) toggle(projectId)
+      }}
     />
   )
 }
 
+function RightPanelContent({
+  kind,
+  projectId
+}: {
+  kind: RightPanelKind
+  projectId: string
+}): React.JSX.Element {
+  switch (kind) {
+    case 'environment':
+      return (
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-4">
+          <EnvironmentSection projectId={projectId} />
+        </div>
+      )
+  }
+}
+
 export function RightPanel(): React.JSX.Element | null {
-  const isOpen = useRightPanelStore((state) => state.isOpen)
-  const activeKind = useRightPanelStore((state) => state.activeKind)
-  if (!isOpen) return null
+  const projectId = useRightPanelProjectId()
+  const panel = useRightPanelStore((state) =>
+    projectId === null ? null : selectProjectRightPanel(state, projectId)
+  )
+  const open = useRightPanelStore((state) => state.open)
+  if (projectId === null || !panel?.isOpen) return null
 
   return (
     <aside
@@ -46,27 +91,10 @@ export function RightPanel(): React.JSX.Element | null {
       className="flex h-dvh w-[min(28rem,40vw)] shrink-0 flex-col border-l border-border bg-background"
       data-right-panel=""
     >
-      {/* The panel owns the window's trailing corner, so it reserves the
-          Windows/Linux controls overlay instead of the page header. */}
-      <div
-        className={cn(
-          'flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 px-3 text-sm font-medium wco:pr-(--workspace-native-controls-inset)',
-          isElectron && 'drag-region'
-        )}
-      >
-        {activeKind ? RIGHT_PANEL_TITLES[activeKind] : 'Panel'}
-      </div>
-      <Empty className="flex-1">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <PanelRightIcon />
-          </EmptyMedia>
-          <EmptyTitle>Nothing open yet</EmptyTitle>
-          <EmptyDescription>
-            Previews, terminals and pull requests open here once a project is running.
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <RightPanelTabs activeKind={panel.activeKind} onSelectKind={(kind) => open(projectId, kind)}>
+        {/* Keyed so a project's drafts never show on another project. */}
+        <RightPanelContent key={projectId} kind={panel.activeKind} projectId={projectId} />
+      </RightPanelTabs>
     </aside>
   )
 }

@@ -3,6 +3,9 @@ import {
   IPC_CHANNELS,
   type DesktopBridge,
   type DevServerEvent,
+  type LocalServersSnapshot,
+  type PreviewShortcutEvent,
+  type PreviewState,
   type Project,
   type ProjectCloneSnapshot,
   type TerminalEvent
@@ -99,7 +102,48 @@ const bridge: DesktopBridge = {
   setProjectEnvOverrides: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetOverrides, input),
   setProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetSecret, input),
   deleteProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvDeleteSecret, input),
-  revealProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvRevealSecret, input)
+  revealProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvRevealSecret, input),
+  registerPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewRegisterWebview, input),
+  getPreviewState: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGetState, input),
+  getPreviewPartition: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewPartition, input),
+  navigatePreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewNavigate, input),
+  goBackPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoBack, input),
+  goForwardPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoForward, input),
+  reloadPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewRefresh, input),
+  hardReloadPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewHardReload, input),
+  zoomInPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewZoomIn, input),
+  zoomOutPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewZoomOut, input),
+  resetPreviewZoom: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewResetZoom, input),
+  openPreviewDevTools: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewOpenDevTools, input),
+  onPreviewState: (listener) => {
+    const handler = (_event: IpcRendererEvent, state: PreviewState): void => {
+      listener(state)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewStateChange, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewStateChange, handler)
+    }
+  },
+  onPreviewShortcut: (listener) => {
+    const handler = (_event: IpcRendererEvent, shortcut: PreviewShortcutEvent): void => {
+      listener(shortcut)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewShortcut, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewShortcut, handler)
+    }
+  },
+  retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),
+  releaseLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRelease),
+  onLocalServers: (listener) => {
+    const handler = (_event: IpcRendererEvent, snapshot: LocalServersSnapshot): void => {
+      listener(snapshot)
+    }
+    ipcRenderer.on(IPC_CHANNELS.localServersChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.localServersChanged, handler)
+    }
+  }
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context
