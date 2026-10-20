@@ -14,7 +14,11 @@
  *   and after every navigation) and detached DevTools;
  * - forwards the app's shortcuts out of a focused guest: keystrokes in a
  *   `<webview>` never reach the host window, so a key down that resolves to
- *   an app command is swallowed and the command is pushed to the host.
+ *   an app command (the browser's own, such as `preview.refresh`, included)
+ *   is swallowed and the command is pushed to the host, so Cmd/Ctrl+R in a
+ *   page reloads the page. The application menu's other View chords (Force
+ *   Reload, zoom, DevTools) are kept off the app while a page has the
+ *   keyboard (`isPreviewViewMenuShortcut`).
  *
  * T1's `webviewSecurity` stays the security boundary (attach gate, guest
  * hardening, `window.open`); this service only drives guests that passed it.
@@ -36,7 +40,7 @@ import {
   type PreviewState
 } from '@shared/contracts/preview'
 import type { ResolvedKeybindingsConfig } from '@shared/keybindings'
-import { forwardedShortcutCommand } from './previewShortcuts'
+import { forwardedShortcutCommand, isPreviewViewMenuShortcut } from './previewShortcuts'
 import { isHttpUrl, previewPartitionFor } from './webviewSecurity'
 
 export type PreviewServiceErrorCode =
@@ -114,6 +118,11 @@ export interface PreviewService {
   register(input: PreviewRegisterInput, host: WebContents): Promise<PreviewState>
   /** The project's current state (detached when no guest is registered). */
   getState(input: PreviewProjectInput): PreviewState
+  /**
+   * The partition the project's `<webview>` must use. Main mints the name
+   * (hashing needs Node); rejects with `UNKNOWN_PROJECT` for other ids.
+   */
+  partition(input: PreviewProjectInput): string
   /** Loads an http(s) URL; the current URL is reloaded instead. A failed load is pushed, not thrown. */
   navigate(input: PreviewNavigateInput): Promise<PreviewState>
   goBack(input: PreviewProjectInput): Promise<PreviewState>
@@ -293,6 +302,10 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
     }
     const beforeInput = (event: Event, input: Input): void => {
       if (!current()) return
+      // The menu's View chords act on the app window: keep them off it.
+      if (input.type === 'keyDown') {
+        contents.setIgnoreMenuShortcuts(isPreviewViewMenuShortcut(input, options.platform))
+      }
       const command = forwardedShortcutCommand(input, options)
       if (command === null) return
       event.preventDefault()
@@ -377,6 +390,13 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
     },
 
     getState: ({ projectId }) => stateOf(projectId, requireKnown(projectId)),
+
+    partition: ({ projectId }) => {
+      if (!options.isKnownProject(projectId)) {
+        throw new PreviewServiceError('UNKNOWN_PROJECT', 'Unknown project.')
+      }
+      return previewPartitionFor(projectId)
+    },
 
     navigate: async ({ projectId, url }) => {
       if (!isHttpUrl(url)) {

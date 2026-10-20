@@ -24,6 +24,9 @@ class FakeBridge implements PreviewBridge {
 
   registerPreview = vi.fn<PreviewBridge['registerPreview']>(async () => this.current)
   getPreviewState = vi.fn<PreviewBridge['getPreviewState']>(async () => this.current)
+  getPreviewPartition = vi.fn<PreviewBridge['getPreviewPartition']>(
+    async () => 'persist:dbrowser-preview-0123456789abcdef'
+  )
   navigatePreview = vi.fn<PreviewBridge['navigatePreview']>(async () => this.current)
   goBackPreview = vi.fn<PreviewBridge['goBackPreview']>(async () => this.current)
   goForwardPreview = vi.fn<PreviewBridge['goForwardPreview']>(async () => this.current)
@@ -101,6 +104,31 @@ describe('previewStore', () => {
     await store.getState().registerPreview('project-1', 7)
     expect(store.getState().projects['project-1']?.error).toBeNull()
     warn.mockRestore()
+  })
+
+  it('reads the partition main minted for a project', async () => {
+    const store = createPreviewStore(() => bridge)
+    await expect(store.getState().loadPartition('project-1')).resolves.toBe(
+      'persist:dbrowser-preview-0123456789abcdef'
+    )
+    expect(bridge.getPreviewPartition).toHaveBeenCalledWith({ projectId: 'project-1' })
+    expect(store.getState().projects['project-1']?.error ?? null).toBeNull()
+  })
+
+  it('refuses a partition that is not a preview partition, keeping the error', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const store = createPreviewStore(() => bridge)
+    bridge.getPreviewPartition.mockResolvedValueOnce('persist:other')
+    await expect(store.getState().loadPartition('project-1')).resolves.toBeNull()
+    expect(store.getState().projects['project-1']?.error).toBe(
+      'The browser received an invalid partition.'
+    )
+
+    bridge.getPreviewPartition.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'desktop:preview-partition': Error: Unknown project.")
+    )
+    await expect(store.getState().loadPartition('project-1')).resolves.toBeNull()
+    expect(store.getState().projects['project-1']?.error).toBe('Unknown project.')
   })
 
   it('keeps a pushed state newer than an answer still in flight', async () => {

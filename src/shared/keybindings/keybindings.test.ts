@@ -464,6 +464,57 @@ describe('resolveShortcutCommand', () => {
     )
   })
 
+  it('binds the browser commands only while the browser has focus', () => {
+    const cases: Array<[Partial<ShortcutEventLike>, KeybindingCommand]> = [
+      [{ key: 'r', code: 'KeyR' }, 'preview.refresh'],
+      [{ key: 'l', code: 'KeyL' }, 'preview.focusUrl'],
+      [{ key: '=', code: 'Equal' }, 'preview.zoomIn'],
+      [{ key: '-', code: 'Minus' }, 'preview.zoomOut'],
+      [{ key: '0', code: 'Digit0' }, 'preview.resetZoom'],
+      [{ key: 'ˆ', code: 'KeyI', altKey: true }, 'preview.devtools']
+    ]
+    for (const [overrides, command] of cases) {
+      const chord = event({ metaKey: true, ...overrides })
+      assert.strictEqual(
+        resolveShortcutCommand(chord, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform: 'MacIntel',
+          context: { previewFocus: true }
+        }),
+        command
+      )
+      assert.isNull(
+        resolveShortcutCommand(chord, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' })
+      )
+    }
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: 'r', code: 'KeyR', ctrlKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        { platform: 'Win32', context: { previewFocus: true } }
+      ),
+      'preview.refresh'
+    )
+    // The `mod++` alias (a layout with an unshifted plus key).
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: '+', code: 'BracketRight', ctrlKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        { platform: 'Linux', context: { previewFocus: true } }
+      ),
+      'preview.zoomIn'
+    )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'preview.zoomIn', {
+        platform: 'MacIntel',
+        context: { previewFocus: true }
+      }),
+      '⌘='
+    )
+    assert.isNull(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'preview.refresh', 'MacIntel')
+    )
+  })
+
   it('matches bracket shortcuts using the physical key code', () => {
     assert.strictEqual(
       resolveShortcutCommand(

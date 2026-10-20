@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   type DesktopBridge,
   type DevServerEvent,
+  type LocalServersSnapshot,
   type PreviewShortcutEvent,
   type PreviewState,
   type Project,
@@ -104,6 +105,7 @@ const bridge: DesktopBridge = {
   revealProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvRevealSecret, input),
   registerPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewRegisterWebview, input),
   getPreviewState: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGetState, input),
+  getPreviewPartition: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewPartition, input),
   navigatePreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewNavigate, input),
   goBackPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoBack, input),
   goForwardPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoForward, input),
@@ -129,6 +131,17 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.previewShortcut, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.previewShortcut, handler)
+    }
+  },
+  retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),
+  releaseLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRelease),
+  onLocalServers: (listener) => {
+    const handler = (_event: IpcRendererEvent, snapshot: LocalServersSnapshot): void => {
+      listener(snapshot)
+    }
+    ipcRenderer.on(IPC_CHANNELS.localServersChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.localServersChanged, handler)
     }
   }
 }

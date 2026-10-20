@@ -49,6 +49,7 @@ import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
@@ -78,6 +79,7 @@ export interface IpcHandlerDependencies {
     PreviewService,
     | 'register'
     | 'getState'
+    | 'partition'
     | 'navigate'
     | 'goBack'
     | 'goForward'
@@ -92,6 +94,7 @@ export interface IpcHandlerDependencies {
     ProjectEnvService,
     'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
   >
+  readonly localServers: Pick<LocalServerDiscovery, 'retain' | 'release' | 'drop'>
   readonly now?: () => Date
 }
 
@@ -426,6 +429,10 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     deps.preview.getState(requireInput(input, decodePreviewProjectInput, 'preview input'))
   )
 
+  ipcMain.handle(IPC_CHANNELS.previewPartition, (_event, input: unknown): string =>
+    deps.preview.partition(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
   const previewActions = [
     [IPC_CHANNELS.previewGoBack, deps.preview.goBack],
     [IPC_CHANNELS.previewGoForward, deps.preview.goForward],
@@ -441,6 +448,34 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       action(requireInput(input, decodePreviewProjectInput, 'preview input'))
     )
   }
+
+  // Local servers: a window retains discovery while it offers them. Retains
+  // are counted per window (no input is read) and forgotten when the window
+  // reloads, crashes or closes, so a renderer that never released them does
+  // not keep main scanning. The list goes to the retaining windows only.
+  const watchedLocalServerWindows = new Set<number>()
+  ipcMain.handle(IPC_CHANNELS.localServersRetain, (event): void => {
+    const sender = event.sender
+    const id = sender.id
+    if (!watchedLocalServerWindows.has(id)) {
+      watchedLocalServerWindows.add(id)
+      sender.once('destroyed', () => {
+        watchedLocalServerWindows.delete(id)
+        deps.localServers.drop(id)
+      })
+      sender.on('render-process-gone', () => deps.localServers.drop(id))
+      sender.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) deps.localServers.drop(id)
+      })
+    }
+    deps.localServers.retain(id, (snapshot) => {
+      if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.localServersChanged, snapshot)
+    })
+  })
+
+  ipcMain.handle(IPC_CHANNELS.localServersRelease, (event): void => {
+    deps.localServers.release(event.sender.id)
+  })
 
   // Env vars: the renderer names a project and a bare `.env*` file name;
   // main resolves every path. Secret values arrive only to be stored and
