@@ -32,6 +32,7 @@ import {
   type TerminalSnapshot
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import { detachedPreviewState } from '@shared/contracts/preview'
 import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
@@ -74,6 +75,7 @@ let pullRequests: IpcHandlerDependencies['pullRequests']
 let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
 let devServers: IpcHandlerDependencies['devServers']
+let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
 
@@ -93,6 +95,8 @@ const DEV_SERVER: DevServerSnapshot = {
   problem: { code: 'NOT_VITE', message: 'Not a Vite project.' },
   trusted: false
 }
+
+const PREVIEW_STATE = detachedPreviewState('project-1')
 
 const TERMINAL: TerminalSnapshot = {
   terminalId: 'term-1',
@@ -219,6 +223,19 @@ beforeEach(() => {
     start: vi.fn(async () => DEV_SERVER),
     stop: vi.fn(async () => DEV_SERVER)
   }
+  preview = {
+    register: vi.fn(async () => PREVIEW_STATE),
+    getState: vi.fn(() => PREVIEW_STATE),
+    navigate: vi.fn(async () => PREVIEW_STATE),
+    goBack: vi.fn(async () => PREVIEW_STATE),
+    goForward: vi.fn(async () => PREVIEW_STATE),
+    reload: vi.fn(async () => PREVIEW_STATE),
+    hardReload: vi.fn(async () => PREVIEW_STATE),
+    zoomIn: vi.fn(async () => PREVIEW_STATE),
+    zoomOut: vi.fn(async () => PREVIEW_STATE),
+    resetZoom: vi.fn(async () => PREVIEW_STATE),
+    openDevTools: vi.fn(async () => PREVIEW_STATE)
+  }
   projectEnv = {
     get: vi.fn(async () => PROJECT_ENV),
     setFileValue: vi.fn(async () => PROJECT_ENV),
@@ -232,6 +249,7 @@ beforeEach(() => {
     terminals,
     openSetupTerminal,
     devServers,
+    preview,
     projectEnv,
     settingsStore,
     gitHubAuth,
@@ -555,6 +573,60 @@ describe('registerIpcHandlers', () => {
       ).resolves.toEqual(DEV_SERVER)
       expect(action).toHaveBeenCalledWith({ projectId: PROJECT.id })
       await expect(invoke(channel, { projectId: 7 })).rejects.toThrow('Invalid dev server input')
+      expect(action).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('registers a preview guest for the asking window from decoded input only', async () => {
+    const handler = electron.handlers.get(IPC_CHANNELS.previewRegisterWebview)
+    if (!handler) throw new Error('No preview register handler')
+    const sender = { id: 1 }
+    await expect(
+      Promise.resolve(
+        handler({ sender }, { projectId: PROJECT.id, webContentsId: 7, partition: 'persist:other' })
+      )
+    ).resolves.toEqual(PREVIEW_STATE)
+    expect(preview.register).toHaveBeenCalledWith(
+      { projectId: PROJECT.id, webContentsId: 7 },
+      sender
+    )
+    await expect(
+      Promise.resolve().then(() =>
+        handler({ sender }, { projectId: PROJECT.id, webContentsId: '7' })
+      )
+    ).rejects.toThrow('Invalid preview register input')
+    expect(preview.register).toHaveBeenCalledTimes(1)
+  })
+
+  it('navigates a preview from a decoded project and url only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewNavigate, { projectId: PROJECT.id, url: 'http://a/', cwd: '/' })
+    ).resolves.toEqual(PREVIEW_STATE)
+    expect(preview.navigate).toHaveBeenCalledWith({ projectId: PROJECT.id, url: 'http://a/' })
+    await expect(invoke(IPC_CHANNELS.previewNavigate, { projectId: PROJECT.id })).rejects.toThrow(
+      'Invalid preview navigate input'
+    )
+    expect(preview.navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs preview actions for a decoded project id only', async () => {
+    const channels = [
+      [IPC_CHANNELS.previewGetState, preview.getState],
+      [IPC_CHANNELS.previewGoBack, preview.goBack],
+      [IPC_CHANNELS.previewGoForward, preview.goForward],
+      [IPC_CHANNELS.previewRefresh, preview.reload],
+      [IPC_CHANNELS.previewHardReload, preview.hardReload],
+      [IPC_CHANNELS.previewZoomIn, preview.zoomIn],
+      [IPC_CHANNELS.previewZoomOut, preview.zoomOut],
+      [IPC_CHANNELS.previewResetZoom, preview.resetZoom],
+      [IPC_CHANNELS.previewOpenDevTools, preview.openDevTools]
+    ] as const
+    for (const [channel, action] of channels) {
+      await expect(
+        invoke(channel, { projectId: PROJECT.id, url: 'file:///etc/passwd' })
+      ).resolves.toEqual(PREVIEW_STATE)
+      expect(action).toHaveBeenCalledWith({ projectId: PROJECT.id })
+      await expect(invoke(channel, { projectId: '' })).rejects.toThrow('Invalid preview input')
       expect(action).toHaveBeenCalledTimes(1)
     }
   })

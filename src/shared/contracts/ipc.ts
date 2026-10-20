@@ -23,6 +23,13 @@ import type {
   SetProjectEnvOverridesInput,
   SetProjectSecretInput
 } from './projectEnv'
+import type {
+  PreviewNavigateInput,
+  PreviewProjectInput,
+  PreviewRegisterInput,
+  PreviewShortcutEvent,
+  PreviewState
+} from './preview'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
@@ -87,7 +94,20 @@ export const IPC_CHANNELS = {
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
   projectEnvSetSecret: 'desktop:project-env-set-secret',
   projectEnvDeleteSecret: 'desktop:project-env-delete-secret',
-  projectEnvRevealSecret: 'desktop:project-env-reveal-secret'
+  projectEnvRevealSecret: 'desktop:project-env-reveal-secret',
+  previewRegisterWebview: 'desktop:preview-register-webview',
+  previewGetState: 'desktop:preview-get-state',
+  previewNavigate: 'desktop:preview-navigate',
+  previewGoBack: 'desktop:preview-go-back',
+  previewGoForward: 'desktop:preview-go-forward',
+  previewRefresh: 'desktop:preview-refresh',
+  previewHardReload: 'desktop:preview-hard-reload',
+  previewZoomIn: 'desktop:preview-zoom-in',
+  previewZoomOut: 'desktop:preview-zoom-out',
+  previewResetZoom: 'desktop:preview-reset-zoom',
+  previewOpenDevTools: 'desktop:preview-open-devtools',
+  previewStateChange: 'desktop:preview-state-change',
+  previewShortcut: 'desktop:preview-shortcut'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -273,4 +293,37 @@ export interface DesktopBridge {
   deleteProjectSecret: (input: ProjectSecretKeyInput) => Promise<ProjectEnvSnapshot>
   /** One secret's value, on explicit request; `null` when there is no such secret. */
   revealProjectSecret: (input: ProjectSecretKeyInput) => Promise<string | null>
+  /**
+   * Registers the project's `<webview>` (`webview.getWebContentsId()`, once
+   * it attached). Main accepts only a live guest of this window on the
+   * project's own partition, replacing the project's previous guest, and
+   * resolves with its state. Rejects for anything else.
+   */
+  registerPreview: (input: PreviewRegisterInput) => Promise<PreviewState>
+  /** The project's browser state; `attached: false` without a registered guest. */
+  getPreviewState: (input: PreviewProjectInput) => Promise<PreviewState>
+  /**
+   * Loads an absolute http(s) URL in the project's guest (the current URL is
+   * reloaded). Rejects for any other URL or without a registered guest; a
+   * load that fails is pushed as the state's `failure`, not rejected.
+   */
+  navigatePreview: (input: PreviewNavigateInput) => Promise<PreviewState>
+  goBackPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  goForwardPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  reloadPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Reloads bypassing the cache. */
+  hardReloadPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Zoom is the project's (kept without a guest, applied to every guest). */
+  zoomInPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  zoomOutPreview: (input: PreviewProjectInput) => Promise<PreviewState>
+  resetPreviewZoom: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Opens the guest's DevTools in their own window, or focuses them. */
+  openPreviewDevTools: (input: PreviewProjectInput) => Promise<PreviewState>
+  /** Every project's browser state changes; returns the unsubscribe function. */
+  onPreviewState: (listener: (state: PreviewState) => void) => () => void
+  /**
+   * App shortcuts pressed while a guest had the keyboard (the page never
+   * sees them), as app commands; returns the unsubscribe function.
+   */
+  onPreviewShortcut: (listener: (event: PreviewShortcutEvent) => void) => () => void
 }

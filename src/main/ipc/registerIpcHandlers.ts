@@ -2,6 +2,9 @@ import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
+  decodePreviewNavigateInput,
+  decodePreviewProjectInput,
+  decodePreviewRegisterInput,
   decodeProjectEnvProjectInput,
   decodeProjectSecretKeyInput,
   decodeSetProjectEnvFileValueInput,
@@ -26,6 +29,7 @@ import {
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
   type PickFolderOptions,
+  type PreviewState,
   type Project,
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
@@ -45,6 +49,7 @@ import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
 
@@ -69,6 +74,20 @@ export interface IpcHandlerDependencies {
   /** Opens a provider's setup shell; main maps provider and action to the command. */
   readonly openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
+  readonly preview: Pick<
+    PreviewService,
+    | 'register'
+    | 'getState'
+    | 'navigate'
+    | 'goBack'
+    | 'goForward'
+    | 'reload'
+    | 'hardReload'
+    | 'zoomIn'
+    | 'zoomOut'
+    | 'resetZoom'
+    | 'openDevTools'
+  >
   readonly projectEnv: Pick<
     ProjectEnvService,
     'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
@@ -384,6 +403,42 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   for (const [channel, action] of devServerActions) {
     ipcMain.handle(channel, (_event, input: unknown): Promise<DevServerSnapshot> =>
       action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
+    )
+  }
+
+  // The embedded browser: the renderer names a project, its guest's
+  // webContents id and URLs. Main checks that the guest belongs to the
+  // asking window and the project's partition, and loads http(s) URLs only.
+  ipcMain.handle(
+    IPC_CHANNELS.previewRegisterWebview,
+    (event, input: unknown): Promise<PreviewState> =>
+      deps.preview.register(
+        requireInput(input, decodePreviewRegisterInput, 'preview register input'),
+        event.sender
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewNavigate, (_event, input: unknown): Promise<PreviewState> =>
+    deps.preview.navigate(requireInput(input, decodePreviewNavigateInput, 'preview navigate input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewGetState, (_event, input: unknown): PreviewState =>
+    deps.preview.getState(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
+  const previewActions = [
+    [IPC_CHANNELS.previewGoBack, deps.preview.goBack],
+    [IPC_CHANNELS.previewGoForward, deps.preview.goForward],
+    [IPC_CHANNELS.previewRefresh, deps.preview.reload],
+    [IPC_CHANNELS.previewHardReload, deps.preview.hardReload],
+    [IPC_CHANNELS.previewZoomIn, deps.preview.zoomIn],
+    [IPC_CHANNELS.previewZoomOut, deps.preview.zoomOut],
+    [IPC_CHANNELS.previewResetZoom, deps.preview.resetZoom],
+    [IPC_CHANNELS.previewOpenDevTools, deps.preview.openDevTools]
+  ] as const
+  for (const [channel, action] of previewActions) {
+    ipcMain.handle(channel, (_event, input: unknown): Promise<PreviewState> =>
+      action(requireInput(input, decodePreviewProjectInput, 'preview input'))
     )
   }
 

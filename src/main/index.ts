@@ -1,10 +1,20 @@
-import { app, dialog, safeStorage, session, shell, BrowserWindow, nativeTheme } from 'electron'
+import {
+  app,
+  dialog,
+  safeStorage,
+  session,
+  shell,
+  webContents,
+  BrowserWindow,
+  nativeTheme
+} from 'electron'
 import { homedir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
+import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
 import { createDevServerService } from './devServer/devServerService'
 import { httpProbe } from './devServer/probe'
 import { inspectProject } from './devServer/project'
@@ -16,8 +26,13 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createPreviewService } from './preview/previewService'
 import { syncPreviewPartitions } from './preview/syncPreviewPartitions'
-import { createPreviewPartitions, createWebviewSecurity } from './preview/webviewSecurity'
+import {
+  createPreviewPartitions,
+  createWebviewSecurity,
+  previewPartitionFor
+} from './preview/webviewSecurity'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
@@ -55,12 +70,13 @@ const projectService = createProjectService({
   // New projects run `git`; wait for the login-shell PATH so it is found.
   gitReady: shellEnvironmentReady,
   // A removed project's dev server and terminals stop, its overrides and
-  // secrets are deleted, and its browser storage is cleared; the services are
-  // created below and only called after a removal.
+  // secrets are deleted, its browser is forgotten and its browser storage is
+  // cleared; the services are created below and only called after a removal.
   onRemoved: async (projectId) => {
     await devServerService.removeProject(projectId)
     await terminalService.closeProject(projectId)
     await projectEnvService.removeProject(projectId)
+    previewService.removeProject(projectId)
     await webviewSecurity.clearProject(projectId)
   }
 })
@@ -78,6 +94,26 @@ const webviewSecurity = createWebviewSecurity({
   isKnownPartition: (partition) => previewPartitions.has(partition),
   openExternal: (url) => shell.openExternal(url),
   sessionFor: (partition) => session.fromPartition(partition)
+})
+
+// The browsers' guests, registered by the renderer and driven from main. The
+// state goes to every window like the other pushes; a shortcut pressed in a
+// guest goes to the window hosting it.
+const previewService = createPreviewService({
+  fromId: (id) => webContents.fromId(id) ?? null,
+  sessionFor: (partition) => session.fromPartition(partition),
+  isKnownProject: (projectId) => previewPartitions.has(previewPartitionFor(projectId)),
+  emit: (state) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewStateChange, state)
+    }
+  },
+  emitShortcut: (event, host) => {
+    if (!host.isDestroyed()) host.send(IPC_CHANNELS.previewShortcut, event)
+  },
+  platform: process.platform,
+  keybindings: DEFAULT_RESOLVED_KEYBINDINGS
 })
 
 const projectCloneTracker = createProjectCloneTracker({
@@ -285,6 +321,7 @@ app.whenReady().then(async () => {
     terminals: terminalService,
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     devServers: devServerService,
+    preview: previewService,
     projectEnv: projectEnvService
   })
 
