@@ -65,6 +65,7 @@ import { useTheme } from '@renderer/hooks/useTheme'
 import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
+import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
 import { requestSidebarToggle } from './AppSidebarLayout'
 import { CommandPaletteContent } from './CommandPaletteContent'
 import {
@@ -225,7 +226,7 @@ function OpenCommandPaletteDialog(props: {
   const { openIntent, setOpen } = props
   const navigate = useNavigate()
   const { appearanceMode, setAppearanceMode } = useTheme()
-  const toggleRightPanel = useRightPanelStore((store) => store.toggleVisibility)
+  const toggleProjectRightPanel = useRightPanelStore((store) => store.toggle)
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
   const addProjectToList = useProjectsStore((state) => state.addProject)
   const createNewProjectInList = useProjectsStore((state) => state.createNewProject)
@@ -237,6 +238,11 @@ function OpenCommandPaletteDialog(props: {
   // Relative paths (`./`, `../`) resolve against the project being viewed.
   const currentProjectCwd =
     projects.find((project) => project.id === currentProjectId)?.workspaceRoot ?? null
+  // The right panel belongs to the project being viewed; elsewhere the action does nothing.
+  const panelProjectId = rightPanelProjectId(currentProjectId, projects)
+  const toggleRightPanel = useCallback(() => {
+    if (panelProjectId !== null) toggleProjectRightPanel(panelProjectId)
+  }, [panelProjectId, toggleProjectRightPanel])
   const platform = navigator.platform
   const useMetaForMod = isMacPlatform(platform)
 

@@ -177,7 +177,10 @@ function SecretRow({
   return (
     <li className="flex flex-col gap-1 py-1.5">
       <div className="flex items-start gap-2">
-        <span className="w-48 shrink-0 truncate pt-1 font-mono text-foreground text-xs">
+        <span
+          className="w-2/5 shrink-0 truncate pt-1 font-mono text-foreground text-xs"
+          title={secretKey}
+        >
           {secretKey}
         </span>
         <p className="min-w-0 flex-1 whitespace-pre-wrap break-all pt-1 font-mono text-muted-foreground text-xs">

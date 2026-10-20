@@ -400,4 +400,35 @@ describe('createWebviewSecurity', () => {
     await expect(security.clearProject('known')).resolves.toBeUndefined()
     expect(warn).toHaveBeenCalledTimes(1)
   })
+
+  it('still clears the cache when clearing the storage fails', async () => {
+    const { security, sessions, warn } = setup()
+    await security.clearProject('known')
+    const entry = sessions.get(previewPartitionFor('known'))
+    entry?.clearStorageData.mockRejectedValueOnce(new Error('storage'))
+    await security.clearProject('known')
+    expect(entry?.clearCache).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('still clears the storage when clearing the cache fails', async () => {
+    const { security, sessions, warn } = setup()
+    await security.clearProject('known')
+    const entry = sessions.get(previewPartitionFor('known'))
+    entry?.clearCache.mockRejectedValueOnce(new Error('cache'))
+    entry?.clearStorageData.mockClear()
+    await security.clearProject('known')
+    expect(entry?.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns once per failed clear', async () => {
+    const { security, sessions, warn } = setup()
+    await security.clearProject('known')
+    const entry = sessions.get(previewPartitionFor('known'))
+    entry?.clearStorageData.mockRejectedValueOnce(new Error('storage'))
+    entry?.clearCache.mockRejectedValueOnce(new Error('cache'))
+    await expect(security.clearProject('known')).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
 })
