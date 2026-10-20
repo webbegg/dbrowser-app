@@ -5,7 +5,10 @@
  * server control at its trailing end, with a loading bar along the
  * titlebar's bottom edge (the titlebar is its positioned ancestor). The URL
  * bar shows the page's URL until focused; Enter opens what was typed (see
- * `resolveAddressBarInput`), Escape restores it.
+ * `resolveAddressBarInput`), Escape restores it. While focused it offers the
+ * local servers listening on the machine (`suggestions`, filtered by what is
+ * typed; see `AddressSuggestions`): the arrow keys highlight one, Enter or a
+ * click opens it.
  *
  * The titlebar is a window drag region: buttons and the input are no-drag
  * through the shared `.drag-region` rules, the URL bar's frame explicitly,
@@ -16,13 +19,23 @@
  * annotation or picture-in-picture.
  */
 import { ArrowLeftIcon, ArrowRightIcon } from 'lucide-react'
-import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 
+import type { DiscoveredLocalServer } from '@shared/contracts/localServers'
 import { Button } from '@renderer/components/ui/button'
 import { InputGroup, InputGroupInput } from '@renderer/components/ui/input-group'
 import { RefreshIcon } from '@renderer/components/ui/refresh-icon'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { resolveAddressBarInput } from '@renderer/browser/addressBar.logic'
+import {
+  filterLocalServerSuggestions,
+  moveSuggestionIndex,
+  suggestionOptionId,
+  suggestionQuery
+} from '@renderer/localServersStore.logic'
+import { AddressSuggestions } from './AddressSuggestions'
+
+const NO_SUGGESTIONS: readonly DiscoveredLocalServer[] = []
 
 function ToolbarButton({
   label,
@@ -68,6 +81,8 @@ export function BrowserToolbar({
   onReload,
   onOpen,
   onInvalidInput,
+  suggestions = NO_SUGGESTIONS,
+  onEditingChange,
   trailing
 }: {
   /** The URL bar's text when not editing. */
@@ -84,11 +99,36 @@ export function BrowserToolbar({
   onOpen: (url: string) => void
   /** What was typed cannot be opened (another scheme). */
   onInvalidInput: () => void
+  /** Local servers the URL bar offers while focused. */
+  suggestions?: readonly DiscoveredLocalServer[]
+  /** The URL bar gained (`true`) or lost focus; its owner looks for suggestions meanwhile. */
+  onEditingChange?: (editing: boolean) => void
   trailing: ReactNode
 }): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const groupRef = useRef<HTMLDivElement | null>(null)
+  const listboxId = useId()
   const [draft, setDraft] = useState(url)
   const [editing, setEditing] = useState(false)
+  /** The highlighted suggestion; -1 is the typed text. */
+  const [activeIndex, setActiveIndex] = useState(-1)
+
+  const shown = editing
+    ? filterLocalServerSuggestions(suggestions, suggestionQuery(draft, url))
+    : NO_SUGGESTIONS
+  const open = shown.length > 0
+  const active = activeIndex < shown.length ? activeIndex : -1
+
+  const changeEditing = (next: boolean): void => {
+    setEditing(next)
+    setActiveIndex(-1)
+    onEditingChange?.(next)
+  }
+
+  const openSuggestion = (server: DiscoveredLocalServer): void => {
+    onOpen(server.url)
+    inputRef.current?.blur()
+  }
 
   const submit = (event: FormEvent | KeyboardEvent): void => {
     event.preventDefault()
@@ -117,6 +157,7 @@ export function BrowserToolbar({
           </ToolbarButton>
         </div>
         <InputGroup
+          ref={groupRef}
           variant="ghost"
           className="h-7 min-w-16 flex-1 bg-muted/40 [-webkit-app-region:no-drag]"
         >
@@ -125,16 +166,41 @@ export function BrowserToolbar({
             aria-label="Address"
             // `preview.focusUrl` finds the URL bar by this attribute.
             data-preview-url-input=""
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={open ? listboxId : undefined}
+            aria-activedescendant={
+              open && active >= 0 ? suggestionOptionId(listboxId, active) : undefined
+            }
             value={editing ? draft : url}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              setActiveIndex(-1)
+            }}
             onFocus={() => {
               setDraft(url)
-              setEditing(true)
+              changeEditing(true)
               queueMicrotask(() => inputRef.current?.select())
             }}
-            onBlur={() => setEditing(false)}
+            onBlur={() => changeEditing(false)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') submit(event)
+              if (open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                event.preventDefault()
+                setActiveIndex(
+                  moveSuggestionIndex(active, event.key === 'ArrowDown' ? 1 : -1, shown.length)
+                )
+                return
+              }
+              if (event.key === 'Enter') {
+                const highlighted = active >= 0 ? shown[active] : undefined
+                if (highlighted) {
+                  event.preventDefault()
+                  openSuggestion(highlighted)
+                } else {
+                  submit(event)
+                }
+              }
               if (event.key === 'Escape') {
                 event.preventDefault()
                 setDraft(url)
@@ -147,6 +213,16 @@ export function BrowserToolbar({
             size="sm"
           />
         </InputGroup>
+        {open ? (
+          <AddressSuggestions
+            id={listboxId}
+            anchor={groupRef}
+            servers={shown}
+            activeIndex={active}
+            onHighlight={setActiveIndex}
+            onPick={openSuggestion}
+          />
+        ) : null}
         {trailing}
       </form>
       <div

@@ -81,7 +81,7 @@ export function EnvOverridesPanel({
                 <div className="flex items-center gap-2">
                   <Input
                     size="sm"
-                    className="w-48 shrink-0 font-mono"
+                    className="w-2/5 shrink-0 font-mono"
                     aria-label={`Name of override ${index + 1}`}
                     placeholder="NAME"
                     aria-invalid={problems?.key ? true : undefined}

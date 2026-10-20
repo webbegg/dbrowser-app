@@ -1,13 +1,14 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * What covers the project browser while it shows no page: the empty state
- * (start the dev server, or open its URL), the unreachable page (a load
+ * (start the dev server, or open its URL, or a local server started
+ * elsewhere), the unreachable page (a load
  * failed), the crashed page, and a browser that could not start. Each fills
  * the browser's area; the guest is hidden meanwhile.
  *
  * Upstream: `PreviewUnreachable` of t3code
  * (`apps/web/src/components/preview/PreviewUnreachable.tsx`) for the error
- * pages' layout.
+ * pages' layout, and its `PreviewEmptyState` for the local servers group.
  */
 import { GlobeIcon, PlayIcon, SquareTerminalIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -27,9 +28,14 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerControl, EMPTY_DEV_SERVER } from '@renderer/devServerStore.logic'
+import { useProjectLocalServers } from '@renderer/localServersStore'
 import { useTerminalStore } from '@renderer/terminalStore'
+import { LocalServerList } from './LocalServerList'
 
-/** The empty browser: what the dev server is doing, and how to get a page. */
+/**
+ * The empty browser: what the dev server is doing, and how to get a page,
+ * including the local servers listening elsewhere (looked for while shown).
+ */
 export function BrowserEmptyState({
   projectId,
   projectTitle,
@@ -43,6 +49,7 @@ export function BrowserEmptyState({
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
   const showDevServerOutput = useTerminalStore((state) => state.showDevServerOutput)
   const { run, dialog } = useDevServerRun(projectId, projectTitle)
+  const localServers = useProjectLocalServers(projectId, true)
   const { state, info, loadError } = entry
   const control = devServerControl(entry)
 
@@ -108,6 +115,7 @@ export function BrowserEmptyState({
         <EmptyDescription>{description}</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>{content}</EmptyContent>
+      <LocalServerList servers={localServers} onOpen={onOpen} />
       {dialog}
     </Empty>
   )

@@ -1,11 +1,11 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { EllipsisIcon, FolderOpenIcon, FolderXIcon, KeyRoundIcon, Trash2Icon } from 'lucide-react'
+import { EllipsisIcon, FolderOpenIcon, FolderXIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { BrowserMenuItems } from '@renderer/components/browser/BrowserMenuItems'
 import { ProjectBrowser, ProjectBrowserControls } from '@renderer/components/browser/ProjectBrowser'
-import { EnvironmentSection } from '@renderer/components/projectEnv/EnvironmentSection'
+import { EnvironmentMenuItem } from '@renderer/components/projectEnv/EnvironmentMenuItem'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
   AlertDialog,
@@ -26,7 +26,6 @@ import {
   EmptyTitle
 } from '@renderer/components/ui/empty'
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@renderer/components/ui/menu'
-import { Sheet, SheetHeader, SheetPopup, SheetTitle } from '@renderer/components/ui/sheet'
 import { toastManager } from '@renderer/components/ui/toast'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerHasOutput } from '@renderer/devServerStore.logic'
@@ -43,9 +42,9 @@ export const Route = createFileRoute('/projects/$projectId')({
  * forward, reload, URL bar, dev server control) in the titlebar instead of
  * the project title, with the terminal drawer at the
  * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
- * the folder, opens the environment (`.env*` files, overrides and secrets)
- * in a sheet until it moves to the right panel, zooms the page and opens its
- * DevTools, and removes the project.
+ * the folder, opens the right panel on the environment (`.env*` files,
+ * overrides and secrets), zooms the page and opens its DevTools, and removes
+ * the project.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -65,7 +64,6 @@ function ProjectHomeRoute(): React.JSX.Element {
     return entry?.info && devServerHasOutput(entry.state) ? entry.info.terminalId : null
   })
   const [confirmingRemove, setConfirmingRemove] = useState(false)
-  const [environmentOpen, setEnvironmentOpen] = useState(false)
   const projectExists = project !== null
 
   // Opening a project bumps it to the top of the palette's quick switcher.
@@ -132,6 +130,7 @@ function ProjectHomeRoute(): React.JSX.Element {
     <WorkspacePage
       title={project.title}
       fill
+      rightPanelProjectId={project.id}
       titlebar={<ProjectBrowserControls projectId={project.id} projectTitle={project.title} />}
       headerActions={
         <Menu>
@@ -145,10 +144,7 @@ function ProjectHomeRoute(): React.JSX.Element {
               <FolderOpenIcon />
               {`Reveal in ${fileManagerName}`}
             </MenuItem>
-            <MenuItem onClick={() => setEnvironmentOpen(true)}>
-              <KeyRoundIcon />
-              Environment
-            </MenuItem>
+            <EnvironmentMenuItem projectId={project.id} />
             <MenuSeparator />
             <BrowserMenuItems projectId={project.id} />
             <MenuSeparator />
@@ -162,16 +158,6 @@ function ProjectHomeRoute(): React.JSX.Element {
       footer={<TerminalDrawer projectId={project.id} />}
     >
       <ProjectBrowser projectId={project.id} projectTitle={project.title} />
-      <Sheet open={environmentOpen} onOpenChange={setEnvironmentOpen}>
-        <SheetPopup side="right" className="w-[min(40rem,100vw)] max-w-none">
-          <SheetHeader>
-            <SheetTitle>Environment</SheetTitle>
-          </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-            <EnvironmentSection projectId={project.id} />
-          </div>
-        </SheetPopup>
-      </Sheet>
       <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
         <AlertDialogPopup>
           <AlertDialogHeader>
