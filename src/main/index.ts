@@ -16,6 +16,7 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { syncPreviewPartitions } from './preview/syncPreviewPartitions'
 import { createPreviewPartitions, createWebviewSecurity } from './preview/webviewSecurity'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
@@ -68,18 +69,11 @@ const projectService = createProjectService({
 // attach a `<webview>` to the window. The gate is synchronous, so the known
 // partitions follow the project list.
 const previewPartitions = createPreviewPartitions()
-let projectsPushed = false
-projectService.subscribe((projects) => {
-  projectsPushed = true
-  previewPartitions.sync(projects.map(({ id }) => id))
+syncPreviewPartitions({
+  list: () => projectService.list(),
+  subscribe: (listener) => projectService.subscribe(listener),
+  partitions: previewPartitions
 })
-projectService
-  .list()
-  .then((projects) => {
-    // A push that landed first is newer than this read.
-    if (!projectsPushed) previewPartitions.sync(projects.map(({ id }) => id))
-  })
-  .catch((cause: unknown) => console.warn('Could not read the projects.', cause))
 const webviewSecurity = createWebviewSecurity({
   isKnownPartition: (partition) => previewPartitions.has(partition),
   openExternal: (url) => shell.openExternal(url),

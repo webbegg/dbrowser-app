@@ -249,12 +249,24 @@ export function createWebviewSecurity(options: {
     },
     clearProject: async (projectId) => {
       const partition = previewPartitionFor(projectId)
+      let session: Session
       try {
-        const session = options.sessionFor(partition)
-        await session.clearStorageData()
-        await session.clearCache()
+        session = options.sessionFor(partition)
       } catch (cause) {
         warn('Could not clear the browser data of a removed project.', cause)
+        return
+      }
+      // Independent: a failure to clear one never leaves the other behind.
+      // Each call runs inside `then` so a synchronous throw settles too.
+      const [storage, cache] = await Promise.allSettled([
+        Promise.resolve().then(() => session.clearStorageData()),
+        Promise.resolve().then(() => session.clearCache())
+      ])
+      if (storage.status === 'rejected') {
+        warn('Could not clear the browser storage of a removed project.', storage.reason)
+      }
+      if (cache.status === 'rejected') {
+        warn('Could not clear the browser cache of a removed project.', cache.reason)
       }
     }
   }
