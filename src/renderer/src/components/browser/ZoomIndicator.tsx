@@ -42,13 +42,15 @@ export function ZoomIndicator({
       setVisible(false)
       timerRef.current = null
     }, HIDE_AFTER_MS)
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-    }
   }, [zoomFactor])
+
+  // Cleared on unmount only: a change too small to show keeps the pending hide.
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    []
+  )
 
   const percent = previewZoomPercent(zoomFactor)
 
