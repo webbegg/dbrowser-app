@@ -22,7 +22,11 @@ import { reportInvalidAddress, useProjectBrowser } from './useProjectBrowser'
 
 const UNAVAILABLE = 'The browser is only available in the desktop app.'
 
-/** The browser's controls, laid out to fill the titlebar between its fixed ends. */
+/**
+ * The browser's controls, laid out to fill the titlebar between its fixed
+ * ends. Focus inside them is browser focus (`previewFocus`): the browser's
+ * shortcuts work from the URL bar and buttons.
+ */
 export function ProjectBrowserControls({
   projectId,
   projectTitle
@@ -33,20 +37,22 @@ export function ProjectBrowserControls({
   const browser = useProjectBrowser(projectId)
   const { state } = browser
   return (
-    <BrowserToolbar
-      url={displayedPageUrl(state)}
-      loading={state.loading}
-      canGoBack={state.attached && state.canGoBack}
-      canGoForward={state.attached && state.canGoForward}
-      canReload={state.attached && (state.failure !== null || !isBlankPage(state.url))}
-      inputDisabled={!state.attached}
-      onBack={browser.goBack}
-      onForward={browser.goForward}
-      onReload={browser.retry}
-      onOpen={browser.open}
-      onInvalidInput={reportInvalidAddress}
-      trailing={<DevServerControl projectId={projectId} projectTitle={projectTitle} />}
-    />
+    <div className="contents" data-preview-chrome={projectId}>
+      <BrowserToolbar
+        url={displayedPageUrl(state)}
+        loading={state.loading}
+        canGoBack={state.attached && state.canGoBack}
+        canGoForward={state.attached && state.canGoForward}
+        canReload={state.attached && (state.failure !== null || !isBlankPage(state.url))}
+        inputDisabled={!state.attached}
+        onBack={browser.goBack}
+        onForward={browser.goForward}
+        onReload={browser.retry}
+        onOpen={browser.open}
+        onInvalidInput={reportInvalidAddress}
+        trailing={<DevServerControl projectId={projectId} projectTitle={projectTitle} />}
+      />
+    </div>
   )
 }
 

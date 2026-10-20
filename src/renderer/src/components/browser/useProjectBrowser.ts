@@ -1,10 +1,8 @@
 /**
- * A project's browser state and actions, shared by its titlebar controls and
- * its surface: the state main pushed, the overlay that covers the surface
- * (see `browserOverlay`), and the toolbar and overlay actions. Actions go
- * through `previewStore`; a refused action becomes a toast. A failed load is
- * retried by opening its URL again (main reloads the current URL instead of
- * navigating).
+ * A project's browser state and actions, shared by its titlebar controls, its
+ * "…" menu and its surface: the state main pushed, the overlay that covers
+ * the surface (see `browserOverlay`), and the toolbar, menu and overlay
+ * actions (see `previewCommands`; a refused action becomes a toast).
  */
 import { detachedPreviewState, type PreviewState } from '@shared/contracts/preview'
 import { useBrowserSurfaceStore } from '@renderer/browser/browserSurfaceStore'
@@ -16,14 +14,13 @@ import {
 import { toastManager } from '@renderer/components/ui/toast'
 import { isElectron } from '@renderer/lib/env'
 import { usePreviewStore } from '@renderer/previewStore'
-
-function reportFailure(title: string, cause: unknown): void {
-  toastManager.add({
-    type: 'error',
-    title,
-    description: cause instanceof Error ? cause.message : 'An error occurred.'
-  })
-}
+import {
+  openPreviewDevTools,
+  openPreviewUrl,
+  refreshPreview,
+  reportPreviewFailure,
+  zoomPreview
+} from './previewCommands'
 
 export interface ProjectBrowser {
   readonly state: PreviewState
@@ -40,11 +37,14 @@ export interface ProjectBrowser {
   readonly recoverCrash: () => void
   /** Mounts a fresh guest (the unavailable state's Retry). */
   readonly remount: () => void
+  readonly zoomIn: () => void
+  readonly zoomOut: () => void
+  readonly resetZoom: () => void
+  readonly openDevTools: () => void
 }
 
 export function useProjectBrowser(projectId: string): ProjectBrowser {
   const entry = usePreviewStore((current) => current.projects[projectId])
-  const navigatePreview = usePreviewStore((current) => current.navigatePreview)
   const goBack = usePreviewStore((current) => current.goBack)
   const goForward = usePreviewStore((current) => current.goForward)
   const reload = usePreviewStore((current) => current.reload)
@@ -53,30 +53,20 @@ export function useProjectBrowser(projectId: string): ProjectBrowser {
   const error = entry?.error ?? null
   const overlay: BrowserOverlay = isElectron ? browserOverlay({ state, error }) : 'unavailable'
 
-  const open = (url: string): void => {
-    void navigatePreview(projectId, url).catch((cause: unknown) =>
-      reportFailure('Could not open the page', cause)
-    )
-  }
-
   return {
     state,
     error,
     overlay,
-    open,
+    open: (url) => openPreviewUrl(projectId, url),
     goBack: () =>
-      void goBack(projectId).catch((cause: unknown) => reportFailure('Could not go back', cause)),
+      void goBack(projectId).catch((cause: unknown) =>
+        reportPreviewFailure('Could not go back', cause)
+      ),
     goForward: () =>
       void goForward(projectId).catch((cause: unknown) =>
-        reportFailure('Could not go forward', cause)
+        reportPreviewFailure('Could not go forward', cause)
       ),
-    retry: () => {
-      if (state.failure) open(state.failure.url)
-      else
-        void reload(projectId).catch((cause: unknown) =>
-          reportFailure('Could not reload the page', cause)
-        )
-    },
+    retry: () => refreshPreview(projectId),
     recoverCrash: () => {
       if (crashRecoveryAction(state) === 'remount') {
         remount(projectId)
@@ -85,7 +75,11 @@ export function useProjectBrowser(projectId: string): ProjectBrowser {
       // The guest may be gone by now: mount a fresh one then.
       void reload(projectId).catch(() => remount(projectId))
     },
-    remount: () => remount(projectId)
+    remount: () => remount(projectId),
+    zoomIn: () => zoomPreview(projectId, 'zoomIn'),
+    zoomOut: () => zoomPreview(projectId, 'zoomOut'),
+    resetZoom: () => zoomPreview(projectId, 'resetZoom'),
+    openDevTools: () => openPreviewDevTools(projectId)
   }
 }
 

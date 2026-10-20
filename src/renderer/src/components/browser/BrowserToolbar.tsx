@@ -123,6 +123,8 @@ export function BrowserToolbar({
           <InputGroupInput
             ref={inputRef}
             aria-label="Address"
+            // `preview.focusUrl` finds the URL bar by this attribute.
+            data-preview-url-input=""
             value={editing ? draft : url}
             onChange={(event) => setDraft(event.target.value)}
             onFocus={() => {

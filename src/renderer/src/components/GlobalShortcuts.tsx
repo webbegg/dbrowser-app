@@ -1,15 +1,34 @@
+// Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * App-wide shortcuts that are not owned by a mounted surface: the right panel,
- * settings and, on a project page, the terminal drawer. The palette and
- * sidebar handle their own shortcuts.
+ * settings, on a project page the terminal drawer, and the browser's own
+ * commands (`preview.*`) while its URL bar, navigation buttons or page has
+ * focus (`previewFocus`). The palette, sidebar and history navigation handle
+ * their own keys.
+ *
+ * Keys typed inside a focused page never reach this window: main resolves
+ * them and forwards the command (`subscribePreviewShortcuts`), which runs
+ * here, every command included, the browser's on the project whose page
+ * sent it.
+ *
+ * Upstream: the preview command dispatch of t3code's chat route
+ * (`apps/web/src/routes/_chat.tsx`) and its forwarded menu actions.
  */
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { useEffect } from 'react'
 
-import { DEFAULT_RESOLVED_KEYBINDINGS, resolveShortcutCommand } from '@shared/keybindings'
-import { isCommandPaletteOpen } from '@renderer/commandPaletteBus'
+import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
+  resolveShortcutCommand,
+  type KeybindingCommand
+} from '@shared/keybindings'
+import { isCommandPaletteOpen, openCommandPalette } from '@renderer/commandPaletteBus'
+import { runPreviewCommand } from '@renderer/components/browser/previewCommands'
+import { subscribePreviewShortcuts } from '@renderer/previewStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { useTerminalStore } from '@renderer/terminalStore'
+import { requestSidebarToggle } from './AppSidebarLayout'
+import { isPreviewCommand, previewFocusProjectId } from './GlobalShortcuts.logic'
 
 export function GlobalShortcuts(): null {
   const navigate = useNavigate()
@@ -21,8 +40,17 @@ export function GlobalShortcuts(): null {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isCommandPaletteOpen()) return
-      const command = resolveShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS)
-      if (command === 'terminal.toggle') {
+      const previewProjectId = previewFocusProjectId(document.activeElement)
+      const command = resolveShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS, {
+        context: { previewFocus: previewProjectId !== null }
+      })
+      if (isPreviewCommand(command)) {
+        if (previewProjectId === null) return
+        // Also keeps the application menu's Reload and zoom off the app.
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) runPreviewCommand(previewProjectId, command)
+      } else if (command === 'terminal.toggle') {
         // The drawer belongs to the project page; elsewhere the chord does nothing.
         if (projectId === null) return
         event.preventDefault()
@@ -38,6 +66,42 @@ export function GlobalShortcuts(): null {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [navigate, projectId])
+
+  useEffect(
+    () =>
+      subscribePreviewShortcuts((event) => {
+        const command: KeybindingCommand = event.command
+        if (isPreviewCommand(command)) {
+          runPreviewCommand(event.projectId, command)
+          return
+        }
+        switch (command) {
+          case 'commandPalette.toggle':
+            // The palette takes the keyboard from the page, so it is closed here.
+            openCommandPalette()
+            return
+          case 'sidebar.toggle':
+            requestSidebarToggle()
+            return
+          case 'rightPanel.toggle':
+            useRightPanelStore.getState().toggleVisibility()
+            return
+          case 'terminal.toggle':
+            if (projectId !== null) useTerminalStore.getState().toggleDrawer(projectId)
+            return
+          case 'settings.open':
+            void navigate({ to: '/settings' })
+            return
+          case 'navigation.back':
+            window.history.back()
+            return
+          case 'navigation.forward':
+            window.history.forward()
+            return
+        }
+      }),
+    [navigate, projectId]
+  )
 
   return null
 }
