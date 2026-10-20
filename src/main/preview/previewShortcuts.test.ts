@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { compileResolvedKeybindingsConfig, DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
-import { forwardedShortcutCommand, type GuestInput } from './previewShortcuts'
+import {
+  forwardedShortcutCommand,
+  isPreviewEditingShortcut,
+  type GuestInput
+} from './previewShortcuts'
 
 function input(overrides: Partial<GuestInput>): GuestInput {
   return {
@@ -46,6 +50,35 @@ describe('forwardedShortcutCommand', () => {
     ).toBe('navigation.back')
   })
 
+  it('forwards the browser commands, since a focused guest is the browser', () => {
+    expect(forwardedShortcutCommand(input({ key: 'r', code: 'KeyR', meta: true }), mac)).toBe(
+      'preview.refresh'
+    )
+    expect(forwardedShortcutCommand(input({ key: 'r', code: 'KeyR', control: true }), linux)).toBe(
+      'preview.refresh'
+    )
+    expect(forwardedShortcutCommand(input({ key: 'l', code: 'KeyL', meta: true }), mac)).toBe(
+      'preview.focusUrl'
+    )
+    expect(forwardedShortcutCommand(input({ key: '=', code: 'Equal', meta: true }), mac)).toBe(
+      'preview.zoomIn'
+    )
+    expect(forwardedShortcutCommand(input({ key: '-', code: 'Minus', meta: true }), mac)).toBe(
+      'preview.zoomOut'
+    )
+    expect(forwardedShortcutCommand(input({ key: '0', code: 'Digit0', meta: true }), mac)).toBe(
+      'preview.resetZoom'
+    )
+    expect(
+      forwardedShortcutCommand(input({ key: 'ˆ', code: 'KeyI', meta: true, alt: true }), mac)
+    ).toBe('preview.devtools')
+    // Shift+R, Alt+R and plain R stay with the page.
+    expect(
+      forwardedShortcutCommand(input({ key: 'R', code: 'KeyR', meta: true, shift: true }), mac)
+    ).toBeNull()
+    expect(forwardedShortcutCommand(input({ key: 'r', code: 'KeyR' }), mac)).toBeNull()
+  })
+
   it('ignores plain typing and chords the app does not bind', () => {
     expect(forwardedShortcutCommand(input({}), mac)).toBeNull()
     expect(forwardedShortcutCommand(input({ key: 'c', code: 'KeyC', meta: true }), mac)).toBeNull()
@@ -81,5 +114,70 @@ describe('forwardedShortcutCommand', () => {
     expect(
       forwardedShortcutCommand(input({ meta: true }), { platform: 'darwin', keybindings: bindings })
     ).toBeNull()
+  })
+})
+
+// Ported from t3code's `isPreviewEditingShortcut` tests (`apps/desktop/src/preview/Manager.test.ts`).
+describe('isPreviewEditingShortcut', () => {
+  const editing = (
+    platform: string,
+    key: string,
+    overrides: Partial<GuestInput> = {}
+  ): GuestInput =>
+    input({
+      key,
+      code: '',
+      meta: platform === 'darwin',
+      control: platform !== 'darwin',
+      ...overrides
+    })
+
+  it.each(['darwin', 'linux', 'win32'] as const)(
+    'allows native editing chords on %s without allowing host shortcuts',
+    (platform) => {
+      for (const key of ['a', 'c', 'v', 'x', 'z', 'V']) {
+        expect(isPreviewEditingShortcut(editing(platform, key), platform)).toBe(true)
+      }
+      const redo =
+        platform === 'win32' ? editing(platform, 'y') : editing(platform, 'z', { shift: true })
+      expect(isPreviewEditingShortcut(redo, platform)).toBe(true)
+      expect(
+        isPreviewEditingShortcut(
+          editing(platform, 'v', { shift: true, alt: platform === 'darwin' }),
+          platform
+        )
+      ).toBe(true)
+
+      for (const key of ['k', ',', 'w', 'j', 'q', '+', '=', '-', '0', 'r', 'F12']) {
+        expect(isPreviewEditingShortcut(editing(platform, key), platform)).toBe(false)
+      }
+      for (const modifiers of [
+        { meta: false, control: false },
+        { meta: true, control: true },
+        { meta: platform !== 'darwin', control: platform === 'darwin' },
+        { alt: true },
+        { shift: true, alt: platform !== 'darwin' }
+      ]) {
+        expect(isPreviewEditingShortcut(editing(platform, 'v', modifiers), platform)).toBe(false)
+      }
+      expect(isPreviewEditingShortcut(editing(platform, 'a', { shift: true }), platform)).toBe(
+        false
+      )
+    }
+  )
+
+  it('recognizes macOS Paste and Match Style when Option changes the key to a symbol', () => {
+    const pasteAndMatchStyle = editing('darwin', '◊', { code: 'KeyV', alt: true, shift: true })
+    expect(isPreviewEditingShortcut(pasteAndMatchStyle, 'darwin')).toBe(true)
+    for (const modifiers of [
+      { code: 'KeyC' },
+      { alt: false },
+      { shift: false },
+      { control: true }
+    ]) {
+      expect(isPreviewEditingShortcut({ ...pasteAndMatchStyle, ...modifiers }, 'darwin')).toBe(
+        false
+      )
+    }
   })
 })

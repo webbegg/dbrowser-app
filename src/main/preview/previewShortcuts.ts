@@ -79,3 +79,33 @@ export function forwardedShortcutCommand(
     }
   )
 }
+
+/**
+ * Whether a guest key down is a native editing chord (select all, copy, cut,
+ * paste, paste and match style, undo, redo). Guests ignore the application
+ * menu so its Reload, zoom and DevTools accelerators never act on the app
+ * while a page has the keyboard; only these chords may still reach the
+ * menu's editing roles, which perform them on macOS.
+ *
+ * Upstream: `isPreviewEditingShortcut` of t3code
+ * (`apps/desktop/src/preview/Manager.ts`).
+ */
+export function isPreviewEditingShortcut(input: GuestInput, platform: string): boolean {
+  const isMac = platform === 'darwin'
+  if (isMac ? !input.meta || input.control : !input.control || input.meta) return false
+
+  const key = input.key.toLowerCase()
+  // Option changes the DOM key for macOS Paste and Match Style (for example, to ◊).
+  if (isMac && input.alt && input.shift && input.code === 'KeyV') return true
+  if (key === 'v' && input.shift) return input.alt === isMac
+  if (input.alt) return false
+  if (key === 'z') return !input.shift || platform !== 'win32'
+  if (input.shift) return false
+  return (
+    key === 'a' ||
+    key === 'c' ||
+    key === 'v' ||
+    key === 'x' ||
+    (key === 'y' && platform === 'win32')
+  )
+}

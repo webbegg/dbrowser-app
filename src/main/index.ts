@@ -11,7 +11,7 @@ import {
 import { homedir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
@@ -26,6 +26,7 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
 import { createPreviewService } from './preview/previewService'
 import { syncPreviewPartitions } from './preview/syncPreviewPartitions'
 import {
@@ -112,6 +113,7 @@ const previewService = createPreviewService({
   emitShortcut: (event, host) => {
     if (!host.isDestroyed()) host.send(IPC_CHANNELS.previewShortcut, event)
   },
+  focusedWebContents: () => webContents.getFocusedWebContents(),
   platform: process.platform,
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS
 })
@@ -290,11 +292,11 @@ app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+  // F12 toggles DevTools in development; reload, DevTools (production) and
+  // zoom-out chords never reach the application menu, but do reach the page,
+  // where the browser's URL bar uses them (see `hostWindowShortcuts`).
   app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    watchHostWindowShortcuts(window.webContents, { dev: is.dev })
   })
 
   // Apply the last appearance before the window exists so its native

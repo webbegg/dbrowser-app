@@ -14,7 +14,10 @@
  *   and after every navigation) and detached DevTools;
  * - forwards the app's shortcuts out of a focused guest: keystrokes in a
  *   `<webview>` never reach the host window, so a key down that resolves to
- *   an app command is swallowed and the command is pushed to the host.
+ *   an app command (the browser's own, such as `preview.refresh`, included)
+ *   is swallowed and the command is pushed to the host. Guests ignore the
+ *   application menu except for native editing chords, so its Reload never
+ *   reloads the app from inside a page.
  *
  * T1's `webviewSecurity` stays the security boundary (attach gate, guest
  * hardening, `window.open`); this service only drives guests that passed it.
@@ -36,7 +39,7 @@ import {
   type PreviewState
 } from '@shared/contracts/preview'
 import type { ResolvedKeybindingsConfig } from '@shared/keybindings'
-import { forwardedShortcutCommand } from './previewShortcuts'
+import { forwardedShortcutCommand, isPreviewEditingShortcut } from './previewShortcuts'
 import { isHttpUrl, previewPartitionFor } from './webviewSecurity'
 
 export type PreviewServiceErrorCode =
@@ -97,6 +100,8 @@ export interface PreviewServiceOptions {
   readonly emit: (state: PreviewState) => void
   /** Receives a forwarded app shortcut with the window hosting the guest. */
   readonly emitShortcut: (event: PreviewShortcutEvent, host: WebContents) => void
+  /** `webContents.getFocusedWebContents`. */
+  readonly focusedWebContents: () => WebContents | null
   /** `process.platform`. */
   readonly platform: string
   /** The app keybindings forwarded out of a focused guest. */
@@ -298,6 +303,13 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
     }
     const beforeInput = (event: Event, input: Input): void => {
       if (!current()) return
+      // Only a focused guest's native editing chords may reach the menu.
+      if (input.type === 'keyDown') {
+        contents.setIgnoreMenuShortcuts(
+          !isPreviewEditingShortcut(input, options.platform) ||
+            options.focusedWebContents() !== contents
+        )
+      }
       const command = forwardedShortcutCommand(input, options)
       if (command === null) return
       event.preventDefault()
@@ -306,6 +318,10 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
       options.emitShortcut({ projectId, command }, host)
     }
 
+    // The application menu's Reload, zoom and DevTools accelerators act on
+    // the app, never on the page: Cmd/Ctrl+R in a guest reloads the page
+    // through the forwarded `preview.refresh` instead of reloading the app.
+    contents.setIgnoreMenuShortcuts(true)
     contents.on('did-start-loading', startedLoading)
     contents.on('did-stop-loading', sync)
     contents.on('did-navigate', navigated)
