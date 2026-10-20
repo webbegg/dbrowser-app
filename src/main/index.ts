@@ -1,10 +1,97 @@
-import { app, shell, BrowserWindow, nativeTheme } from 'electron'
+import { app, dialog, safeStorage, shell, BrowserWindow, nativeTheme } from 'electron'
+import { homedir } from 'os'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
+import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
+import { createProjectService } from './projects/projectService'
+import { createProjectStore } from './projects/projectStore'
+import { checkClaudeProviderStatus } from './providers/claudeProvider'
+import { checkCodexProviderStatus } from './providers/codexProvider'
+import { createProviderRegistry } from './providers/providerRegistry'
+import { runCommand } from './providers/runCommand'
+import { createSettingsStore } from './settings/settingsStore'
+import { installShellEnvironment } from './shell/shellEnvironment'
+import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
+import { createGitHubCredentials } from './sourceControl/github/gitHubCredentials'
+import { createGitHubGraphQlClient } from './sourceControl/github/gitHubGraphQlClient'
+import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
+import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
+import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
+import { createPullRequestService } from './sourceControl/pullRequestService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
+import { browseWorkspaceEntries } from './workspace/workspaceEntries'
+
+// Repair PATH from the login shell before the first provider probe. It runs in
+// the background: window creation never waits for it, only the probes do.
+const shellEnvironmentReady = installShellEnvironment({
+  env: process.env,
+  platform: process.platform
+}).catch((cause: unknown) => {
+  console.warn('Could not read the login shell environment.', cause)
+})
+
+const settingsStore = createSettingsStore({ directory: app.getPath('userData') })
+
+const projectService = createProjectService({
+  store: createProjectStore({ directory: app.getPath('userData') }),
+  // New projects run `git`; wait for the login-shell PATH so it is found.
+  gitReady: shellEnvironmentReady
+})
+
+const projectCloneTracker = createProjectCloneTracker({
+  // The project is added (deduped, persisted, pushed to windows) once git succeeds.
+  addProject: (workspaceRoot) => projectService.addProject(workspaceRoot),
+  // Clones run `git`; wait for the login-shell PATH so it is found.
+  gitReady: shellEnvironmentReady
+})
+
+// GitHub for the pull request list. The token (Settings, GH_TOKEN /
+// GITHUB_TOKEN, or `gh auth token`) stays in this process; the Settings token
+// is encrypted with safeStorage in its own userData file.
+const gitHubTokenStore = createGitHubTokenStore({
+  directory: app.getPath('userData'),
+  safeStorage
+})
+const gitHubCredentials = createGitHubCredentials({
+  tokenStore: gitHubTokenStore,
+  env: () => process.env,
+  runCommand,
+  // `gh` is found through the login-shell PATH.
+  ready: shellEnvironmentReady
+})
+const gitHubClient = createGitHubGraphQlClient({
+  fetch: (input, init) => fetch(input, init),
+  rateLimit: createGitHubRateLimit()
+})
+const gitHubViewer = createGitHubViewerCache({ client: gitHubClient })
+const gitHubAuth = createGitHubAuth({
+  tokenStore: gitHubTokenStore,
+  credentials: gitHubCredentials,
+  viewer: gitHubViewer
+})
+const pullRequestService = createPullRequestService({
+  listProjects: () => projectService.list(),
+  credentials: gitHubCredentials,
+  resolver: createGitHubRepositoryResolver({
+    runCommand,
+    env: () => process.env,
+    ready: shellEnvironmentReady
+  }),
+  client: gitHubClient,
+  viewer: gitHubViewer
+})
+
+const providerRegistry = createProviderRegistry({
+  ready: shellEnvironmentReady,
+  probes: {
+    claudeAgent: () => checkClaudeProviderStatus(),
+    codex: () => checkCodexProviderStatus({ clientVersion: app.getVersion() })
+  }
+})
 
 // Keeps the native background and the Windows/Linux controls overlay in step
 // with the system appearance (and with the renderer's theme source, which
@@ -17,7 +104,12 @@ function syncWindowAppearance(window: BrowserWindow): void {
   )
   window.setBackgroundColor(backgroundColor)
   if (titleBarOverlay) {
-    window.setTitleBarOverlay(titleBarOverlay)
+    try {
+      window.setTitleBarOverlay(titleBarOverlay)
+    } catch (cause) {
+      // Throws on windows created without a titleBarOverlay.
+      console.warn('Could not update the title bar overlay.', cause)
+    }
   }
 }
 
@@ -60,7 +152,7 @@ function createWindow(): void {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
@@ -71,7 +163,28 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  registerIpcHandlers()
+  // Apply the last appearance before the window exists so its native
+  // background matches the renderer's first paint.
+  const settings = await settingsStore.load()
+  nativeTheme.themeSource = settings.appearanceMode
+
+  registerIpcHandlers({
+    settingsStore,
+    providerRegistry,
+    projectService,
+    projectCloneTracker,
+    browseFilesystem: (input) => browseWorkspaceEntries(input),
+    pickFolder: (options, owner) =>
+      pickFolder({
+        dialog,
+        owner: owner ?? BrowserWindow.getFocusedWindow(),
+        defaultPath: resolvePickFolderDefaultPath(options, homedir())
+      }),
+    openPath: (path) => shell.openPath(path),
+    gitHubAuth,
+    pullRequests: pullRequestService,
+    openExternal: (url) => shell.openExternal(url)
+  })
 
   nativeTheme.on('updated', () => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -95,6 +208,11 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
+})
+
+// A running `git clone` would outlive the app; end it (git removes its partial checkout).
+app.on('will-quit', () => {
+  projectCloneTracker.dispose()
 })
 
 // In this file you can include the rest of your app's specific main process

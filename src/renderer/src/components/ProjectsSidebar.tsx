@@ -115,9 +115,13 @@ function ProjectSearchHeader({
 }
 
 export function ProjectsSidebar({
-  projects = []
+  projects = [],
+  activeProjectId = null,
+  onSelectProject
 }: {
   projects?: ReadonlyArray<SidebarProject>
+  activeProjectId?: string | null
+  onSelectProject?: (project: SidebarProject) => void
 }): React.JSX.Element {
   const [query, setQuery] = useState('')
   const visibleProjects = useMemo(() => {
@@ -147,7 +151,12 @@ export function ProjectsSidebar({
             <SidebarMenu aria-label="Projects">
               {visibleProjects.map((project) => (
                 <SidebarMenuItem key={project.id}>
-                  <SidebarMenuButton title={project.workspaceRoot}>
+                  <SidebarMenuButton
+                    title={project.workspaceRoot}
+                    isActive={project.id === activeProjectId}
+                    aria-current={project.id === activeProjectId ? 'page' : undefined}
+                    onClick={() => onSelectProject?.(project)}
+                  >
                     <FolderIcon />
                     <span>{project.title}</span>
                   </SidebarMenuButton>

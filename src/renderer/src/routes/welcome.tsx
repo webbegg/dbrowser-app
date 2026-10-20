@@ -1,32 +1,28 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { SparklesIcon } from 'lucide-react'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 
-import { WorkspacePage } from '@renderer/components/WorkspacePage'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle
-} from '@renderer/components/ui/empty'
+import { WelcomeWizard } from '@renderer/components/onboarding/WelcomeWizard'
+import { isElectron } from '@renderer/lib/env'
+import { requestAddProjectAfterOnboarding } from '@renderer/onboarding/pendingAddProject'
 
 export const Route = createFileRoute('/welcome')({
   component: WelcomeRoute
 })
 
-// Placeholder for the onboarding wizard (agent detection, first project).
+/** Setup wizard over a bare backdrop; visiting `/welcome` again re-runs setup. */
 function WelcomeRoute(): React.JSX.Element {
+  const navigate = useNavigate()
   return (
-    <WorkspacePage title="Welcome" contentClassName="min-h-full justify-center">
-      <Empty>
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <SparklesIcon />
-          </EmptyMedia>
-          <EmptyTitle>Welcome to dbrowser</EmptyTitle>
-          <EmptyDescription>Setup steps for your coding agents and first project.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
-    </WorkspacePage>
+    <main className="relative h-dvh min-h-0 bg-background">
+      {/* Keeps the hidden-titlebar window draggable while the shell is not mounted. */}
+      {isElectron ? (
+        <div className="drag-region absolute inset-x-0 top-0 h-[52px]" aria-hidden />
+      ) : null}
+      <WelcomeWizard
+        onDone={async ({ addProject }) => {
+          if (addProject) requestAddProjectAfterOnboarding()
+          await navigate({ to: '/', replace: true })
+        }}
+      />
+    </main>
   )
 }
