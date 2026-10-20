@@ -99,8 +99,6 @@ interface Context {
   readonly states: PreviewState[]
   readonly shortcuts: Array<{ event: PreviewShortcutEvent; host: unknown }>
   readonly known: Set<string>
-  /** What `webContents.getFocusedWebContents()` answers. */
-  readonly focus: { current: unknown }
 }
 
 function setup(options: { known?: string[] } = {}): Context {
@@ -128,19 +126,17 @@ function setup(options: { known?: string[] } = {}): Context {
   }
   const states: PreviewState[] = []
   const shortcuts: Array<{ event: PreviewShortcutEvent; host: unknown }> = []
-  const focus: { current: unknown } = { current: null }
   const service = createPreviewService({
     fromId: (id) => (guests.get(id) as unknown as WebContents | undefined) ?? null,
     sessionFor,
     isKnownProject: (projectId) => known.has(projectId),
     emit: (state) => states.push(state),
     emitShortcut: (event, target) => shortcuts.push({ event, host: target }),
-    focusedWebContents: () => focus.current as WebContents | null,
     platform: 'darwin',
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS
   })
   const hostContents = host as unknown as WebContents
-  return { service, host: hostContents, addGuest, states, shortcuts, known, focus }
+  return { service, host: hostContents, addGuest, states, shortcuts, known }
 }
 
 const last = <T>(items: T[]): T | undefined => items[items.length - 1]
@@ -520,29 +516,35 @@ describe('createPreviewService shortcuts', () => {
     ])
   })
 
-  it('keeps the application menu away from the guest except for focused editing chords', async () => {
-    const { guest, focus } = await registered()
-    expect(guest.ignoreMenuShortcuts).toBe(true)
-    const key = (key: string, code: string): Record<string, unknown> => ({
+  it("keeps the application menu's View chords away from the page, and only those", async () => {
+    const { guest } = await registered()
+    const key = (key: string, code: string, shift = false): Record<string, unknown> => ({
       type: 'keyDown',
       key,
       code,
       meta: true,
       control: false,
-      shift: false,
+      shift,
       alt: false,
       isAutoRepeat: false
     })
 
-    focus.current = guest
-    guest.emit('before-input-event', new FakeEvent(), key('c', 'KeyC'))
-    expect(guest.ignoreMenuShortcuts).toBe(false)
-    guest.emit('before-input-event', new FakeEvent(), key('w', 'KeyW'))
+    // Force Reload is not an app shortcut, so only the menu flag keeps it off the app.
+    const forceReload = new FakeEvent()
+    guest.emit('before-input-event', forceReload, key('R', 'KeyR', true))
+    expect(forceReload.defaultPrevented).toBe(false)
     expect(guest.ignoreMenuShortcuts).toBe(true)
 
-    // Input that does not come from the focused guest never reaches the menu.
-    focus.current = null
-    guest.emit('before-input-event', new FakeEvent(), key('c', 'KeyC'))
+    for (const [name, code] of [
+      ['q', 'KeyQ'],
+      ['c', 'KeyC'],
+      ['w', 'KeyW']
+    ]) {
+      guest.emit('before-input-event', new FakeEvent(), key(name, code))
+      expect(guest.ignoreMenuShortcuts).toBe(false)
+    }
+
+    guest.emit('before-input-event', new FakeEvent(), key('-', 'Minus'))
     expect(guest.ignoreMenuShortcuts).toBe(true)
   })
 })

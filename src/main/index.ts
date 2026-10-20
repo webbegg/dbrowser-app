@@ -113,7 +113,6 @@ const previewService = createPreviewService({
   emitShortcut: (event, host) => {
     if (!host.isDestroyed()) host.send(IPC_CHANNELS.previewShortcut, event)
   },
-  focusedWebContents: () => webContents.getFocusedWebContents(),
   platform: process.platform,
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS
 })

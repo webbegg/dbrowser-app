@@ -80,32 +80,31 @@ export function forwardedShortcutCommand(
   )
 }
 
-/**
- * Whether a guest key down is a native editing chord (select all, copy, cut,
- * paste, paste and match style, undo, redo). Guests ignore the application
- * menu so its Reload, zoom and DevTools accelerators never act on the app
- * while a page has the keyboard; only these chords may still reach the
- * menu's editing roles, which perform them on macOS.
- *
- * Upstream: `isPreviewEditingShortcut` of t3code
- * (`apps/desktop/src/preview/Manager.ts`).
- */
-export function isPreviewEditingShortcut(input: GuestInput, platform: string): boolean {
-  const isMac = platform === 'darwin'
-  if (isMac ? !input.meta || input.control : !input.control || input.meta) return false
+const VIEW_MENU_ZOOM_CODES: ReadonlySet<string> = new Set([
+  'Equal',
+  'Minus',
+  'Digit0',
+  'NumpadAdd',
+  'NumpadSubtract',
+  'Numpad0'
+])
 
-  const key = input.key.toLowerCase()
-  // Option changes the DOM key for macOS Paste and Match Style (for example, to ◊).
-  if (isMac && input.alt && input.shift && input.code === 'KeyV') return true
-  if (key === 'v' && input.shift) return input.alt === isMac
-  if (input.alt) return false
-  if (key === 'z') return !input.shift || platform !== 'win32'
-  if (input.shift) return false
-  return (
-    key === 'a' ||
-    key === 'c' ||
-    key === 'v' ||
-    key === 'x' ||
-    (key === 'y' && platform === 'win32')
-  )
+/**
+ * Whether a guest key down is one of the application menu's View chords
+ * (Reload, Force Reload, Toggle Developer Tools, zoom), which act on the app
+ * window, never on the page. The guest's menu shortcuts are switched off for
+ * these chords only; editing (copy, paste, undo) and window chords (quit,
+ * close, minimize, hide) still reach the menu.
+ *
+ * Upstream: t3code ignores every menu shortcut in a guest except native
+ * editing chords (`isPreviewEditingShortcut` in
+ * `apps/desktop/src/preview/Manager.ts`); dbrowser keeps the default menu,
+ * whose Quit and Close Window must keep working from a page.
+ */
+export function isPreviewViewMenuShortcut(input: GuestInput, platform: string): boolean {
+  const isMac = platform === 'darwin'
+  if (!(isMac ? input.meta : input.control)) return false
+  if (input.code === 'KeyR') return true
+  if (VIEW_MENU_ZOOM_CODES.has(input.code)) return true
+  return input.code === 'KeyI' && (isMac ? input.alt : input.shift)
 }

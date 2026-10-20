@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { compileResolvedKeybindingsConfig, DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
 import {
   forwardedShortcutCommand,
-  isPreviewEditingShortcut,
+  isPreviewViewMenuShortcut,
   type GuestInput
 } from './previewShortcuts'
 
@@ -117,67 +117,43 @@ describe('forwardedShortcutCommand', () => {
   })
 })
 
-// Ported from t3code's `isPreviewEditingShortcut` tests (`apps/desktop/src/preview/Manager.test.ts`).
-describe('isPreviewEditingShortcut', () => {
-  const editing = (
-    platform: string,
-    key: string,
-    overrides: Partial<GuestInput> = {}
-  ): GuestInput =>
-    input({
-      key,
-      code: '',
-      meta: platform === 'darwin',
-      control: platform !== 'darwin',
-      ...overrides
-    })
-
-  it.each(['darwin', 'linux', 'win32'] as const)(
-    'allows native editing chords on %s without allowing host shortcuts',
-    (platform) => {
-      for (const key of ['a', 'c', 'v', 'x', 'z', 'V']) {
-        expect(isPreviewEditingShortcut(editing(platform, key), platform)).toBe(true)
-      }
-      const redo =
-        platform === 'win32' ? editing(platform, 'y') : editing(platform, 'z', { shift: true })
-      expect(isPreviewEditingShortcut(redo, platform)).toBe(true)
-      expect(
-        isPreviewEditingShortcut(
-          editing(platform, 'v', { shift: true, alt: platform === 'darwin' }),
-          platform
-        )
-      ).toBe(true)
-
-      for (const key of ['k', ',', 'w', 'j', 'q', '+', '=', '-', '0', 'r', 'F12']) {
-        expect(isPreviewEditingShortcut(editing(platform, key), platform)).toBe(false)
-      }
-      for (const modifiers of [
-        { meta: false, control: false },
-        { meta: true, control: true },
-        { meta: platform !== 'darwin', control: platform === 'darwin' },
-        { alt: true },
-        { shift: true, alt: platform !== 'darwin' }
-      ]) {
-        expect(isPreviewEditingShortcut(editing(platform, 'v', modifiers), platform)).toBe(false)
-      }
-      expect(isPreviewEditingShortcut(editing(platform, 'a', { shift: true }), platform)).toBe(
-        false
-      )
+describe('isPreviewViewMenuShortcut', () => {
+  it.each([
+    ['darwin', { meta: true }],
+    ['linux', { control: true }],
+    ['win32', { control: true }]
+  ] as const)('matches the View menu chords on %s', (platform, mod) => {
+    const view: Array<Partial<GuestInput>> = [
+      { key: 'r', code: 'KeyR' },
+      { key: 'R', code: 'KeyR', shift: true },
+      { key: '=', code: 'Equal' },
+      { key: '+', code: 'Equal', shift: true },
+      { key: '-', code: 'Minus' },
+      { key: '0', code: 'Digit0' },
+      { key: '+', code: 'NumpadAdd' },
+      { key: '-', code: 'NumpadSubtract' },
+      platform === 'darwin'
+        ? { key: 'ˆ', code: 'KeyI', alt: true }
+        : { key: 'I', code: 'KeyI', shift: true }
+    ]
+    for (const chord of view) {
+      expect(isPreviewViewMenuShortcut(input({ ...mod, ...chord }), platform)).toBe(true)
     }
-  )
-
-  it('recognizes macOS Paste and Match Style when Option changes the key to a symbol', () => {
-    const pasteAndMatchStyle = editing('darwin', '◊', { code: 'KeyV', alt: true, shift: true })
-    expect(isPreviewEditingShortcut(pasteAndMatchStyle, 'darwin')).toBe(true)
-    for (const modifiers of [
-      { code: 'KeyC' },
-      { alt: false },
-      { shift: false },
-      { control: true }
-    ]) {
-      expect(isPreviewEditingShortcut({ ...pasteAndMatchStyle, ...modifiers }, 'darwin')).toBe(
-        false
-      )
+    // Editing and window chords keep reaching the menu: copy, paste, quit,
+    // close window, minimize, hide.
+    for (const key of ['c', 'v', 'x', 'a', 'z', 'q', 'w', 'm', 'h', 'i']) {
+      const code = `Key${key.toUpperCase()}`
+      expect(isPreviewViewMenuShortcut(input({ ...mod, key, code }), platform)).toBe(false)
     }
+    expect(isPreviewViewMenuShortcut(input({ key: 'r', code: 'KeyR' }), platform)).toBe(false)
+  })
+
+  it('needs the platform mod key', () => {
+    expect(
+      isPreviewViewMenuShortcut(input({ key: 'r', code: 'KeyR', control: true }), 'darwin')
+    ).toBe(false)
+    expect(isPreviewViewMenuShortcut(input({ key: 'r', code: 'KeyR', meta: true }), 'linux')).toBe(
+      false
+    )
   })
 })
