@@ -32,6 +32,7 @@ import {
   type TerminalSnapshot
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { LocalServersSnapshot } from '@shared/contracts/localServers'
 import { detachedPreviewState } from '@shared/contracts/preview'
 import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
@@ -78,6 +79,7 @@ let devServers: IpcHandlerDependencies['devServers']
 let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
+let localServers: IpcHandlerDependencies['localServers']
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -247,7 +249,9 @@ beforeEach(() => {
     revealSecret: vi.fn(async () => 'dummy-secret')
   }
   openSetupTerminal = vi.fn(async () => SETUP_TERMINAL)
+  localServers = { retain: vi.fn(), release: vi.fn(), drop: vi.fn() }
   deps = {
+    localServers,
     terminals,
     openSetupTerminal,
     devServers,
@@ -268,7 +272,91 @@ beforeEach(() => {
   registerIpcHandlers(deps)
 })
 
+/** A webContents with just what the local server handlers use. */
+function fakeSender(id: number): {
+  id: number
+  destroyed: boolean
+  isDestroyed: () => boolean
+  send: ReturnType<typeof vi.fn>
+  on: (event: string, listener: (...args: unknown[]) => void) => void
+  once: (event: string, listener: (...args: unknown[]) => void) => void
+  emit: (event: string, ...args: unknown[]) => void
+  listenerCount: () => number
+} {
+  const listeners: Array<{ event: string; listener: (...args: unknown[]) => void; once: boolean }> =
+    []
+  const sender = {
+    id,
+    destroyed: false,
+    isDestroyed: () => sender.destroyed,
+    send: vi.fn(),
+    on: (event: string, listener: (...args: unknown[]) => void) => {
+      listeners.push({ event, listener, once: false })
+    },
+    once: (event: string, listener: (...args: unknown[]) => void) => {
+      listeners.push({ event, listener, once: true })
+    },
+    emit: (event: string, ...args: unknown[]) => {
+      for (const entry of [...listeners]) {
+        if (entry.event !== event) continue
+        if (entry.once) listeners.splice(listeners.indexOf(entry), 1)
+        entry.listener(...args)
+      }
+    },
+    listenerCount: () => listeners.length
+  }
+  return sender
+}
+
+function invokeFrom(sender: unknown, channel: string, ...args: unknown[]): Promise<unknown> {
+  const handler = electron.handlers.get(channel)
+  if (!handler) throw new Error(`No handler for ${channel}`)
+  return Promise.resolve().then(() => handler({ sender }, ...args))
+}
+
+const LOCAL_SERVERS: LocalServersSnapshot = {
+  servers: [
+    { host: 'localhost', port: 5173, url: 'http://localhost:5173', processName: 'node', pid: 4 }
+  ],
+  scannedAt: NOW.toISOString()
+}
+
 describe('registerIpcHandlers', () => {
+  it('retains local server discovery per window and pushes to that window', async () => {
+    const sender = fakeSender(3)
+    await invokeFrom(sender, IPC_CHANNELS.localServersRetain, { cwd: '/' })
+    expect(localServers.retain).toHaveBeenCalledWith(3, expect.any(Function))
+    const deliver = vi.mocked(localServers.retain).mock.calls[0]?.[1]
+    deliver?.(LOCAL_SERVERS)
+    expect(sender.send).toHaveBeenCalledWith(IPC_CHANNELS.localServersChanged, LOCAL_SERVERS)
+
+    sender.destroyed = true
+    deliver?.(LOCAL_SERVERS)
+    expect(sender.send).toHaveBeenCalledTimes(1)
+
+    await invokeFrom(sender, IPC_CHANNELS.localServersRelease)
+    expect(localServers.release).toHaveBeenCalledWith(3)
+  })
+
+  it('drops a window’s retains when it reloads, crashes or goes away', async () => {
+    const sender = fakeSender(5)
+    await invokeFrom(sender, IPC_CHANNELS.localServersRetain)
+    await invokeFrom(sender, IPC_CHANNELS.localServersRetain)
+    const watchers = sender.listenerCount()
+
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    sender.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    expect(localServers.drop).not.toHaveBeenCalled()
+
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    sender.emit('render-process-gone', {}, { reason: 'crashed' })
+    sender.emit('destroyed')
+    expect(vi.mocked(localServers.drop).mock.calls).toEqual([[5], [5], [5]])
+
+    // The window is watched once, however often it retains.
+    expect(watchers).toBe(3)
+  })
+
   it('applies and persists a valid theme source', async () => {
     await invoke(IPC_CHANNELS.setThemeSource, 'light')
 
