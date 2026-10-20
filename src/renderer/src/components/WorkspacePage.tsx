@@ -1,7 +1,8 @@
 /**
  * The frame every shell page shares: the sidebar inset, the 52px titlebar with
  * the page title (or, with `titlebar`, the page's own controls in its place),
- * optional actions and the right-panel toggle, a scrolling
+ * optional actions and the right-panel toggle (tied to the page's project;
+ * disabled on pages without one), a scrolling
  * content column (or, with `fill`, a full-bleed area that does not scroll,
  * for the project browser), and an optional footer (the project terminal
  * drawer) that takes its height out of that column instead of covering it.
@@ -9,7 +10,7 @@
 import type { ReactNode } from 'react'
 
 import { isElectron } from '@renderer/lib/env'
-import { useRightPanelStore } from '@renderer/rightPanelStore'
+import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { RightPanelToggle } from './RightPanel'
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from './WorkspaceBreadcrumb'
 import { WorkspacePageContainer, type WorkspacePageWidth } from './WorkspacePageContainer'
@@ -24,6 +25,7 @@ export function WorkspacePage({
   titlebar,
   headerActions,
   footer,
+  rightPanelProjectId = null,
   children
 }: {
   title: string
@@ -41,9 +43,14 @@ export function WorkspacePage({
   headerActions?: ReactNode
   /** Rendered below the scrolling content, at full width. */
   footer?: ReactNode
+  /** The project whose right panel the titlebar toggle opens; none disables it. */
+  rightPanelProjectId?: string | null
   children: ReactNode
 }): React.JSX.Element {
-  const rightPanelOpen = useRightPanelStore((state) => state.isOpen)
+  const rightPanelOpen = useRightPanelStore(
+    (state) =>
+      rightPanelProjectId !== null && selectProjectRightPanel(state, rightPanelProjectId).isOpen
+  )
   return (
     <SidebarInset className="isolate h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
@@ -68,7 +75,7 @@ export function WorkspacePage({
             </>
           )}
           {headerActions}
-          <RightPanelToggle />
+          <RightPanelToggle projectId={rightPanelProjectId} />
         </WorkspacePageHeader>
         {fill ? (
           <div className="flex min-h-0 flex-1 flex-col">{children}</div>

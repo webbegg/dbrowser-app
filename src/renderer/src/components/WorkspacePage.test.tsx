@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { selectActiveRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { WorkspacePage } from './WorkspacePage'
 
 let root: Root
@@ -56,5 +57,33 @@ describe('WorkspacePage', () => {
     const titlebar = heading().parentElement
     expect(titlebar?.contains(controls)).toBe(true)
     expect(titlebar?.querySelector('button')?.textContent).toBe('More')
+  })
+
+  function rightPanelToggle(): HTMLButtonElement {
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]'
+    )
+    if (!button) throw new Error('missing right panel toggle')
+    return button
+  }
+
+  it('disables the right-panel toggle on a page without a project', () => {
+    act(() => root.render(<WorkspacePage title="Settings">content</WorkspacePage>))
+    expect(rightPanelToggle().disabled).toBe(true)
+  })
+
+  it("ties the right-panel toggle to the page's project", () => {
+    useRightPanelStore.setState({ byProjectId: {} })
+    act(() =>
+      root.render(
+        <WorkspacePage title="My project" fill rightPanelProjectId="project-1">
+          content
+        </WorkspacePage>
+      )
+    )
+    expect(rightPanelToggle().disabled).toBe(false)
+    act(() => rightPanelToggle().click())
+    expect(selectActiveRightPanel(useRightPanelStore.getState(), 'project-1')).toBe('environment')
+    expect(rightPanelToggle().getAttribute('aria-pressed')).toBe('true')
   })
 })

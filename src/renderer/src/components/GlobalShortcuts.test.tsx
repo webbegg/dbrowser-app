@@ -3,8 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { Project } from '@shared/contracts'
 import { detachedPreviewState } from '@shared/contracts/preview'
 import { usePreviewStore } from '@renderer/previewStore'
+import { useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { useTerminalStore } from '@renderer/terminalStore'
 import { GlobalShortcuts } from './GlobalShortcuts'
@@ -41,6 +43,9 @@ beforeEach(() => {
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
   routerMocks.navigate.mockReset()
   routerMocks.params = { projectId: 'project-1' }
+  useProjectsStore.setState({
+    projects: [{ id: 'project-1' } as Project, { id: 'project-2' } as Project]
+  })
   forward = null
   ;(window as { desktopBridge?: unknown }).desktopBridge = {
     onPreviewShortcut: (listener: (raw: unknown) => void) => {
@@ -77,6 +82,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   delete (window as { desktopBridge?: unknown }).desktopBridge
+  useProjectsStore.setState({ projects: null })
   document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
@@ -154,6 +160,34 @@ describe('GlobalShortcuts browser keys', () => {
   })
 })
 
+describe('GlobalShortcuts right panel', () => {
+  const toggleKey = { key: '∫', code: 'KeyB', metaKey: true, altKey: true }
+
+  function rerender(): void {
+    act(() => root.render(<GlobalShortcuts />))
+  }
+
+  it("toggles the current project's panel with mod+alt+b", () => {
+    const toggle = vi.fn()
+    useRightPanelStore.setState({ toggle })
+    expect(press(focus('#elsewhere'), toggleKey).defaultPrevented).toBe(true)
+    expect(toggle).toHaveBeenCalledExactlyOnceWith('project-1')
+  })
+
+  it('leaves the chord alone off a project page or on a project not in the list', () => {
+    const toggle = vi.fn()
+    useRightPanelStore.setState({ toggle })
+    routerMocks.params = {}
+    rerender()
+    expect(press(focus('#elsewhere'), toggleKey).defaultPrevented).toBe(false)
+    routerMocks.params = { projectId: 'project-9' }
+    rerender()
+    expect(press(focus('#elsewhere'), toggleKey).defaultPrevented).toBe(false)
+    act(() => forward?.({ projectId: 'project-9', command: 'rightPanel.toggle' }))
+    expect(toggle).not.toHaveBeenCalled()
+  })
+})
+
 describe('GlobalShortcuts forwarded from a focused page', () => {
   function forwarded(command: string, projectId = 'project-2'): void {
     act(() => forward?.({ projectId, command }))
@@ -182,9 +216,9 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
     const palette = vi.fn()
     window.addEventListener('dbrowser:toggle-sidebar', sidebar)
     window.addEventListener('dbrowser:open-command-palette', palette)
-    const toggleVisibility = vi.fn()
+    const toggle = vi.fn()
     const toggleDrawer = vi.fn()
-    useRightPanelStore.setState({ toggleVisibility })
+    useRightPanelStore.setState({ toggle })
     useTerminalStore.setState({ toggleDrawer })
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
     const forwardHistory = vi.spyOn(window.history, 'forward').mockImplementation(() => undefined)
@@ -199,7 +233,7 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
 
     expect(sidebar).toHaveBeenCalledTimes(1)
     expect(palette).toHaveBeenCalledTimes(1)
-    expect(toggleVisibility).toHaveBeenCalledTimes(1)
+    expect(toggle).toHaveBeenCalledExactlyOnceWith('project-1')
     expect(toggleDrawer).toHaveBeenCalledExactlyOnceWith('project-1')
     expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/settings' })
     expect(back).toHaveBeenCalledTimes(1)
