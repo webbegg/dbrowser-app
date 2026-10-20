@@ -6,9 +6,49 @@
  * convention of the upstream desktop IPC channels.
  */
 
+import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type {
+  AddProjectResult,
+  CreateNewProjectInput,
+  CreateNewProjectResult,
+  Project
+} from './project'
+import type { ProjectCloneSnapshot, ProjectCloneStartInput } from './projectClone'
+import type { ServerProvider } from './provider'
+import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
+import type { ClientSettings } from './settings'
+import type { GitHubAuthStatus } from './sourceControl'
+
 export const IPC_CHANNELS = {
   getAppInfo: 'desktop:get-app-info',
-  setThemeSource: 'desktop:set-theme-source'
+  setThemeSource: 'desktop:set-theme-source',
+  getWindowFullscreenState: 'desktop:get-window-fullscreen-state',
+  windowFullscreenStateChanged: 'desktop:window-fullscreen-state-changed',
+  getClientSettings: 'desktop:get-client-settings',
+  setOnboardingCompleted: 'desktop:set-onboarding-completed',
+  getProviders: 'desktop:get-providers',
+  refreshProviders: 'desktop:refresh-providers',
+  listProjects: 'desktop:list-projects',
+  addProject: 'desktop:add-project',
+  createNewProject: 'desktop:create-new-project',
+  removeProject: 'desktop:remove-project',
+  openProject: 'desktop:open-project',
+  revealProject: 'desktop:reveal-project',
+  projectsChanged: 'desktop:projects-changed',
+  startProjectClone: 'desktop:start-project-clone',
+  cancelProjectClone: 'desktop:cancel-project-clone',
+  retryProjectClone: 'desktop:retry-project-clone',
+  dismissProjectClone: 'desktop:dismiss-project-clone',
+  listProjectClones: 'desktop:list-project-clones',
+  projectClonesChanged: 'desktop:project-clones-changed',
+  browseFilesystem: 'desktop:browse-filesystem',
+  pickFolder: 'desktop:pick-folder',
+  getGitHubAuthStatus: 'desktop:get-github-auth-status',
+  setGitHubToken: 'desktop:set-github-token',
+  clearGitHubToken: 'desktop:clear-github-token',
+  listPullRequests: 'desktop:list-pull-requests',
+  refreshPullRequests: 'desktop:refresh-pull-requests',
+  openPullRequestUrl: 'desktop:open-pull-request-url'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -34,4 +74,80 @@ export interface DesktopBridge {
   getAppInfo: () => Promise<AppInfo>
   /** Syncs native UI (menus, dialogs, scrollbars) with the renderer's appearance mode. */
   setThemeSource: (source: ThemeSource) => Promise<void>
+  /** Whether the window is in native fullscreen (macOS hides the traffic lights there). */
+  getWindowFullscreenState: () => boolean
+  /** Subscribes to fullscreen changes; returns the unsubscribe function. */
+  onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => () => void
+  /** Settings persisted by the main process in `<userData>/settings.json`. */
+  getClientSettings: () => Promise<ClientSettings>
+  /** Marks onboarding finished (`true`, stamps the current time) or resets it (`false`). */
+  setOnboardingCompleted: (completed: boolean) => Promise<ClientSettings>
+  /** Last provider snapshots; probes the providers that have none or were not installed. */
+  getProviders: () => Promise<ServerProvider[]>
+  /** Re-probes every provider. */
+  refreshProviders: () => Promise<ServerProvider[]>
+  /** Projects persisted in `<userData>/projects.json`, in the order they were added. */
+  listProjects: () => Promise<Project[]>
+  /**
+   * Adds an existing folder as a project (`~` is expanded); a missing folder
+   * rejects with "Folder does not exist". A folder that already is a project
+   * resolves with that project and `created: false`.
+   */
+  addProject: (path: string) => Promise<AddProjectResult>
+  /**
+   * Creates `<parentPath>/<slug of name>` (suffixed `-2`, `-3`, ... when taken)
+   * as a Git repository with a README and a first commit, and adds it. A
+   * missing `git` or a failed commit still creates the project, with a warning.
+   */
+  createNewProject: (input: CreateNewProjectInput) => Promise<CreateNewProjectResult>
+  /** Removes a project from the list; its folder is never touched. */
+  removeProject: (projectId: string) => Promise<boolean>
+  /** Marks a project opened; resolves `null` for an unknown id. */
+  openProject: (projectId: string) => Promise<Project | null>
+  /** Shows a project's folder in the OS file manager. */
+  revealProject: (projectId: string) => Promise<void>
+  /** Pushed after every project list change; returns the unsubscribe function. */
+  onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
+  /**
+   * Validates a Git URL and its destination (`<parentPath>/<repo>`, which must
+   * not exist or be an empty directory) and starts cloning in the background;
+   * rejects before cloning when either is unusable. The project is added once
+   * the clone succeeds (the snapshot's `projectId`).
+   */
+  startProjectClone: (input: ProjectCloneStartInput) => Promise<ProjectCloneSnapshot>
+  /** Ends a running clone and removes its partial checkout; `false` when not running. */
+  cancelProjectClone: (cloneId: string) => Promise<boolean>
+  /** Re-runs a failed or cancelled clone with the same request; `false` otherwise. */
+  retryProjectClone: (cloneId: string) => Promise<boolean>
+  /** Forgets a clone that is not running; `false` otherwise. */
+  dismissProjectClone: (cloneId: string) => Promise<boolean>
+  /** Every tracked clone (running, recently done, failed or cancelled). */
+  listProjectClones: () => Promise<ProjectCloneSnapshot[]>
+  /** Pushed after every clone change (progress is throttled); returns the unsubscribe function. */
+  onProjectClonesChanged: (listener: (clones: ProjectCloneSnapshot[]) => void) => () => void
+  /** Lists the child directories of a typed path for the add-project folder browser. */
+  browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
+  /** Opens the native folder picker; resolves `null` when cancelled. */
+  pickFolder: (options?: PickFolderOptions) => Promise<string | null>
+  /**
+   * Where the GitHub credential comes from (Settings, `GH_TOKEN` /
+   * `GITHUB_TOKEN`, `gh auth token`) and whose account it is. Never the token.
+   */
+  getGitHubAuthStatus: () => Promise<GitHubAuthStatus>
+  /**
+   * Saves a GitHub token encrypted with the OS keychain (`safeStorage`);
+   * rejects when the OS offers no encryption. Resolves with the new status.
+   */
+  setGitHubToken: (token: string) => Promise<GitHubAuthStatus>
+  /** Removes the token saved in Settings; the environment and `gh` still apply. */
+  clearGitHubToken: () => Promise<GitHubAuthStatus>
+  /**
+   * Pull requests across every project's GitHub repository, from one search
+   * per hundred repositories. Answers within 30 s are served from a cache.
+   */
+  listPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
+  /** The same read, bypassing the cache. */
+  refreshPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
+  /** Opens a pull request in the default browser; only `https://github.com/` URLs. */
+  openPullRequestUrl: (url: string) => Promise<void>
 }

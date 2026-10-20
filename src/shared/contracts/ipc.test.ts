@@ -22,4 +22,11 @@ describe('IPC_CHANNELS', () => {
   it('exposes the app info channel', () => {
     expect(IPC_CHANNELS.getAppInfo).toBe('desktop:get-app-info')
   })
+
+  it('exposes the settings and provider channels', () => {
+    expect(IPC_CHANNELS.getClientSettings).toBe('desktop:get-client-settings')
+    expect(IPC_CHANNELS.setOnboardingCompleted).toBe('desktop:set-onboarding-completed')
+    expect(IPC_CHANNELS.getProviders).toBe('desktop:get-providers')
+    expect(IPC_CHANNELS.refreshProviders).toBe('desktop:refresh-providers')
+  })
 })
