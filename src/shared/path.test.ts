@@ -1,6 +1,6 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 // Ported from the upstream shared path tests; cases for helpers that are not
-// ported (workspace file links, new-project folder names) are left out.
+// ported (workspace file links) are left out.
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,6 +8,7 @@ import {
   isUncPath,
   isWindowsAbsolutePath,
   isWindowsDrivePath,
+  newProjectFolderName,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch
 } from './path'
@@ -46,5 +47,18 @@ describe('path helpers', () => {
     expect(normalizeProjectPathForComparison('C:')).toBe(normalizeProjectPathForComparison('C:/'))
     // Non-root drive paths keep their trailing separator trimmed as before.
     expect(normalizeProjectPathForDispatch('C:\\repo\\')).toBe('C:\\repo')
+  })
+
+  it("names a new project's folder from any typed name", () => {
+    expect(newProjectFolderName('Pinball Stats')).toBe('pinball-stats')
+    expect(newProjectFolderName('  Café & Crème!  ')).toBe('cafe-creme')
+    expect(newProjectFolderName('../../etc')).toBe('etc')
+    // Nothing usable left, so the folder falls back to a fixed name.
+    expect(newProjectFolderName('🎱🎱')).toBe('project')
+    expect(newProjectFolderName(`${'a'.repeat(63)} b`)).toBe('a'.repeat(63))
+    // Windows cannot make folders with device names.
+    expect(newProjectFolderName('Con')).toBe('con-project')
+    expect(newProjectFolderName('LPT1')).toBe('lpt1-project')
+    expect(newProjectFolderName('console')).toBe('console')
   })
 })

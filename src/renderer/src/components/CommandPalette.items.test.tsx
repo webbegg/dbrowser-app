@@ -109,10 +109,11 @@ describe('buildRootActionItems', () => {
 })
 
 describe('buildAddProjectSourceGroups', () => {
-  it('lists local folder and Git URL first, then providers that need setup', () => {
+  it('lists New project, local folder and Git URL first, then providers that need setup', () => {
     const [sources] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
     expect(sources?.value).toBe('sources')
     expect(sources?.items.map((item) => item.title)).toEqual([
+      'New project',
       'Local folder',
       'Git URL',
       'GitHub repository',
@@ -130,9 +131,15 @@ describe('buildAddProjectSourceGroups', () => {
     ])
   })
 
-  it('keeps local and URL sources selectable and open in the palette', () => {
+  it('keeps new, local and URL sources selectable and open in the palette', () => {
     const [sources] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
-    const [local, url] = (sources?.items ?? []).map(asAction)
+    const [created, local, url] = (sources?.items ?? []).map(asAction)
+    expect(created?.disabled).toBeFalsy()
+    expect(created?.keepOpen).toBe(true)
+    expect(created?.description).toBe('Start a new Git repository from a name')
+    expect(created?.searchTerms).toEqual(
+      expect.arrayContaining(['new project', 'create', 'git init'])
+    )
     expect(local?.disabled).toBeFalsy()
     expect(local?.keepOpen).toBe(true)
     expect(local?.description).toBe('Browse a folder on disk')
@@ -141,16 +148,20 @@ describe('buildAddProjectSourceGroups', () => {
     expect(url?.description).toBe('Clone from a remote URL')
   })
 
-  it('runs local and URL handlers when provided and does nothing otherwise', async () => {
+  it('runs new, local and URL handlers when provided and does nothing otherwise', async () => {
+    const onNewProject = vi.fn()
     const onLocalFolder = vi.fn()
     const onGitUrl = vi.fn()
     const [wired] = buildAddProjectSourceGroups({
       onSetupProvider: vi.fn(),
+      onNewProject,
       onLocalFolder,
       onGitUrl
     })
     await asAction(wired?.items[0]).run()
     await asAction(wired?.items[1]).run()
+    await asAction(wired?.items[2]).run()
+    expect(onNewProject).toHaveBeenCalledTimes(1)
     expect(onLocalFolder).toHaveBeenCalledTimes(1)
     expect(onGitUrl).toHaveBeenCalledTimes(1)
 
@@ -160,7 +171,7 @@ describe('buildAddProjectSourceGroups', () => {
 
   it('disables provider rows behind a Setup Required button', () => {
     const [sources] = buildAddProjectSourceGroups({ onSetupProvider: vi.fn() })
-    const providers = (sources?.items ?? []).slice(2)
+    const providers = (sources?.items ?? []).slice(3)
     expect(providers).toHaveLength(5)
     for (const provider of providers) {
       expect(provider.disabled).toBe(true)

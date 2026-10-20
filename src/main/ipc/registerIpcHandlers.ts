@@ -1,25 +1,37 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
+  decodePullRequestListInput,
   isThemeSource,
   type AddProjectResult,
   type AppInfo,
   type ClientSettings,
+  type CreateNewProjectInput,
+  type CreateNewProjectResult,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
+  type GitHubAuthStatus,
   type PickFolderOptions,
-  type Project
+  type Project,
+  type ProjectCloneSnapshot,
+  type ProjectCloneStartInput,
+  type PullRequestListResponse
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
+import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
+import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
+import type { PullRequestService } from '../sourceControl/pullRequestService'
+import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 
 export interface IpcHandlerDependencies {
   readonly settingsStore: SettingsStore
   readonly providerRegistry: ProviderRegistry
   readonly projectService: ProjectService
+  readonly projectCloneTracker: ProjectCloneTracker
   readonly browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
   /** Opens the native folder picker attached to `owner` (when given). */
   readonly pickFolder: (
@@ -28,6 +40,10 @@ export interface IpcHandlerDependencies {
   ) => Promise<string | null>
   /** `shell.openPath`: resolves with an error message, or `''` on success. */
   readonly openPath: (path: string) => Promise<string>
+  readonly gitHubAuth: GitHubAuth
+  readonly pullRequests: Pick<PullRequestService, 'list'>
+  /** `shell.openExternal`, only ever handed an allowlisted URL. */
+  readonly openExternal: (url: string) => Promise<void>
   readonly now?: () => Date
 }
 
@@ -36,6 +52,24 @@ function requireProjectId(value: unknown): string {
     throw new TypeError('Invalid project id')
   }
   return value
+}
+
+function requireCloneId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError('Invalid clone id')
+  }
+  return value
+}
+
+function decodeCloneStartInput(value: unknown): ProjectCloneStartInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid clone input')
+  }
+  const { remoteUrl, parentPath } = value as Record<string, unknown>
+  if (typeof remoteUrl !== 'string' || typeof parentPath !== 'string') {
+    throw new TypeError('Invalid clone input')
+  }
+  return { remoteUrl, parentPath }
 }
 
 function decodeBrowseInput(value: unknown): FilesystemBrowseInput {
@@ -47,6 +81,27 @@ function decodeBrowseInput(value: unknown): FilesystemBrowseInput {
     throw new TypeError('Invalid browse input')
   }
   return cwd === undefined ? { partialPath } : { partialPath, cwd }
+}
+
+function decodeCreateNewProjectInput(value: unknown): CreateNewProjectInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid new project input')
+  }
+  const { name, parentPath } = value as Record<string, unknown>
+  if (typeof name !== 'string' || typeof parentPath !== 'string') {
+    throw new TypeError('Invalid new project input')
+  }
+  return { name, parentPath }
+}
+
+/** Long enough for any GitHub token kind; the auth service checks the shape. */
+const MAX_TOKEN_INPUT_LENGTH = 1024
+
+function requireToken(value: unknown): string {
+  if (typeof value !== 'string' || value.length > MAX_TOKEN_INPUT_LENGTH) {
+    throw new TypeError('Invalid token')
+  }
+  return value
 }
 
 function decodePickFolderOptions(value: unknown): PickFolderOptions | undefined {
@@ -118,6 +173,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     return deps.projectService.addProject(path)
   })
 
+  ipcMain.handle(
+    IPC_CHANNELS.createNewProject,
+    (_event, input: unknown): Promise<CreateNewProjectResult> =>
+      deps.projectService.createNewProject(decodeCreateNewProjectInput(input))
+  )
+
   ipcMain.handle(IPC_CHANNELS.removeProject, (_event, projectId: unknown): Promise<boolean> =>
     deps.projectService.removeProject(requireProjectId(projectId))
   )
@@ -148,6 +209,37 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.startProjectClone,
+    (_event, input: unknown): Promise<ProjectCloneSnapshot> =>
+      deps.projectCloneTracker.start(decodeCloneStartInput(input))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.cancelProjectClone, (_event, cloneId: unknown): Promise<boolean> =>
+    deps.projectCloneTracker.cancel(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.retryProjectClone, (_event, cloneId: unknown): Promise<boolean> =>
+    deps.projectCloneTracker.retry(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.dismissProjectClone, (_event, cloneId: unknown): boolean =>
+    deps.projectCloneTracker.dismiss(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.listProjectClones, (): ProjectCloneSnapshot[] =>
+    deps.projectCloneTracker.list()
+  )
+
+  // Clones run detached from the window that started them; every window
+  // follows them (the tracker throttles progress).
+  deps.projectCloneTracker.subscribe((clones) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.projectClonesChanged, clones)
+    }
+  })
+
+  ipcMain.handle(
     IPC_CHANNELS.browseFilesystem,
     (_event, input: unknown): Promise<FilesystemBrowseResult> =>
       deps.browseFilesystem(decodeBrowseInput(input))
@@ -159,4 +251,41 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       BrowserWindow.fromWebContents(event.sender) ?? null
     )
   )
+
+  // The token goes in and never comes back: every answer is a GitHubAuthStatus.
+  ipcMain.handle(IPC_CHANNELS.getGitHubAuthStatus, (): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.status()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.setGitHubToken, (_event, token: unknown): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.setToken(requireToken(token))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.clearGitHubToken, (): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.clearToken()
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.listPullRequests,
+    (_event, input: unknown): Promise<PullRequestListResponse> =>
+      deps.pullRequests.list(decodePullRequestListInput(input))
+  )
+
+  // A refresh is the reader asking, so it is never a background read.
+  ipcMain.handle(
+    IPC_CHANNELS.refreshPullRequests,
+    (_event, input: unknown): Promise<PullRequestListResponse> =>
+      deps.pullRequests.list(
+        { ...decodePullRequestListInput(input), background: false },
+        { refresh: true }
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {
+    const allowed = toAllowedGitHubUrl(url)
+    if (allowed === null) {
+      throw new TypeError('Only https://github.com/ pages can be opened.')
+    }
+    await deps.openExternal(allowed)
+  })
 }

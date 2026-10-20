@@ -3,7 +3,10 @@
  * palette: the starting path, the default highlighted row, what Enter and
  * the primary modifier + Enter do, the submit button and footer labels,
  * where the native picker opens, and the client-side checks before a path is
- * sent to the main process. The React wiring lives in `CommandPalette.tsx`.
+ * sent to the main process. A typed folder that does not exist is never
+ * created: adding it fails with "Folder does not exist" (only "New project"
+ * creates folders). The "New project" parent-folder step reuses this browser.
+ * The React wiring lives in `CommandPalette.tsx`.
  */
 import type { FilesystemBrowseEntry } from '@shared/contracts'
 import {
@@ -28,7 +31,8 @@ export function getAddProjectInitialQuery(baseDirectory?: string | null): string
 /**
  * The typed path to add. With a trailing separator ("~/projects/foo/") it is
  * the listed directory itself; otherwise the user typed a leaf, so an exactly
- * matching entry wins and the raw query is the fallback (a folder to create).
+ * matching entry wins and the raw query is the fallback (which, when it does
+ * not exist, the main process rejects).
  */
 export function resolveAddProjectPath(input: {
   readonly query: string
@@ -74,16 +78,20 @@ export function resolveBrowseHighlightedRow(input: {
 }
 
 /**
- * What the primary modifier + Enter (and the input's Add button) adds: the
- * highlighted folder while a leaf is typed, otherwise the typed path (the
- * listed directory after a trailing separator, or a folder to create).
+ * What the primary modifier + Enter (and the input's Add button) adds: after
+ * a trailing separator the listed directory; with a typed leaf, the folder
+ * named exactly like it (even when fuzzy ranking highlights another), else
+ * the highlighted folder, else the typed path.
  */
 export function resolveBrowseAddPath(input: {
   readonly query: string
   readonly highlightedRow: BrowseHighlightedRow
+  readonly exactEntry: FilesystemBrowseEntry | null
   readonly typedPath: string
 }): string {
-  return input.highlightedRow?.kind === 'folder' && !hasTrailingPathSeparator(input.query)
+  if (hasTrailingPathSeparator(input.query)) return input.typedPath
+  if (input.exactEntry) return input.exactEntry.fullPath
+  return input.highlightedRow?.kind === 'folder'
     ? input.highlightedRow.entry.fullPath
     : input.typedPath
 }
@@ -109,6 +117,7 @@ export function resolveLocalFolderKeyAction(input: {
   readonly canSubmitBrowsePath: boolean
   readonly query: string
   readonly highlightedRow: BrowseHighlightedRow
+  readonly exactEntry: FilesystemBrowseEntry | null
   readonly typedPath: string
 }): LocalFolderKeyAction | null {
   if (input.key !== 'Enter') return null
@@ -136,17 +145,16 @@ export function getBrowseSubmitState(input: {
   readonly isMac: boolean
 }): {
   readonly canSubmitBrowsePath: boolean
-  /** The path the modifier + Enter adds does not exist yet; adding creates it. */
-  readonly willCreateProjectPath: boolean
-  readonly submitActionLabel: 'Add' | 'Create & Add'
+  /** The path the modifier + Enter adds does not exist; adding it fails. */
+  readonly isMissingPath: boolean
   readonly addShortcutLabel: string
   /** The footer's Enter hint; `undefined` hides it (Enter has nothing to open). */
   readonly footerActionLabel: 'Select' | 'Open' | undefined
   /** The footer's modifier + Enter hint; `undefined` hides it. */
-  readonly footerAddLabel: 'Add as project' | 'Create & add as project' | undefined
+  readonly footerAddLabel: 'Add as project' | undefined
 } {
   const canSubmitBrowsePath = input.isBrowsing && !input.relativePathNeedsActiveProject
-  const willCreateProjectPath =
+  const isMissingPath =
     canSubmitBrowsePath &&
     !input.isBrowsePending &&
     input.query.trim().length > 0 &&
@@ -156,19 +164,14 @@ export function getBrowseSubmitState(input: {
   const submitModifierLabel = input.isMac ? '\u2318' : 'Ctrl'
   return {
     canSubmitBrowsePath,
-    willCreateProjectPath,
-    submitActionLabel: willCreateProjectPath ? 'Create & Add' : 'Add',
+    isMissingPath,
     addShortcutLabel: `${submitModifierLabel} Enter`,
     footerActionLabel: !input.isBrowsing
       ? 'Select'
       : input.highlightedRowKind !== null
         ? 'Open'
         : undefined,
-    footerAddLabel: !canSubmitBrowsePath
-      ? undefined
-      : willCreateProjectPath
-        ? 'Create & add as project'
-        : 'Add as project'
+    footerAddLabel: canSubmitBrowsePath ? 'Add as project' : undefined
   }
 }
 

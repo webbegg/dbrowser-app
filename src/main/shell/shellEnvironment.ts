@@ -117,7 +117,10 @@ export function knownUserBinDirectories(
   home: string | undefined
 ): string[] {
   const homeBin = home ? [`${home}/.local/bin`] : []
-  if (platform === 'darwin') return [...homeBin, '/opt/homebrew/bin', '/usr/local/bin']
+  // /opt/local/bin is MacPorts (where gh lives on the dev machine).
+  if (platform === 'darwin') {
+    return [...homeBin, '/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin']
+  }
   if (platform === 'linux') return homeBin
   return []
 }

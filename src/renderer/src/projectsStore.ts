@@ -7,12 +7,19 @@
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
-import type { AddProjectResult, DesktopBridge, Project } from '@shared/contracts'
+import type {
+  AddProjectResult,
+  CreateNewProjectInput,
+  CreateNewProjectResult,
+  DesktopBridge,
+  Project
+} from '@shared/contracts'
 
 type ProjectsBridge = Pick<
   DesktopBridge,
   | 'listProjects'
   | 'addProject'
+  | 'createNewProject'
   | 'removeProject'
   | 'openProject'
   | 'revealProject'
@@ -26,6 +33,8 @@ export interface ProjectsState {
   load: () => Promise<void>
   /** Adds a folder by path; resolves with the new or already existing project. */
   addProject: (path: string) => Promise<AddProjectResult>
+  /** Creates a Git repository from a name in a parent folder and adds it. */
+  createNewProject: (input: CreateNewProjectInput) => Promise<CreateNewProjectResult>
   removeProject: (projectId: string) => Promise<void>
   /** Marks a project opened (palette ordering). */
   openProject: (projectId: string) => Promise<void>
@@ -63,6 +72,7 @@ export function createProjectsStore(
     const bridge = readBridge()
     if (
       !bridge?.addProject ||
+      !bridge.createNewProject ||
       !bridge.removeProject ||
       !bridge.openProject ||
       !bridge.revealProject ||
@@ -104,6 +114,11 @@ export function createProjectsStore(
     },
     addProject: async (path) => {
       const result = await requireBridge().addProject(path)
+      set((state) => ({ projects: upsert(state.projects, result.project) }))
+      return result
+    },
+    createNewProject: async (input) => {
+      const result = await requireBridge().createNewProject(input)
       set((state) => ({ projects: upsert(state.projects, result.project) }))
       return result
     },

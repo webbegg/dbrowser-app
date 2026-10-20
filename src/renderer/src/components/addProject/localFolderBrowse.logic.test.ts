@@ -8,6 +8,7 @@ import {
   getBrowseSubmitState,
   getFileManagerInitialPath,
   resolveAddProjectPath,
+  resolveBrowseAddPath,
   resolveBrowseHighlightedRow,
   resolveLocalFolderKeyAction
 } from './localFolderBrowse.logic'
@@ -61,43 +62,41 @@ describe('getBrowseSubmitState', () => {
   it('adds the listed folder with the modifier and has nothing to open without rows', () => {
     expect(getBrowseSubmitState(base)).toEqual({
       canSubmitBrowsePath: true,
-      willCreateProjectPath: false,
-      submitActionLabel: 'Add',
+      isMissingPath: false,
       addShortcutLabel: '\u2318 Enter',
       footerActionLabel: undefined,
       footerAddLabel: 'Add as project'
     })
   })
 
-  it('offers to create a folder that does not exist', () => {
+  it('flags a typed folder that does not exist, never offering to create it', () => {
     expect(getBrowseSubmitState({ ...base, hasBrowseResult: false })).toMatchObject({
-      willCreateProjectPath: true,
-      submitActionLabel: 'Create & Add',
-      footerAddLabel: 'Create & add as project'
+      isMissingPath: true,
+      canSubmitBrowsePath: true,
+      footerAddLabel: 'Add as project'
     })
     expect(getBrowseSubmitState({ ...base, query: '~/projects/new-app' })).toMatchObject({
-      willCreateProjectPath: true,
-      submitActionLabel: 'Create & Add'
+      isMissingPath: true
     })
     expect(
       getBrowseSubmitState({ ...base, query: '~/projects/app', hasExactEntry: true })
-    ).toMatchObject({ willCreateProjectPath: false, submitActionLabel: 'Add' })
+    ).toMatchObject({ isMissingPath: false })
   })
 
-  it('adds the highlighted folder, not a new one, while typing a leaf', () => {
+  it('adds the highlighted folder, not a missing one, while typing a leaf', () => {
     expect(
       getBrowseSubmitState({ ...base, query: '~/projects/dbap', highlightedRowKind: 'folder' })
-    ).toMatchObject({ willCreateProjectPath: false, submitActionLabel: 'Add' })
+    ).toMatchObject({ isMissingPath: false })
     // With a trailing separator the listed directory itself is added.
     expect(
       getBrowseSubmitState({ ...base, highlightedRowKind: 'folder', hasBrowseResult: false })
-    ).toMatchObject({ willCreateProjectPath: true })
+    ).toMatchObject({ isMissingPath: true })
   })
 
-  it('does not claim to create while the listing loads', () => {
+  it('does not flag a missing folder while the listing loads', () => {
     expect(
       getBrowseSubmitState({ ...base, hasBrowseResult: false, isBrowsePending: true })
-    ).toMatchObject({ willCreateProjectPath: false })
+    ).toMatchObject({ isMissingPath: false })
   })
 
   it('opens a highlighted row with Enter and labels the modifier per platform', () => {
@@ -116,7 +115,7 @@ describe('getBrowseSubmitState', () => {
   it('cannot submit a relative path without an active project', () => {
     expect(getBrowseSubmitState({ ...base, relativePathNeedsActiveProject: true })).toMatchObject({
       canSubmitBrowsePath: false,
-      willCreateProjectPath: false,
+      isMissingPath: false,
       footerActionLabel: undefined,
       footerAddLabel: undefined
     })
@@ -170,6 +169,38 @@ describe('resolveBrowseHighlightedRow', () => {
   })
 })
 
+describe('resolveBrowseAddPath', () => {
+  const exact = { name: 'app', fullPath: '/p/app' }
+  const other = { name: 'my-app', fullPath: '/p/my-app' }
+
+  it('prefers the exact leaf match, then the highlighted folder, then the typed path', () => {
+    expect(
+      resolveBrowseAddPath({
+        query: '~/p/app',
+        highlightedRow: { kind: 'folder', entry: other },
+        exactEntry: exact,
+        typedPath: '/p/app'
+      })
+    ).toBe('/p/app')
+    expect(
+      resolveBrowseAddPath({
+        query: '~/p/ap',
+        highlightedRow: { kind: 'folder', entry: other },
+        exactEntry: null,
+        typedPath: '~/p/ap'
+      })
+    ).toBe('/p/my-app')
+    expect(
+      resolveBrowseAddPath({
+        query: '~/p/',
+        highlightedRow: { kind: 'folder', entry: other },
+        exactEntry: null,
+        typedPath: '/p'
+      })
+    ).toBe('/p')
+  })
+})
+
 describe('resolveLocalFolderKeyAction', () => {
   const app = { name: 'dbrowser-app', fullPath: '/Users/me/projects/dbrowser-app' }
   const base = {
@@ -179,6 +210,7 @@ describe('resolveLocalFolderKeyAction', () => {
     canSubmitBrowsePath: true,
     query: '~/projects/dbap',
     highlightedRow: { kind: 'folder', entry: app },
+    exactEntry: null,
     typedPath: '~/projects/dbap'
   } as const
 
@@ -230,6 +262,21 @@ describe('resolveLocalFolderKeyAction', () => {
         highlightedRow: null
       })
     ).toEqual({ kind: 'add', path: '~/projects/new-app' })
+  })
+
+  it('adds an exactly typed folder even when fuzzy ranking highlights another', () => {
+    const exact = { name: 'app', fullPath: '/Users/me/projects/app' }
+    const ranked = { name: 'api-app', fullPath: '/Users/me/projects/api-app' }
+    expect(
+      resolveLocalFolderKeyAction({
+        ...base,
+        primaryModifier: true,
+        query: '~/projects/app',
+        highlightedRow: { kind: 'folder', entry: ranked },
+        exactEntry: exact,
+        typedPath: exact.fullPath
+      })
+    ).toEqual({ kind: 'add', path: '/Users/me/projects/app' })
   })
 
   it('cannot add when the path cannot be submitted, and ignores other keys', () => {

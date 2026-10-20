@@ -235,7 +235,7 @@ describe('installShellEnvironment', () => {
     ])
     expect(calls[2]?.args).toEqual(['getenv', 'PATH'])
     expect(calls[2]?.timeoutMs).toBe(2000)
-    expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin:/usr/local/bin')
+    expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin:/usr/local/bin:/opt/local/bin')
   })
 
   it('keeps the inherited PATH when every probe fails', async () => {
@@ -244,7 +244,7 @@ describe('installShellEnvironment', () => {
 
     await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
 
-    expect(env.PATH).toBe('/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin')
+    expect(env.PATH).toBe('/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin')
   })
 
   it('appends well-known user bin directories when the login shell gives no PATH', async () => {
@@ -255,7 +255,9 @@ describe('installShellEnvironment', () => {
 
     await installShellEnvironment({ env, platform: 'darwin', userShell: null, runCommand: run })
 
-    expect(env.PATH).toBe('/usr/bin:/bin:/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin')
+    expect(env.PATH).toBe(
+      '/usr/bin:/bin:/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin'
+    )
   })
 
   it('does not append fallback directories when the login shell returns a PATH', async () => {

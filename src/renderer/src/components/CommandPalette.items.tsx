@@ -5,6 +5,7 @@
  * view model can be tested without rendering.
  */
 import {
+  FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
@@ -60,6 +61,8 @@ export const ADD_PROJECT_PROVIDER_SOURCES: ReadonlyArray<AddProjectProviderSourc
 ]
 
 export interface AddProjectSourceHandlers {
+  /** Starts a new Git repository from a name. */
+  readonly onNewProject?: () => void | Promise<void>
   /** Browses for a local folder (wired in by the projects task). */
   readonly onLocalFolder?: () => void | Promise<void>
   /** Starts the Git URL clone flow (wired in by the clone task). */
@@ -98,6 +101,18 @@ export function buildAddProjectSourceGroups(
   handlers: AddProjectSourceHandlers
 ): CommandPaletteGroup[] {
   const items: CommandPaletteActionItem[] = [
+    {
+      kind: 'action',
+      value: 'action:add-project:new',
+      searchTerms: ['new project', 'create', 'empty', 'repository', 'git init'],
+      title: 'New project',
+      description: 'Start a new Git repository from a name',
+      icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => {
+        await (handlers.onNewProject ?? noop)()
+      }
+    },
     {
       kind: 'action',
       value: 'action:add-project:local',

@@ -18,6 +18,7 @@ type ProjectsBridge = Pick<
   DesktopBridge,
   | 'listProjects'
   | 'addProject'
+  | 'createNewProject'
   | 'removeProject'
   | 'openProject'
   | 'revealProject'
@@ -32,6 +33,11 @@ function fakeBridge(initial: Project[]): {
   const bridge: ProjectsBridge = {
     listProjects: vi.fn(async () => initial),
     addProject: vi.fn(async () => ({ created: true, project: project('new') })),
+    createNewProject: vi.fn(async () => ({
+      created: true,
+      project: project('fresh'),
+      warning: { kind: 'commit-failed' as const, message: 'no identity' }
+    })),
     removeProject: vi.fn(async () => true),
     openProject: vi.fn(async (id: string) => project(id, { lastOpenedAt: 'later' })),
     revealProject: vi.fn(async () => undefined),
@@ -82,6 +88,23 @@ describe('createProjectsStore', () => {
     expect(bridge.addProject).toHaveBeenCalledWith('~/code/new')
     expect(result.project.id).toBe('new')
     expect(store.getState().projects?.map((entry) => entry.id)).toEqual(['a', 'new'])
+  })
+
+  it('applies a new project and passes its warning through', async () => {
+    const { bridge } = fakeBridge([project('a')])
+    const store = createProjectsStore(() => bridge)
+    await store.getState().load()
+
+    const result = await store
+      .getState()
+      .createNewProject({ name: 'Fresh', parentPath: '~/projects' })
+
+    expect(bridge.createNewProject).toHaveBeenCalledWith({
+      name: 'Fresh',
+      parentPath: '~/projects'
+    })
+    expect(result.warning).toEqual({ kind: 'commit-failed', message: 'no identity' })
+    expect(store.getState().projects?.map((entry) => entry.id)).toEqual(['a', 'fresh'])
   })
 
   it('replaces an existing project instead of duplicating it', async () => {
