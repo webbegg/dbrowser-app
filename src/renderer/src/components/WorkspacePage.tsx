@@ -1,6 +1,7 @@
 /**
  * The frame every shell page shares: the sidebar inset, the 52px titlebar with
- * the page title, optional actions and the right-panel toggle, a scrolling
+ * the page title (or, with `titlebar`, the page's own controls in its place),
+ * optional actions and the right-panel toggle, a scrolling
  * content column (or, with `fill`, a full-bleed area that does not scroll,
  * for the project browser), and an optional footer (the project terminal
  * drawer) that takes its height out of that column instead of covering it.
@@ -20,6 +21,7 @@ export function WorkspacePage({
   width = 'readable',
   contentClassName,
   fill = false,
+  titlebar,
   headerActions,
   footer,
   children
@@ -29,6 +31,12 @@ export function WorkspacePage({
   contentClassName?: string
   /** The children fill the area between titlebar and footer, edge to edge, without scrolling. */
   fill?: boolean
+  /**
+   * Replaces the title in the titlebar (the title stays as a hidden heading).
+   * It sits between the sidebar inset and `headerActions`; the titlebar is
+   * its positioned ancestor.
+   */
+  titlebar?: ReactNode
   /** Rendered in the titlebar, before the right-panel toggle. */
   headerActions?: ReactNode
   /** Rendered below the scrolling content, at full width. */
@@ -39,13 +47,26 @@ export function WorkspacePage({
   return (
     <SidebarInset className="isolate h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
-        <WorkspacePageHeader electron={isElectron} reserveNativeControls={!rightPanelOpen}>
-          <WorkspaceBreadcrumb ariaLabel={`${title} breadcrumb`}>
-            <WorkspaceBreadcrumbItem current>
-              <h1 className="truncate">{title}</h1>
-            </WorkspaceBreadcrumbItem>
-          </WorkspaceBreadcrumb>
-          <div className="min-w-0 flex-1" />
+        <WorkspacePageHeader
+          electron={isElectron}
+          reserveNativeControls={!rightPanelOpen}
+          className="relative"
+        >
+          {titlebar === undefined ? (
+            <>
+              <WorkspaceBreadcrumb ariaLabel={`${title} breadcrumb`}>
+                <WorkspaceBreadcrumbItem current>
+                  <h1 className="truncate">{title}</h1>
+                </WorkspaceBreadcrumbItem>
+              </WorkspaceBreadcrumb>
+              <div className="min-w-0 flex-1" />
+            </>
+          ) : (
+            <>
+              <h1 className="sr-only">{title}</h1>
+              {titlebar}
+            </>
+          )}
           {headerActions}
           <RightPanelToggle />
         </WorkspacePageHeader>

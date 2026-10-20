@@ -1,9 +1,15 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * The project browser's toolbar: back, forward, reload, the URL bar, and the
- * dev server control at its trailing end, with a loading bar along its
- * bottom edge. The URL bar shows the page's URL until focused; Enter opens
- * what was typed (see `resolveAddressBarInput`), Escape restores it.
+ * The project browser's controls, laid out inside the page titlebar: back,
+ * forward, reload, the URL bar (taking the remaining width), and the dev
+ * server control at its trailing end, with a loading bar along the
+ * titlebar's bottom edge (the titlebar is its positioned ancestor). The URL
+ * bar shows the page's URL until focused; Enter opens what was typed (see
+ * `resolveAddressBarInput`), Escape restores it.
+ *
+ * The titlebar is a window drag region: buttons and the input are no-drag
+ * through the shared `.drag-region` rules, the URL bar's frame explicitly,
+ * and the gaps between controls stay draggable.
  *
  * Upstream: `PreviewChromeRow` of t3code
  * (`apps/web/src/components/preview/PreviewChromeRow.tsx`), without capture,
@@ -97,12 +103,9 @@ export function BrowserToolbar({
   }
 
   return (
-    <div className="relative shrink-0">
-      <form
-        onSubmit={submit}
-        className="flex h-10 items-center gap-1 border-border/60 border-b bg-background px-2"
-      >
-        <div className="flex items-center gap-0.5" role="group" aria-label="Navigation">
+    <>
+      <form onSubmit={submit} className="flex h-full min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Navigation">
           <ToolbarButton label="Back" disabled={!canGoBack} onClick={onBack}>
             <ArrowLeftIcon />
           </ToolbarButton>
@@ -113,7 +116,10 @@ export function BrowserToolbar({
             <RefreshIcon refreshing={loading} />
           </ToolbarButton>
         </div>
-        <InputGroup variant="ghost" className="h-7 min-w-0 flex-1">
+        <InputGroup
+          variant="ghost"
+          className="h-7 min-w-16 flex-1 bg-muted/40 [-webkit-app-region:no-drag]"
+        >
           <InputGroupInput
             ref={inputRef}
             aria-label="Address"
@@ -147,6 +153,6 @@ export function BrowserToolbar({
         className="preview-loading-progress pointer-events-none absolute bottom-0 left-0 z-10 h-0.5 w-full origin-left rounded-r-full bg-primary"
         style={{ boxShadow: '0 0 6px 1px var(--color-ring)' }}
       />
-    </div>
+    </>
   )
 }

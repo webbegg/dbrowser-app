@@ -3,7 +3,7 @@ import { EllipsisIcon, FolderOpenIcon, FolderXIcon, KeyRoundIcon, Trash2Icon } f
 import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
-import { ProjectBrowser } from '@renderer/components/browser/ProjectBrowser'
+import { ProjectBrowser, ProjectBrowserControls } from '@renderer/components/browser/ProjectBrowser'
 import { EnvironmentSection } from '@renderer/components/projectEnv/EnvironmentSection'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
@@ -38,8 +38,9 @@ export const Route = createFileRoute('/projects/$projectId')({
 })
 
 /**
- * A project's home: the embedded browser fills the page (its toolbar holds
- * the URL bar and the dev server control), with the terminal drawer at the
+ * A project's home: the embedded browser fills the page, its controls (back,
+ * forward, reload, URL bar, dev server control) in the titlebar instead of
+ * the project title, with the terminal drawer at the
  * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
  * the folder, opens the environment (`.env*` files, overrides and secrets)
  * in a sheet until it moves to the right panel, and removes the project.
@@ -129,6 +130,7 @@ function ProjectHomeRoute(): React.JSX.Element {
     <WorkspacePage
       title={project.title}
       fill
+      titlebar={<ProjectBrowserControls projectId={project.id} projectTitle={project.title} />}
       headerActions={
         <Menu>
           <MenuTrigger

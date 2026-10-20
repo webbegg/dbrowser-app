@@ -1,7 +1,8 @@
 /**
- * The dev server control in the browser toolbar: a status dot and label
- * (the error or the command in its tooltip), the output, restart and
- * Run / Stop buttons. Running an untrusted project first asks for trust. The
+ * The dev server control in the browser controls (the project titlebar): a
+ * status dot and label (the error or the command in its tooltip), the
+ * output, restart and Run / Stop buttons. Narrow windows keep the dot and
+ * the icons; the status label and the Run / Stop words hide. Running an untrusted project first asks for trust. The
  * browser loads the dev server's URL on its own once it runs.
  */
 import { PlayIcon, RotateCcwIcon, SquareIcon, SquareTerminalIcon } from 'lucide-react'
@@ -79,7 +80,7 @@ export function DevServerControl({
   const status = (
     <span className="flex items-center gap-1.5 px-1 text-muted-foreground text-xs">
       <DevServerStatusDot status={state.status} />
-      <span role="status" className="whitespace-nowrap">
+      <span role="status" className="whitespace-nowrap max-lg:sr-only">
         {devServerStatusLabel(state)}
       </span>
       {busy ? <Spinner size="sm" /> : null}
@@ -92,7 +93,12 @@ export function DevServerControl({
         status
       ) : (
         <Tooltip>
-          <TooltipTrigger render={<span className="cursor-default" />}>{status}</TooltipTrigger>
+          <TooltipTrigger
+            // A drag region swallows hover, so the tooltip's trigger opts out.
+            render={<span className="cursor-default [-webkit-app-region:no-drag]" />}
+          >
+            {status}
+          </TooltipTrigger>
           <TooltipPopup className="max-w-sm break-all font-mono text-xs">{detail}</TooltipPopup>
         </Tooltip>
       )}
@@ -153,12 +159,12 @@ export function DevServerControl({
           onClick={stop}
         >
           <SquareIcon />
-          Stop
+          <span className="max-md:sr-only">Stop</span>
         </Button>
       ) : (
         <Button type="button" size="xs" disabled={control.disabled} onClick={run}>
           <PlayIcon />
-          Run
+          <span className="max-md:sr-only">Run</span>
         </Button>
       )}
       {dialog}
