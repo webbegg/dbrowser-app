@@ -1,13 +1,16 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
-// Ported from the upstream palette logic tests. Thread, browse and overlay-mode
-// cases are not ported with their features; settings-search cases keep their
+// Ported from the upstream palette logic tests. Thread and overlay-mode cases
+// are not ported with their features; settings-search cases keep their
 // fixtures because dbrowser keeps the settings search group.
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  browseInputEndPaddingClass,
+  buildBrowseGroups,
   buildCommandPaletteRows,
   buildRootGroups,
   filterCommandPaletteGroups,
+  filterPinnedBrowseEntries,
   findHighlightedCommandPaletteItem,
   getCommandPaletteInputPlaceholder,
   getCommandPaletteMode,
@@ -256,6 +259,106 @@ describe('filterCommandPaletteGroups', () => {
       }).map((group) => group.value)
     ).toEqual(['actions'])
   })
+
+  it('matches scattered letters fuzzily and ranks the best match first', () => {
+    const action = (
+      value: string,
+      title: string,
+      terms: string[] = []
+    ): CommandPaletteActionItem => ({
+      kind: 'action',
+      value,
+      searchTerms: [title, ...terms],
+      title,
+      icon: null,
+      run: async () => undefined
+    })
+    const activeGroups: CommandPaletteGroup[] = [
+      {
+        value: 'actions',
+        label: 'Actions',
+        items: [
+          action('toggle-right-panel', 'Toggle right panel'),
+          action('open-settings', 'Open settings'),
+          action('toggle-sidebar', 'Toggle sidebar')
+        ]
+      }
+    ]
+    const groups = filterCommandPaletteGroups({
+      activeGroups,
+      query: 'tgsb',
+      isInSubmenu: false,
+      projectSearchItems: []
+    })
+    expect(groups.map((group) => group.items.map((item) => item.value))).toEqual([
+      ['toggle-sidebar']
+    ])
+    expect(groups[0]?.items[0]?.titleMatchPositions).toEqual([0, 2, 7, 11])
+
+    const ranked = filterCommandPaletteGroups({
+      activeGroups,
+      query: 'tog',
+      isInSubmenu: false,
+      projectSearchItems: []
+    })
+    // Same score: the shorter title wins, and the non-match is dropped.
+    expect(ranked[0]?.items.map((item) => item.value)).toEqual([
+      'toggle-sidebar',
+      'toggle-right-panel'
+    ])
+  })
+
+  it('ranks projects by title and workspace root, keeping group order', () => {
+    const project = (id: string, title: string, root: string): CommandPaletteActionItem => ({
+      kind: 'action',
+      value: `project:${id}`,
+      searchTerms: [title, root],
+      title,
+      description: root,
+      icon: null,
+      run: async () => undefined
+    })
+    const groups = filterCommandPaletteGroups({
+      activeGroups: [
+        {
+          value: 'actions',
+          label: 'Actions',
+          items: [
+            {
+              kind: 'action',
+              value: 'action:add-project',
+              searchTerms: ['Add project', 'folder'],
+              title: 'Add project',
+              icon: null,
+              run: async () => undefined
+            }
+          ]
+        }
+      ],
+      query: 'dbapp',
+      isInSubmenu: false,
+      projectSearchItems: [
+        project('notes', 'notes', '/Users/me/dbrowser/notes'),
+        project('dbrowser', 'dbrowser-app', '/Users/me/dbrowser/dbrowser-app'),
+        project('misc', 'misc', '/Users/me/misc')
+      ]
+    })
+    expect(groups.map((group) => group.value)).toEqual(['projects-search'])
+    expect(groups[0]?.items.map((item) => item.value)).toEqual(['project:dbrowser'])
+    expect(groups[0]?.items[0]?.titleMatchPositions).toEqual([0, 1, 9, 10, 11])
+
+    const byRoot = filterCommandPaletteGroups({
+      activeGroups: [],
+      query: 'me misc',
+      isInSubmenu: false,
+      projectSearchItems: [
+        project('notes', 'notes', '/Users/me/dbrowser/notes'),
+        project('misc', 'misc', '/Users/me/misc')
+      ]
+    })
+    // Words match in any order across the title and the workspace root; each must match.
+    expect(byRoot[0]?.items.map((item) => item.value)).toEqual(['project:misc'])
+  })
 })
 
 describe('virtualized command palette rows', () => {
@@ -303,10 +406,29 @@ describe('virtualized command palette rows', () => {
 
 describe('palette view model', () => {
   it('derives the mode and placeholder from the current view', () => {
+    const view = { addonIcon: null, groups: [] }
     expect(getCommandPaletteMode({ currentView: null })).toBe('root')
-    expect(getCommandPaletteMode({ currentView: { addonIcon: null, groups: [] } })).toBe('submenu')
+    expect(getCommandPaletteMode({ currentView: view })).toBe('submenu')
+    expect(getCommandPaletteMode({ currentView: null, isBrowsing: true })).toBe('root-browse')
+    expect(getCommandPaletteMode({ currentView: view, isBrowsing: true })).toBe('submenu-browse')
     expect(getCommandPaletteInputPlaceholder('root')).toBe('Search commands and projects...')
     expect(getCommandPaletteInputPlaceholder('submenu')).toBe('Search...')
+    expect(getCommandPaletteInputPlaceholder('root-browse')).toBe(
+      'Enter project path (e.g. ~/projects/my-app)'
+    )
+    expect(getCommandPaletteInputPlaceholder('submenu-browse')).toBe(
+      'Enter path (e.g. ~/projects/my-app)'
+    )
+  })
+
+  it('reserves room in the input for the browse submit button label', () => {
+    // The button always shows the modifier chip now ("Add ⌘ Enter").
+    expect(browseInputEndPaddingClass({ wideSubmitLabel: true })).toBe(
+      '*:data-[slot=autocomplete-input]:pe-52!'
+    )
+    expect(browseInputEndPaddingClass({ wideSubmitLabel: false })).toBe(
+      '*:data-[slot=autocomplete-input]:pe-30!'
+    )
   })
 
   it('builds root groups and drops empty ones', () => {
@@ -322,5 +444,119 @@ describe('palette view model', () => {
       { value: 'actions', label: 'Actions', items: [action] }
     ])
     expect(buildRootGroups({ actionItems: [], projectItems: [] })).toEqual([])
+  })
+})
+
+describe('buildBrowseGroups', () => {
+  it('lists the parent entry after the directories so it is never auto-highlighted', () => {
+    const groups = buildBrowseGroups({
+      browseEntries: [{ name: 'Downloads', fullPath: '/Users/test/Downloads' }],
+      browseQuery: '~/',
+      filterQuery: '',
+      canBrowseUp: true,
+      upIcon: null,
+      directoryIcon: null,
+      browseUp: vi.fn(),
+      browseTo: vi.fn()
+    })
+
+    expect(groups).toHaveLength(1)
+    expect(groups[0]?.value).toBe('directories')
+    expect(groups[0]?.label).toBe('Directories')
+    expect(groups[0]?.items.map((item) => [item.value, item.title])).toEqual([
+      ['browse:/Users/test/Downloads', 'Downloads'],
+      ['browse:up', '..']
+    ])
+  })
+
+  it('hides the parent entry while filtering and carries the matched positions', () => {
+    const entry = { name: 'dbrowser-app', fullPath: '/p/dbrowser-app' }
+    const groups = buildBrowseGroups({
+      browseEntries: [entry],
+      browseQuery: '/p/dbap',
+      filterQuery: 'dbap',
+      matchPositions: new Map([['/p/dbrowser-app', [0, 1, 9, 10]]]),
+      canBrowseUp: true,
+      upIcon: null,
+      directoryIcon: null,
+      browseUp: vi.fn(),
+      browseTo: vi.fn()
+    })
+    expect(groups[0]?.items.map((item) => [item.value, item.titleMatchPositions])).toEqual([
+      ['browse:/p/dbrowser-app', [0, 1, 9, 10]]
+    ])
+  })
+
+  it('waits for asynchronous browse navigation actions', async () => {
+    let finishNavigation: (() => void) | undefined
+    const browseTo = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNavigation = resolve
+        })
+    )
+    const groups = buildBrowseGroups({
+      browseEntries: [{ name: 'Downloads', fullPath: '/Users/test/Downloads' }],
+      browseQuery: '~/',
+      filterQuery: '',
+      canBrowseUp: false,
+      upIcon: null,
+      directoryIcon: null,
+      browseUp: vi.fn(),
+      browseTo
+    })
+    const item = groups[0]?.items[0]
+    if (!item || item.kind !== 'action') {
+      throw new Error('Expected a browse action')
+    }
+
+    let actionSettled = false
+    const action = item.run().then(() => {
+      actionSettled = true
+    })
+    await Promise.resolve()
+
+    expect(browseTo).toHaveBeenCalledWith('Downloads')
+    expect(actionSettled).toBe(false)
+
+    finishNavigation?.()
+    await action
+    expect(actionSettled).toBe(true)
+  })
+})
+
+describe('filterPinnedBrowseEntries', () => {
+  const entries = [
+    { name: 'repo', fullPath: '/projects/repo' },
+    { name: 'work', fullPath: '/projects/work' }
+  ]
+
+  it('shows sibling folders without losing an existing pinned destination', () => {
+    expect(
+      filterPinnedBrowseEntries({
+        browseEntries: entries,
+        filterQuery: 'repo',
+        pinnedDirectoryName: 'repo',
+        caseSensitive: true
+      })
+    ).toEqual({ visibleEntries: entries, exactEntry: entries[0] })
+  })
+
+  it('matches an existing pinned destination without Windows casing', () => {
+    const windowsEntries = [
+      { name: 'Repo', fullPath: 'C:\\projects\\Repo' },
+      { name: 'work', fullPath: 'C:\\projects\\work' }
+    ]
+    expect(
+      filterPinnedBrowseEntries({
+        browseEntries: windowsEntries,
+        filterQuery: 'repo',
+        pinnedDirectoryName: 'repo',
+        caseSensitive: false
+      })
+    ).toEqual({
+      visibleEntries: windowsEntries,
+      exactEntry: windowsEntries[0]
+    })
   })
 })

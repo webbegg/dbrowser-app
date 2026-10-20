@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
-  nativeTheme: { themeSource: 'system' as string }
+  nativeTheme: { themeSource: 'system' as string },
+  windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: unknown } }>
 }))
 
 vi.mock('electron', () => ({
   app: { getName: () => 'dbrowser', getVersion: () => '1.0.0' },
-  BrowserWindow: { fromWebContents: () => null },
+  BrowserWindow: { fromWebContents: () => null, getAllWindows: () => electron.windows },
   nativeTheme: electron.nativeTheme,
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
@@ -17,10 +18,20 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { DEFAULT_CLIENT_SETTINGS, IPC_CHANNELS, type ClientSettings } from '@shared/contracts'
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  IPC_CHANNELS,
+  type ClientSettings,
+  type GitHubAuthStatus,
+  type Project,
+  type PullRequestListResponse
+} from '@shared/contracts'
+import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
+import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
+import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
-import { registerIpcHandlers } from './registerIpcHandlers'
+import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
 
@@ -30,8 +41,53 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   return Promise.resolve().then(() => handler({}, ...args))
 }
 
+const PROJECT: Project = {
+  id: 'project-1',
+  title: 'app',
+  workspaceRoot: '/repo/app',
+  createdAt: NOW.toISOString(),
+  lastOpenedAt: NOW.toISOString()
+}
+
 let updates: Array<Partial<ClientSettings>>
 let registry: ProviderRegistry
+let projectListeners: Array<(projects: Project[]) => void>
+let projectService: ProjectService
+let cloneListeners: Array<(clones: ProjectCloneSnapshot[]) => void>
+let projectCloneTracker: ProjectCloneTracker
+let deps: IpcHandlerDependencies
+let gitHubAuth: IpcHandlerDependencies['gitHubAuth']
+let pullRequests: IpcHandlerDependencies['pullRequests']
+let openExternal: IpcHandlerDependencies['openExternal']
+
+const AUTH_STATUS: GitHubAuthStatus = { source: 'settings', login: 'bilal', canStoreToken: true }
+const LIST_RESPONSE: PullRequestListResponse = {
+  ok: true,
+  result: {
+    entries: [],
+    viewers: {},
+    errors: [],
+    truncated: false,
+    projectCount: 1,
+    repositoryCount: 1,
+    fetchedAt: NOW.toISOString()
+  }
+}
+
+const CLONE: ProjectCloneSnapshot = {
+  cloneId: 'clone-1',
+  remoteUrl: 'https://github.com/octocat/app.git',
+  destinationPath: '/repo/app',
+  phase: 'running',
+  stage: 'connecting',
+  percent: null,
+  detail: null,
+  error: null,
+  projectId: null,
+  startedAt: NOW.toISOString(),
+  endedAt: null,
+  sequence: 1
+}
 
 beforeEach(() => {
   electron.handlers.clear()
@@ -47,7 +103,55 @@ beforeEach(() => {
     }
   }
   registry = { getProviders: vi.fn(async () => []), refreshProviders: vi.fn(async () => []) }
-  registerIpcHandlers({ settingsStore, providerRegistry: registry, now: () => NOW })
+  projectListeners = []
+  electron.windows = []
+  projectService = {
+    list: vi.fn(async () => [PROJECT]),
+    getProject: vi.fn(async (id: string) => (id === PROJECT.id ? PROJECT : null)),
+    addProject: vi.fn(async () => ({ created: true, project: PROJECT })),
+    createNewProject: vi.fn(async () => ({ created: true, project: PROJECT, warning: null })),
+    removeProject: vi.fn(async () => true),
+    openProject: vi.fn(async () => PROJECT),
+    subscribe: (listener) => {
+      projectListeners.push(listener)
+      return () => undefined
+    }
+  }
+  cloneListeners = []
+  projectCloneTracker = {
+    start: vi.fn(async () => CLONE),
+    cancel: vi.fn(async () => true),
+    retry: vi.fn(async () => true),
+    dismiss: vi.fn(() => true),
+    list: vi.fn(() => [CLONE]),
+    subscribe: (listener) => {
+      cloneListeners.push(listener)
+      return () => undefined
+    },
+    whenSettled: vi.fn(async () => undefined),
+    dispose: vi.fn()
+  }
+  gitHubAuth = {
+    status: vi.fn(async () => AUTH_STATUS),
+    setToken: vi.fn(async () => AUTH_STATUS),
+    clearToken: vi.fn(async () => ({ source: 'none', canStoreToken: true }) as const)
+  }
+  pullRequests = { list: vi.fn(async () => LIST_RESPONSE) }
+  openExternal = vi.fn(async () => undefined)
+  deps = {
+    settingsStore,
+    gitHubAuth,
+    pullRequests,
+    openExternal,
+    providerRegistry: registry,
+    projectService,
+    projectCloneTracker,
+    browseFilesystem: vi.fn(async () => ({ parentPath: '/repo', entries: [] })),
+    pickFolder: vi.fn(async () => '/picked'),
+    openPath: vi.fn(async () => ''),
+    now: () => NOW
+  }
+  registerIpcHandlers(deps)
 })
 
 describe('registerIpcHandlers', () => {
@@ -96,5 +200,184 @@ describe('registerIpcHandlers', () => {
 
     expect(registry.getProviders).toHaveBeenCalledTimes(1)
     expect(registry.refreshProviders).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists, adds, opens and removes projects through the project service', async () => {
+    await expect(invoke(IPC_CHANNELS.listProjects)).resolves.toEqual([PROJECT])
+    await expect(invoke(IPC_CHANNELS.addProject, '~/code/app')).resolves.toEqual({
+      created: true,
+      project: PROJECT
+    })
+    await expect(invoke(IPC_CHANNELS.openProject, PROJECT.id)).resolves.toEqual(PROJECT)
+    await expect(invoke(IPC_CHANNELS.removeProject, PROJECT.id)).resolves.toBe(true)
+
+    expect(projectService.addProject).toHaveBeenCalledWith('~/code/app')
+    expect(projectService.openProject).toHaveBeenCalledWith(PROJECT.id)
+    expect(projectService.removeProject).toHaveBeenCalledWith(PROJECT.id)
+  })
+
+  it('validates and forwards new project requests', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.createNewProject, { name: 'App', parentPath: '~/projects' })
+    ).resolves.toEqual({ created: true, project: PROJECT, warning: null })
+    expect(projectService.createNewProject).toHaveBeenCalledWith({
+      name: 'App',
+      parentPath: '~/projects'
+    })
+
+    await expect(invoke(IPC_CHANNELS.createNewProject, { name: 'App' })).rejects.toThrow(
+      'Invalid new project input'
+    )
+    await expect(invoke(IPC_CHANNELS.createNewProject, 'App')).rejects.toThrow(
+      'Invalid new project input'
+    )
+    expect(projectService.createNewProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects malformed project arguments', async () => {
+    await expect(invoke(IPC_CHANNELS.addProject, 42)).rejects.toThrow('Invalid project path')
+    await expect(invoke(IPC_CHANNELS.removeProject, null)).rejects.toThrow('Invalid project id')
+    await expect(invoke(IPC_CHANNELS.openProject, {})).rejects.toThrow('Invalid project id')
+    await expect(invoke(IPC_CHANNELS.revealProject, 1)).rejects.toThrow('Invalid project id')
+    expect(projectService.addProject).not.toHaveBeenCalled()
+  })
+
+  it('reveals only known projects in the file manager', async () => {
+    await invoke(IPC_CHANNELS.revealProject, PROJECT.id)
+    expect(deps.openPath).toHaveBeenCalledWith(PROJECT.workspaceRoot)
+
+    await expect(invoke(IPC_CHANNELS.revealProject, 'missing')).rejects.toThrow('Project not found')
+    vi.mocked(deps.openPath).mockResolvedValueOnce('No application can open it')
+    await expect(invoke(IPC_CHANNELS.revealProject, PROJECT.id)).rejects.toThrow(
+      'No application can open it'
+    )
+  })
+
+  it('pushes project list changes to every open window', () => {
+    const send = vi.fn()
+    const destroyedSend = vi.fn()
+    electron.windows = [
+      { isDestroyed: () => false, webContents: { send } },
+      { isDestroyed: () => true, webContents: { send: destroyedSend } }
+    ]
+
+    for (const listener of projectListeners) listener([PROJECT])
+
+    expect(send).toHaveBeenCalledWith(IPC_CHANNELS.projectsChanged, [PROJECT])
+    expect(destroyedSend).not.toHaveBeenCalled()
+  })
+
+  it('validates and forwards filesystem browse requests', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.browseFilesystem, { partialPath: '~/', cwd: '/repo' })
+    ).resolves.toEqual({ parentPath: '/repo', entries: [] })
+    expect(deps.browseFilesystem).toHaveBeenCalledWith({ partialPath: '~/', cwd: '/repo' })
+
+    await expect(invoke(IPC_CHANNELS.browseFilesystem, { partialPath: 3 })).rejects.toThrow(
+      'Invalid browse input'
+    )
+    await expect(
+      invoke(IPC_CHANNELS.browseFilesystem, { partialPath: '~/', cwd: 3 })
+    ).rejects.toThrow('Invalid browse input')
+  })
+
+  it('opens the folder picker with a sanitized initial path', async () => {
+    await expect(invoke(IPC_CHANNELS.pickFolder, { initialPath: '~/code' })).resolves.toBe(
+      '/picked'
+    )
+    await invoke(IPC_CHANNELS.pickFolder)
+    await invoke(IPC_CHANNELS.pickFolder, { initialPath: 5 })
+
+    expect(vi.mocked(deps.pickFolder).mock.calls.map((call) => call[0])).toEqual([
+      { initialPath: '~/code' },
+      undefined,
+      undefined
+    ])
+  })
+
+  it('validates and forwards clone requests to the clone tracker', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.startProjectClone, { remoteUrl: 'octocat/app', parentPath: '~/projects' })
+    ).resolves.toEqual(CLONE)
+    expect(projectCloneTracker.start).toHaveBeenCalledWith({
+      remoteUrl: 'octocat/app',
+      parentPath: '~/projects'
+    })
+    await expect(invoke(IPC_CHANNELS.startProjectClone, { remoteUrl: 1 })).rejects.toThrow(
+      'Invalid clone input'
+    )
+    await expect(invoke(IPC_CHANNELS.startProjectClone, 'octocat/app')).rejects.toThrow(
+      'Invalid clone input'
+    )
+    expect(projectCloneTracker.start).toHaveBeenCalledTimes(1)
+
+    await expect(invoke(IPC_CHANNELS.listProjectClones)).resolves.toEqual([CLONE])
+    await expect(invoke(IPC_CHANNELS.cancelProjectClone, 'clone-1')).resolves.toBe(true)
+    await expect(invoke(IPC_CHANNELS.retryProjectClone, 'clone-1')).resolves.toBe(true)
+    await expect(invoke(IPC_CHANNELS.dismissProjectClone, 'clone-1')).resolves.toBe(true)
+    expect(projectCloneTracker.cancel).toHaveBeenCalledWith('clone-1')
+    expect(projectCloneTracker.retry).toHaveBeenCalledWith('clone-1')
+    expect(projectCloneTracker.dismiss).toHaveBeenCalledWith('clone-1')
+
+    await expect(invoke(IPC_CHANNELS.cancelProjectClone, 7)).rejects.toThrow('Invalid clone id')
+    await expect(invoke(IPC_CHANNELS.retryProjectClone, '')).rejects.toThrow('Invalid clone id')
+    await expect(invoke(IPC_CHANNELS.dismissProjectClone, null)).rejects.toThrow('Invalid clone id')
+  })
+
+  it('pushes clone snapshots to every open window', () => {
+    const send = vi.fn()
+    electron.windows = [{ isDestroyed: () => false, webContents: { send } }]
+
+    for (const listener of cloneListeners) listener([CLONE])
+
+    expect(send).toHaveBeenCalledWith(IPC_CHANNELS.projectClonesChanged, [CLONE])
+  })
+
+  it('reports the GitHub credential without ever returning a token', async () => {
+    const status = await invoke(IPC_CHANNELS.getGitHubAuthStatus)
+    expect(status).toEqual(AUTH_STATUS)
+
+    const saved = await invoke(IPC_CHANNELS.setGitHubToken, 'ghp_secret123')
+    expect(gitHubAuth.setToken).toHaveBeenCalledWith('ghp_secret123')
+    expect(JSON.stringify(saved)).not.toContain('ghp_secret123')
+
+    await expect(invoke(IPC_CHANNELS.clearGitHubToken)).resolves.toEqual({
+      source: 'none',
+      canStoreToken: true
+    })
+    await expect(invoke(IPC_CHANNELS.setGitHubToken, 42)).rejects.toThrow('Invalid token')
+    await expect(invoke(IPC_CHANNELS.setGitHubToken, 'x'.repeat(2000))).rejects.toThrow(
+      'Invalid token'
+    )
+  })
+
+  it('lists pull requests from a checked input, and refresh bypasses the cache', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.listPullRequests, { state: 'open', query: 'sidebar' })
+    ).resolves.toEqual(LIST_RESPONSE)
+    expect(pullRequests.list).toHaveBeenCalledWith({ state: 'open', query: 'sidebar' })
+
+    await invoke(IPC_CHANNELS.refreshPullRequests, { state: 'merged', background: true })
+    expect(pullRequests.list).toHaveBeenLastCalledWith(
+      { state: 'merged', background: false },
+      { refresh: true }
+    )
+
+    await expect(invoke(IPC_CHANNELS.listPullRequests, { state: 'nope' })).rejects.toThrow(
+      'Invalid pull request state'
+    )
+    await expect(invoke(IPC_CHANNELS.refreshPullRequests, null)).rejects.toThrow(TypeError)
+  })
+
+  it('opens only https://github.com/ pages in the browser', async () => {
+    await invoke(IPC_CHANNELS.openPullRequestUrl, 'https://github.com/acme/web/pull/7')
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/acme/web/pull/7')
+
+    for (const url of ['https://evil.example/x', 'file:///etc/passwd', 'http://github.com/a', 7]) {
+      await expect(invoke(IPC_CHANNELS.openPullRequestUrl, url)).rejects.toThrow(
+        'Only https://github.com/ pages can be opened.'
+      )
+    }
+    expect(openExternal).toHaveBeenCalledTimes(1)
   })
 })
