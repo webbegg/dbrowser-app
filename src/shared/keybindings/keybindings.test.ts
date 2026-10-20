@@ -385,6 +385,66 @@ describe('cross-command precedence', () => {
 })
 
 describe('resolveShortcutCommand', () => {
+  it('toggles the terminal drawer with mod+j, from inside the terminal only on macOS', () => {
+    const cmdJ = event({ key: 'j', code: 'KeyJ', metaKey: true })
+    const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
+    assert.strictEqual(
+      resolveShortcutCommand(cmdJ, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' }),
+      'terminal.toggle'
+    )
+    assert.strictEqual(
+      resolveShortcutCommand(ctrlJ, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'Win32' }),
+      'terminal.toggle'
+    )
+    assert.strictEqual(
+      resolveShortcutCommand(cmdJ, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: 'MacIntel',
+        context: { terminalFocus: true }
+      }),
+      'terminal.toggle'
+    )
+    assert.isNull(
+      resolveShortcutCommand(ctrlJ, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' })
+    )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'MacIntel'),
+      '⌘J'
+    )
+    // Off macOS the label names the chord that also works inside the shell.
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'Win32'),
+      'Ctrl+`'
+    )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'terminal.toggle', 'Linux x86_64'),
+      'Ctrl+`'
+    )
+  })
+
+  it('leaves Ctrl+J to the shell off macOS and toggles with Ctrl+` there instead', () => {
+    const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
+    const ctrlBackquote = event({ key: '`', code: 'Backquote', ctrlKey: true })
+    for (const platform of ['Win32', 'Linux x86_64']) {
+      assert.isNull(
+        resolveShortcutCommand(ctrlJ, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform,
+          context: { terminalFocus: true }
+        })
+      )
+      assert.strictEqual(
+        resolveShortcutCommand(ctrlBackquote, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform,
+          context: { terminalFocus: true }
+        }),
+        'terminal.toggle'
+      )
+      assert.strictEqual(
+        resolveShortcutCommand(ctrlBackquote, DEFAULT_RESOLVED_KEYBINDINGS, { platform }),
+        'terminal.toggle'
+      )
+    }
+  })
+
   it('navigates history with mod+[ and mod+] outside the terminal', () => {
     const back = event({ key: '[', code: 'BracketLeft', metaKey: true })
     const forward = event({ key: ']', code: 'BracketRight', ctrlKey: true })
@@ -401,6 +461,57 @@ describe('resolveShortcutCommand', () => {
         platform: 'MacIntel',
         context: { terminalFocus: true }
       })
+    )
+  })
+
+  it('binds the browser commands only while the browser has focus', () => {
+    const cases: Array<[Partial<ShortcutEventLike>, KeybindingCommand]> = [
+      [{ key: 'r', code: 'KeyR' }, 'preview.refresh'],
+      [{ key: 'l', code: 'KeyL' }, 'preview.focusUrl'],
+      [{ key: '=', code: 'Equal' }, 'preview.zoomIn'],
+      [{ key: '-', code: 'Minus' }, 'preview.zoomOut'],
+      [{ key: '0', code: 'Digit0' }, 'preview.resetZoom'],
+      [{ key: 'ˆ', code: 'KeyI', altKey: true }, 'preview.devtools']
+    ]
+    for (const [overrides, command] of cases) {
+      const chord = event({ metaKey: true, ...overrides })
+      assert.strictEqual(
+        resolveShortcutCommand(chord, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform: 'MacIntel',
+          context: { previewFocus: true }
+        }),
+        command
+      )
+      assert.isNull(
+        resolveShortcutCommand(chord, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' })
+      )
+    }
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: 'r', code: 'KeyR', ctrlKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        { platform: 'Win32', context: { previewFocus: true } }
+      ),
+      'preview.refresh'
+    )
+    // The `mod++` alias (a layout with an unshifted plus key).
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: '+', code: 'BracketRight', ctrlKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        { platform: 'Linux', context: { previewFocus: true } }
+      ),
+      'preview.zoomIn'
+    )
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'preview.zoomIn', {
+        platform: 'MacIntel',
+        context: { previewFocus: true }
+      }),
+      '⌘='
+    )
+    assert.isNull(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, 'preview.refresh', 'MacIntel')
     )
   })
 

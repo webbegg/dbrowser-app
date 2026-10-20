@@ -2,8 +2,13 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC_CHANNELS,
   type DesktopBridge,
+  type DevServerEvent,
+  type LocalServersSnapshot,
+  type PreviewShortcutEvent,
+  type PreviewState,
   type Project,
-  type ProjectCloneSnapshot
+  type ProjectCloneSnapshot,
+  type TerminalEvent
 } from '@shared/contracts'
 
 const bridge: DesktopBridge = {
@@ -25,6 +30,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.setOnboardingCompleted, completed),
   getProviders: () => ipcRenderer.invoke(IPC_CHANNELS.getProviders),
   refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders),
+  refreshProvider: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshProvider, input),
   listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.listProjects),
   addProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.addProject, path),
   createNewProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.createNewProject, input),
@@ -61,7 +67,83 @@ const bridge: DesktopBridge = {
   clearGitHubToken: () => ipcRenderer.invoke(IPC_CHANNELS.clearGitHubToken),
   listPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.listPullRequests, input),
   refreshPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshPullRequests, input),
-  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url)
+  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url),
+  openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
+  openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
+  // Fire-and-forget: keystrokes and resizes need no reply (see registerIpcHandlers).
+  writeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalWrite, input),
+  resizeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalResize, input),
+  closeTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalClose, input),
+  listTerminals: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalList, input),
+  onTerminalEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, terminalEvent: TerminalEvent): void => {
+      listener(terminalEvent)
+    }
+    ipcRenderer.on(IPC_CHANNELS.terminalEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.terminalEvent, handler)
+    }
+  },
+  getDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerGet, input),
+  trustDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerTrust, input),
+  startDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerStart, input),
+  stopDevServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.devServerStop, input),
+  onDevServerEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, devServerEvent: DevServerEvent): void => {
+      listener(devServerEvent)
+    }
+    ipcRenderer.on(IPC_CHANNELS.devServerEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.devServerEvent, handler)
+    }
+  },
+  getProjectEnv: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvGet, input),
+  setProjectEnvFileValue: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetFileValue, input),
+  setProjectEnvOverrides: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetOverrides, input),
+  setProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetSecret, input),
+  deleteProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvDeleteSecret, input),
+  revealProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvRevealSecret, input),
+  registerPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewRegisterWebview, input),
+  getPreviewState: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGetState, input),
+  getPreviewPartition: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewPartition, input),
+  navigatePreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewNavigate, input),
+  goBackPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoBack, input),
+  goForwardPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoForward, input),
+  reloadPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewRefresh, input),
+  hardReloadPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewHardReload, input),
+  zoomInPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewZoomIn, input),
+  zoomOutPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewZoomOut, input),
+  resetPreviewZoom: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewResetZoom, input),
+  openPreviewDevTools: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewOpenDevTools, input),
+  onPreviewState: (listener) => {
+    const handler = (_event: IpcRendererEvent, state: PreviewState): void => {
+      listener(state)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewStateChange, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewStateChange, handler)
+    }
+  },
+  onPreviewShortcut: (listener) => {
+    const handler = (_event: IpcRendererEvent, shortcut: PreviewShortcutEvent): void => {
+      listener(shortcut)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewShortcut, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewShortcut, handler)
+    }
+  },
+  retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),
+  releaseLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRelease),
+  onLocalServers: (listener) => {
+    const handler = (_event: IpcRendererEvent, snapshot: LocalServersSnapshot): void => {
+      listener(snapshot)
+    }
+    ipcRenderer.on(IPC_CHANNELS.localServersChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.localServersChanged, handler)
+    }
+  }
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

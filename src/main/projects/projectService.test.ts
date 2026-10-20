@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RunCommand } from '../providers/runCommand'
 import { WorkspaceRootNotDirectoryError } from '../workspace/workspacePaths'
@@ -19,13 +19,21 @@ const gitMissing: RunCommand = async () => {
   throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' })
 }
 
-function service(runCommand: RunCommand = gitMissing): ProjectService {
+function service(
+  runCommand: RunCommand = gitMissing,
+  onRemoved?: (projectId: string) => Promise<void>
+): ProjectService {
   const store = createProjectStore({
     directory: join(root, 'userData'),
     newId: () => `project-${++nextId}`,
     now: () => new Date('2026-10-14T12:00:00.000Z')
   })
-  return createProjectService({ store, homeDirectory: root, runCommand })
+  return createProjectService({
+    store,
+    homeDirectory: root,
+    runCommand,
+    ...(onRemoved ? { onRemoved } : {})
+  })
 }
 
 beforeEach(async () => {
@@ -159,5 +167,40 @@ describe('createProjectService.createNewProject', () => {
       'Enter a project name.'
     )
     expect(await readdir(root)).toEqual([])
+  })
+})
+
+describe('createProjectService.removeProject', () => {
+  it("cleans up a removed project's processes and data in the background", async () => {
+    await mkdir(join(root, 'app'))
+    let finishCleanup: () => void = () => {}
+    const removed: string[] = []
+    const projects = service(gitMissing, (projectId) => {
+      removed.push(projectId)
+      return new Promise<void>((resolve) => (finishCleanup = resolve))
+    })
+    const { project } = await projects.addProject(join(root, 'app'))
+
+    // The removal answers without waiting for the cleanup (a dev server may take seconds).
+    await expect(projects.removeProject(project.id)).resolves.toBe(true)
+    expect(removed).toEqual([project.id])
+    finishCleanup()
+
+    await expect(projects.removeProject(project.id)).resolves.toBe(false)
+    expect(removed).toEqual([project.id])
+  })
+
+  it('still removes the project when the cleanup fails', async () => {
+    await mkdir(join(root, 'app'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const projects = service(gitMissing, async () => {
+      throw new Error('boom')
+    })
+    const { project } = await projects.addProject(join(root, 'app'))
+
+    await expect(projects.removeProject(project.id)).resolves.toBe(true)
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(await projects.list()).toEqual([])
+    warn.mockRestore()
   })
 })

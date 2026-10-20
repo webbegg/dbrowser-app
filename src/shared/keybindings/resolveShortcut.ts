@@ -13,8 +13,9 @@ import type {
 } from './types'
 
 /**
- * Context identifiers a `when` clause can read. Surfaces that do not exist yet
- * (terminal, preview) are always false until their phases land.
+ * Context identifiers a `when` clause can read. Each caller sets the ones it
+ * knows (the terminal sets `terminalFocus`, the app shortcuts `previewFocus`);
+ * the rest are false.
  */
 export interface ShortcutMatchContext {
   terminalFocus: boolean
@@ -23,6 +24,8 @@ export interface ShortcutMatchContext {
   previewOpen: boolean
   isWeb: boolean
   isDesktop: boolean
+  /** Derived from the platform; lets a binding differ between macOS and the rest. */
+  isMac: boolean
   /** A text field, textarea, select or rich-text editor owns the keyboard.
       Optional: only chords that collide with native editing consult it. */
   editableFocus?: boolean
@@ -52,6 +55,7 @@ function resolveContext(options: ShortcutMatchOptions | undefined): ShortcutMatc
     previewOpen: false,
     isWeb: false,
     isDesktop: true,
+    isMac: isMacPlatform(resolvePlatform(options)),
     editableFocus: false,
     ...options?.context
   }

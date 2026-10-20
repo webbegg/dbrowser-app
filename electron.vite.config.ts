@@ -12,6 +12,18 @@ export default defineConfig({
   main: {
     resolve: {
       alias: sharedAlias
+    },
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          // Entry of the pty host utility process, built as its own file
+          // (out/main/ptyHost.js) so node-pty never enters the main bundle.
+          // src/main/pty/ptyHostProcess.ts forks it by that path; it is not
+          // imported with `?modulePath`, which would emit a second copy.
+          ptyHost: resolve('src/main/pty/ptyHost.ts')
+        }
+      }
     }
   },
   preload: {

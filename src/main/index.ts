@@ -1,18 +1,53 @@
-import { app, dialog, safeStorage, shell, BrowserWindow, nativeTheme } from 'electron'
+import {
+  app,
+  dialog,
+  safeStorage,
+  session,
+  shell,
+  webContents,
+  BrowserWindow,
+  nativeTheme
+} from 'electron'
 import { homedir } from 'os'
 import { join } from 'path'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { pathToFileURL } from 'url'
+import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
+import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
+import { createDevServerService } from './devServer/devServerService'
+import { httpProbe } from './devServer/probe'
+import { inspectProject } from './devServer/project'
+import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trustStore'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
+import { createProjectEnvService } from './projectEnv/projectEnvService'
+import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
+import { createLocalServerDiscovery } from './preview/localServerDiscovery'
+import {
+  createPortScanner,
+  execFileText,
+  nodeProcFileSystem,
+  portOfUrl
+} from './preview/portScanner'
+import { createPreviewService } from './preview/previewService'
+import { syncPreviewPartitions } from './preview/syncPreviewPartitions'
+import {
+  createPreviewPartitions,
+  createWebviewSecurity,
+  previewPartitionFor
+} from './preview/webviewSecurity'
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
+import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
+import { createPtyHostClient } from './pty/ptyHostClient'
+import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
 import { installShellEnvironment } from './shell/shellEnvironment'
 import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
@@ -22,6 +57,8 @@ import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
 import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
+import { createQuitGuard } from './terminal/quitGuard'
+import { createTerminalService } from './terminal/terminalService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
 
@@ -39,7 +76,70 @@ const settingsStore = createSettingsStore({ directory: app.getPath('userData') }
 const projectService = createProjectService({
   store: createProjectStore({ directory: app.getPath('userData') }),
   // New projects run `git`; wait for the login-shell PATH so it is found.
-  gitReady: shellEnvironmentReady
+  gitReady: shellEnvironmentReady,
+  // A removed project's dev server and terminals stop, its overrides and
+  // secrets are deleted, its browser is forgotten and its browser storage is
+  // cleared; the services are created below and only called after a removal.
+  onRemoved: async (projectId) => {
+    await devServerService.removeProject(projectId)
+    await terminalService.closeProject(projectId)
+    await projectEnvService.removeProject(projectId)
+    previewService.removeProject(projectId)
+    await webviewSecurity.clearProject(projectId)
+  }
+})
+
+// The embedded browser: only the current projects' preview partitions may
+// attach a `<webview>` to the window. The gate is synchronous, so the known
+// partitions follow the project list.
+const previewPartitions = createPreviewPartitions()
+syncPreviewPartitions({
+  list: () => projectService.list(),
+  subscribe: (listener) => projectService.subscribe(listener),
+  partitions: previewPartitions
+})
+const webviewSecurity = createWebviewSecurity({
+  isKnownPartition: (partition) => previewPartitions.has(partition),
+  openExternal: (url) => shell.openExternal(url),
+  sessionFor: (partition) => session.fromPartition(partition)
+})
+
+// The browsers' guests, registered by the renderer and driven from main. The
+// state goes to every window like the other pushes; a shortcut pressed in a
+// guest goes to the window hosting it.
+const previewService = createPreviewService({
+  fromId: (id) => webContents.fromId(id) ?? null,
+  sessionFor: (partition) => session.fromPartition(partition),
+  isKnownProject: (projectId) => previewPartitions.has(previewPartitionFor(projectId)),
+  emit: (state) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewStateChange, state)
+    }
+  },
+  emitShortcut: (event, host) => {
+    if (!host.isDestroyed()) host.send(IPC_CHANNELS.previewShortcut, event)
+  },
+  platform: process.platform,
+  keybindings: DEFAULT_RESOLVED_KEYBINDINGS
+})
+
+// Local servers: loopback HTTP servers the user started elsewhere (their own
+// terminal or agent), scanned only while a window offers them. Ports held by
+// dbrowser's own processes (main, renderers, GPU, utilities; not the shells
+// and dev servers they spawn) and, in development, the renderer's dev server
+// are never probed.
+const rendererDevServerPort = is.dev ? portOfUrl(process.env['ELECTRON_RENDERER_URL']) : null
+const localServerDiscovery = createLocalServerDiscovery({
+  scan: createPortScanner({
+    platform: process.platform,
+    exec: execFileText,
+    fs: nodeProcFileSystem,
+    fetch: (url, init) => fetch(url, init),
+    now: () => Date.now(),
+    excludedPids: () => new Set([process.pid, ...app.getAppMetrics().map((metric) => metric.pid)]),
+    excludedPorts: () => new Set(rendererDevServerPort === null ? [] : [rendererDevServerPort])
+  }).scan
 })
 
 const projectCloneTracker = createProjectCloneTracker({
@@ -85,6 +185,57 @@ const pullRequestService = createPullRequestService({
   viewer: gitHubViewer
 })
 
+// Env vars: the projects' `.env*` files (viewed and edited, never injected),
+// and the app overrides and safeStorage-encrypted secrets kept in userData.
+const projectEnvService = createProjectEnvService({
+  resolveProject: (projectId) => projectService.getProject(projectId),
+  store: createProjectEnvStore({ directory: app.getPath('userData'), safeStorage }),
+  runCommand,
+  // The gitignore check runs `git`, found through the login-shell PATH.
+  ready: shellEnvironmentReady
+})
+
+// Terminals. The pty host utility process is forked on the first spawn, so
+// the app pays nothing for it until a terminal opens.
+const ptyHost = createPtyHostClient({
+  fork: forkPtyHost,
+  onHostError: (message, id) => console.warn('pty host:', message, id ?? '')
+})
+const terminalService = createTerminalService({
+  ptyHost,
+  resolveProject: (projectId) => projectService.getProject(projectId),
+  // The shell gets the login-shell PATH like every other spawn.
+  ready: shellEnvironmentReady,
+  // A project's overrides and secrets, read at each spawn (terminals and the
+  // dev server alike) and applied over everything else. Vite never
+  // overwrites a variable already set, so they win over `.env*` files.
+  extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
+  // Every window follows every terminal, like the other pushes.
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.terminalEvent, event)
+    }
+  }
+})
+
+// Dev servers run their commands in the terminal service's command sessions,
+// so their output reaches the drawer like any terminal. Running a project's
+// commands needs the user's trust, remembered in userData.
+const devServerService = createDevServerService({
+  terminals: terminalService,
+  resolveProject: (projectId) => projectService.getProject(projectId),
+  inspect: (dir) => inspectProject(dir),
+  trustStore: createTrustStore(join(app.getPath('userData'), TRUST_FILE_NAME), nodeTrustFs),
+  probe: (url) => httpProbe(url),
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.devServerEvent, event)
+    }
+  }
+})
+
 const providerRegistry = createProviderRegistry({
   ready: shellEnvironmentReady,
   probes: {
@@ -120,7 +271,9 @@ function createWindow(): void {
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      // Preview guests; `webviewSecurity` gates every attach.
+      webviewTag: true
     }
   })
 
@@ -142,10 +295,17 @@ function createWindow(): void {
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  const rendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+  const rendererFile = join(__dirname, '../renderer/index.html')
+
+  // The window never leaves the app, and its `<webview>` guests are gated
+  // and hardened.
+  webviewSecurity.attach(mainWindow.webContents, rendererUrl ?? pathToFileURL(rendererFile).href)
+
+  if (rendererUrl) {
+    mainWindow.loadURL(rendererUrl)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(rendererFile)
   }
 }
 
@@ -156,11 +316,11 @@ app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
+  // F12 toggles DevTools in development; reload, DevTools (production) and
+  // zoom-out chords never reach the application menu, but do reach the page,
+  // where the browser's URL bar uses them (see `hostWindowShortcuts`).
   app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+    watchHostWindowShortcuts(window.webContents, { dev: is.dev })
   })
 
   // Apply the last appearance before the window exists so its native
@@ -183,7 +343,13 @@ app.whenReady().then(async () => {
     openPath: (path) => shell.openPath(path),
     gitHubAuth,
     pullRequests: pullRequestService,
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: (url) => shell.openExternal(url),
+    terminals: terminalService,
+    openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
+    devServers: devServerService,
+    preview: previewService,
+    projectEnv: projectEnvService,
+    localServers: localServerDiscovery
   })
 
   nativeTheme.on('updated', () => {
@@ -201,19 +367,43 @@ app.whenReady().then(async () => {
   })
 })
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
+// Quit when the last window closes, on every platform. On macOS too: a
+// windowless dbrowser would keep shells and dev servers running unseen.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
+  app.quit()
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
+// Local server polling stops too.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
+  localServerDiscovery.dispose()
 })
+
+// Shells and dev servers would outlive the app too. Quitting waits for them:
+// the first will-quit is cancelled, every dev server's process group gets
+// SIGTERM and then SIGKILL (once its leader exited, or after a 3 s grace
+// period), every terminal gets SIGHUP (SIGKILL after 1 s, given up after
+// another 1 s), then the pty host is killed and the quit runs again. The
+// group SIGKILL is sent before the pty host goes away, which is the only
+// process able to deliver it. The pty host is killed even when stopping them
+// timed out, which ends any shell left. The 8 s guard covers the worst case
+// (3 s + 2 s) with room for the pty host round trips.
+app.on(
+  'will-quit',
+  createQuitGuard({
+    stop: async () => {
+      await devServerService.stopAll()
+      await terminalService.disposeAll()
+    },
+    quit: () => {
+      ptyHost.dispose()
+      app.quit()
+    },
+    timeoutMs: 8_000,
+    onError: (cause) => console.warn('Could not stop every terminal.', cause)
+  })
+)
 
 // In this file you can include the rest of your app's specific main process
 // code. You can also put them in separate files and require them here.

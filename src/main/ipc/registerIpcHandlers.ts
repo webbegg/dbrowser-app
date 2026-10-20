@@ -1,21 +1,43 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
+  decodeDevServerProjectInput,
+  decodePreviewNavigateInput,
+  decodePreviewProjectInput,
+  decodePreviewRegisterInput,
+  decodeProjectEnvProjectInput,
+  decodeProjectSecretKeyInput,
+  decodeSetProjectEnvFileValueInput,
+  decodeSetProjectEnvOverridesInput,
+  decodeSetProjectSecretInput,
   decodePullRequestListInput,
+  decodeProviderRefreshInput,
+  decodeSetupTerminalOpenInput,
+  decodeTerminalCloseInput,
+  decodeTerminalListInput,
+  decodeTerminalOpenInput,
+  decodeTerminalResizeInput,
+  decodeTerminalWriteInput,
   isThemeSource,
   type AddProjectResult,
   type AppInfo,
   type ClientSettings,
   type CreateNewProjectInput,
   type CreateNewProjectResult,
+  type DevServerSnapshot,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
   type PickFolderOptions,
+  type PreviewState,
   type Project,
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
-  type PullRequestListResponse
+  type ProjectEnvSnapshot,
+  type PullRequestListResponse,
+  type SetupTerminalOpenInput,
+  type TerminalSnapshot,
+  type TerminalSummary
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
@@ -26,6 +48,11 @@ import type { SettingsStore } from '../settings/settingsStore'
 import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
+import type { DevServerService } from '../devServer/devServerService'
+import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
+import type { PreviewService } from '../preview/previewService'
+import type { ProjectEnvService } from '../projectEnv/projectEnvService'
+import type { TerminalService } from '../terminal/terminalService'
 
 export interface IpcHandlerDependencies {
   readonly settingsStore: SettingsStore
@@ -44,7 +71,38 @@ export interface IpcHandlerDependencies {
   readonly pullRequests: Pick<PullRequestService, 'list'>
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
+  readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
+  /** Opens a provider's setup shell; main maps provider and action to the command. */
+  readonly openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
+  readonly preview: Pick<
+    PreviewService,
+    | 'register'
+    | 'getState'
+    | 'partition'
+    | 'navigate'
+    | 'goBack'
+    | 'goForward'
+    | 'reload'
+    | 'hardReload'
+    | 'zoomIn'
+    | 'zoomOut'
+    | 'resetZoom'
+    | 'openDevTools'
+  >
+  readonly projectEnv: Pick<
+    ProjectEnvService,
+    'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
+  >
+  readonly localServers: Pick<LocalServerDiscovery, 'retain' | 'release' | 'drop'>
   readonly now?: () => Date
+}
+
+/** Decodes renderer input for an `invoke` handler; a malformed value rejects the call. */
+function requireInput<T>(value: unknown, decode: (value: unknown) => T | null, label: string): T {
+  const decoded = decode(value)
+  if (decoded === null) throw new TypeError(`Invalid ${label}`)
+  return decoded
 }
 
 function requireProjectId(value: unknown): string {
@@ -162,6 +220,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.refreshProviders, (): Promise<ServerProvider[]> =>
     deps.providerRegistry.refreshProviders()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.refreshProvider, (_event, input: unknown): Promise<ServerProvider> =>
+    deps.providerRegistry.refreshProvider(
+      requireInput(input, decodeProviderRefreshInput, 'provider refresh input').provider
+    )
   )
 
   ipcMain.handle(IPC_CHANNELS.listProjects, (): Promise<Project[]> => deps.projectService.list())
@@ -288,4 +352,171 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     }
     await deps.openExternal(allowed)
   })
+
+  // Terminals: the renderer names a project; main picks the folder, shell and env.
+  ipcMain.handle(IPC_CHANNELS.terminalOpen, (_event, input: unknown): Promise<TerminalSnapshot> =>
+    deps.terminals.open(requireInput(input, decodeTerminalOpenInput, 'terminal open input'))
+  )
+
+  // Setup shells: the renderer names a provider and an action, never a command.
+  ipcMain.handle(
+    IPC_CHANNELS.terminalOpenSetup,
+    (_event, input: unknown): Promise<TerminalSnapshot> =>
+      deps.openSetupTerminal(
+        requireInput(input, decodeSetupTerminalOpenInput, 'setup terminal input')
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.terminalClose, (_event, input: unknown): Promise<boolean> =>
+    deps.terminals.close(requireInput(input, decodeTerminalCloseInput, 'terminal close input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.terminalList, (_event, input: unknown): TerminalSummary[] =>
+    deps.terminals.list(requireInput(input, decodeTerminalListInput, 'terminal list input'))
+  )
+
+  // Keystrokes and resizes are fire-and-forget `send`s: no promise or reply
+  // per key, and they reach main in the order they were sent. Nothing can be
+  // answered, so malformed input is logged and dropped.
+  ipcMain.on(IPC_CHANNELS.terminalWrite, (_event, input: unknown) => {
+    const write = decodeTerminalWriteInput(input)
+    if (write === null) {
+      console.warn('Ignored a malformed terminal write.')
+      return
+    }
+    deps.terminals.write(write)
+  })
+
+  ipcMain.on(IPC_CHANNELS.terminalResize, (_event, input: unknown) => {
+    const resize = decodeTerminalResizeInput(input)
+    if (resize === null) {
+      console.warn('Ignored a malformed terminal resize.')
+      return
+    }
+    deps.terminals.resize(resize)
+  })
+
+  // Dev servers: the renderer names a project; main picks the folder, commands and env.
+  const devServerActions = [
+    [IPC_CHANNELS.devServerGet, deps.devServers.get],
+    [IPC_CHANNELS.devServerTrust, deps.devServers.trust],
+    [IPC_CHANNELS.devServerStart, deps.devServers.start],
+    [IPC_CHANNELS.devServerStop, deps.devServers.stop]
+  ] as const
+  for (const [channel, action] of devServerActions) {
+    ipcMain.handle(channel, (_event, input: unknown): Promise<DevServerSnapshot> =>
+      action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
+    )
+  }
+
+  // The embedded browser: the renderer names a project, its guest's
+  // webContents id and URLs. Main checks that the guest belongs to the
+  // asking window and the project's partition, and loads http(s) URLs only.
+  ipcMain.handle(
+    IPC_CHANNELS.previewRegisterWebview,
+    (event, input: unknown): Promise<PreviewState> =>
+      deps.preview.register(
+        requireInput(input, decodePreviewRegisterInput, 'preview register input'),
+        event.sender
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewNavigate, (_event, input: unknown): Promise<PreviewState> =>
+    deps.preview.navigate(requireInput(input, decodePreviewNavigateInput, 'preview navigate input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewGetState, (_event, input: unknown): PreviewState =>
+    deps.preview.getState(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewPartition, (_event, input: unknown): string =>
+    deps.preview.partition(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
+  const previewActions = [
+    [IPC_CHANNELS.previewGoBack, deps.preview.goBack],
+    [IPC_CHANNELS.previewGoForward, deps.preview.goForward],
+    [IPC_CHANNELS.previewRefresh, deps.preview.reload],
+    [IPC_CHANNELS.previewHardReload, deps.preview.hardReload],
+    [IPC_CHANNELS.previewZoomIn, deps.preview.zoomIn],
+    [IPC_CHANNELS.previewZoomOut, deps.preview.zoomOut],
+    [IPC_CHANNELS.previewResetZoom, deps.preview.resetZoom],
+    [IPC_CHANNELS.previewOpenDevTools, deps.preview.openDevTools]
+  ] as const
+  for (const [channel, action] of previewActions) {
+    ipcMain.handle(channel, (_event, input: unknown): Promise<PreviewState> =>
+      action(requireInput(input, decodePreviewProjectInput, 'preview input'))
+    )
+  }
+
+  // Local servers: a window retains discovery while it offers them. Retains
+  // are counted per window (no input is read) and forgotten when the window
+  // reloads, crashes or closes, so a renderer that never released them does
+  // not keep main scanning. The list goes to the retaining windows only.
+  const watchedLocalServerWindows = new Set<number>()
+  ipcMain.handle(IPC_CHANNELS.localServersRetain, (event): void => {
+    const sender = event.sender
+    const id = sender.id
+    if (!watchedLocalServerWindows.has(id)) {
+      watchedLocalServerWindows.add(id)
+      sender.once('destroyed', () => {
+        watchedLocalServerWindows.delete(id)
+        deps.localServers.drop(id)
+      })
+      sender.on('render-process-gone', () => deps.localServers.drop(id))
+      sender.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) deps.localServers.drop(id)
+      })
+    }
+    deps.localServers.retain(id, (snapshot) => {
+      if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.localServersChanged, snapshot)
+    })
+  })
+
+  ipcMain.handle(IPC_CHANNELS.localServersRelease, (event): void => {
+    deps.localServers.release(event.sender.id)
+  })
+
+  // Env vars: the renderer names a project and a bare `.env*` file name;
+  // main resolves every path. Secret values arrive only to be stored and
+  // leave only through the explicit reveal; errors never quote them.
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvGet,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.get(requireInput(input, decodeProjectEnvProjectInput, 'env input'))
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvSetFileValue,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.setFileValue(
+        requireInput(input, decodeSetProjectEnvFileValueInput, 'env file input')
+      )
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvSetOverrides,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.setOverrides(
+        requireInput(input, decodeSetProjectEnvOverridesInput, 'env overrides input')
+      )
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvSetSecret,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.setSecret(requireInput(input, decodeSetProjectSecretInput, 'secret input'))
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvDeleteSecret,
+    (_event, input: unknown): Promise<ProjectEnvSnapshot> =>
+      deps.projectEnv.deleteSecret(requireInput(input, decodeProjectSecretKeyInput, 'secret input'))
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectEnvRevealSecret,
+    (_event, input: unknown): Promise<string | null> =>
+      deps.projectEnv.revealSecret(requireInput(input, decodeProjectSecretKeyInput, 'secret input'))
+  )
 }

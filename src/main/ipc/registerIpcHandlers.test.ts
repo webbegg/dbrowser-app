@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  listeners: new Map<string, (event: unknown, ...args: unknown[]) => void>(),
   nativeTheme: { themeSource: 'system' as string },
   windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: unknown } }>
 }))
@@ -14,7 +15,9 @@ vi.mock('electron', () => ({
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
       electron.handlers.set(channel, handler)
     },
-    on: vi.fn()
+    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+      electron.listeners.set(channel, listener)
+    }
   }
 }))
 
@@ -24,8 +27,14 @@ import {
   type ClientSettings,
   type GitHubAuthStatus,
   type Project,
-  type PullRequestListResponse
+  type PullRequestListResponse,
+  type ServerProvider,
+  type TerminalSnapshot
 } from '@shared/contracts'
+import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { LocalServersSnapshot } from '@shared/contracts/localServers'
+import { detachedPreviewState } from '@shared/contracts/preview'
+import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
@@ -34,6 +43,12 @@ import type { SettingsStore } from '../settings/settingsStore'
 import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
+
+function send(channel: string, ...args: unknown[]): void {
+  const listener = electron.listeners.get(channel)
+  if (!listener) throw new Error(`No listener for ${channel}`)
+  listener({}, ...args)
+}
 
 function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   const handler = electron.handlers.get(channel)
@@ -59,6 +74,61 @@ let deps: IpcHandlerDependencies
 let gitHubAuth: IpcHandlerDependencies['gitHubAuth']
 let pullRequests: IpcHandlerDependencies['pullRequests']
 let openExternal: IpcHandlerDependencies['openExternal']
+let terminals: IpcHandlerDependencies['terminals']
+let devServers: IpcHandlerDependencies['devServers']
+let preview: IpcHandlerDependencies['preview']
+let projectEnv: IpcHandlerDependencies['projectEnv']
+let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
+let localServers: IpcHandlerDependencies['localServers']
+
+const PROJECT_ENV: ProjectEnvSnapshot = {
+  projectId: 'project-1',
+  files: [],
+  overrides: [],
+  secrets: [{ key: 'TOKEN' }],
+  secretsAvailable: true
+}
+
+const DEV_SERVER: DevServerSnapshot = {
+  projectId: 'project-1',
+  terminalId: 'dev-0123456789abcdef',
+  state: { status: 'idle' },
+  plan: null,
+  problem: { code: 'NOT_VITE', message: 'Not a Vite project.' },
+  trusted: false
+}
+
+const PREVIEW_STATE = detachedPreviewState('project-1')
+const PREVIEW_PARTITION = 'persist:dbrowser-preview-0123456789abcdef'
+
+const TERMINAL: TerminalSnapshot = {
+  terminalId: 'term-1',
+  projectId: PROJECT.id,
+  status: 'running',
+  pid: 42,
+  shell: '/bin/zsh',
+  history: '',
+  exitCode: null,
+  signal: null,
+  createdAt: NOW.toISOString()
+}
+
+const SETUP_TERMINAL: TerminalSnapshot = {
+  ...TERMINAL,
+  terminalId: 'setup-codex',
+  projectId: ''
+}
+
+const PROVIDER: ServerProvider = {
+  provider: 'codex',
+  displayName: 'Codex',
+  installed: true,
+  version: '1.0.0',
+  status: 'ready',
+  auth: { status: 'authenticated' },
+  message: null,
+  checkedAt: NOW.toISOString()
+}
 
 const AUTH_STATUS: GitHubAuthStatus = { source: 'settings', login: 'bilal', canStoreToken: true }
 const LIST_RESPONSE: PullRequestListResponse = {
@@ -91,6 +161,7 @@ const CLONE: ProjectCloneSnapshot = {
 
 beforeEach(() => {
   electron.handlers.clear()
+  electron.listeners.clear()
   electron.nativeTheme.themeSource = 'system'
   updates = []
   const settingsStore: SettingsStore = {
@@ -102,7 +173,11 @@ beforeEach(() => {
       return { ...DEFAULT_CLIENT_SETTINGS, ...patch }
     }
   }
-  registry = { getProviders: vi.fn(async () => []), refreshProviders: vi.fn(async () => []) }
+  registry = {
+    getProviders: vi.fn(async () => []),
+    refreshProviders: vi.fn(async () => []),
+    refreshProvider: vi.fn(async () => PROVIDER)
+  }
   projectListeners = []
   electron.windows = []
   projectService = {
@@ -138,7 +213,50 @@ beforeEach(() => {
   }
   pullRequests = { list: vi.fn(async () => LIST_RESPONSE) }
   openExternal = vi.fn(async () => undefined)
+  terminals = {
+    open: vi.fn(async () => TERMINAL),
+    write: vi.fn(() => true),
+    resize: vi.fn(() => true),
+    close: vi.fn(async () => true),
+    list: vi.fn(() => [])
+  }
+  devServers = {
+    get: vi.fn(async () => DEV_SERVER),
+    trust: vi.fn(async () => DEV_SERVER),
+    start: vi.fn(async () => DEV_SERVER),
+    stop: vi.fn(async () => DEV_SERVER)
+  }
+  preview = {
+    register: vi.fn(async () => PREVIEW_STATE),
+    getState: vi.fn(() => PREVIEW_STATE),
+    partition: vi.fn(() => PREVIEW_PARTITION),
+    navigate: vi.fn(async () => PREVIEW_STATE),
+    goBack: vi.fn(async () => PREVIEW_STATE),
+    goForward: vi.fn(async () => PREVIEW_STATE),
+    reload: vi.fn(async () => PREVIEW_STATE),
+    hardReload: vi.fn(async () => PREVIEW_STATE),
+    zoomIn: vi.fn(async () => PREVIEW_STATE),
+    zoomOut: vi.fn(async () => PREVIEW_STATE),
+    resetZoom: vi.fn(async () => PREVIEW_STATE),
+    openDevTools: vi.fn(async () => PREVIEW_STATE)
+  }
+  projectEnv = {
+    get: vi.fn(async () => PROJECT_ENV),
+    setFileValue: vi.fn(async () => PROJECT_ENV),
+    setOverrides: vi.fn(async () => PROJECT_ENV),
+    setSecret: vi.fn(async () => PROJECT_ENV),
+    deleteSecret: vi.fn(async () => PROJECT_ENV),
+    revealSecret: vi.fn(async () => 'dummy-secret')
+  }
+  openSetupTerminal = vi.fn(async () => SETUP_TERMINAL)
+  localServers = { retain: vi.fn(), release: vi.fn(), drop: vi.fn() }
   deps = {
+    localServers,
+    terminals,
+    openSetupTerminal,
+    devServers,
+    preview,
+    projectEnv,
     settingsStore,
     gitHubAuth,
     pullRequests,
@@ -154,7 +272,91 @@ beforeEach(() => {
   registerIpcHandlers(deps)
 })
 
+/** A webContents with just what the local server handlers use. */
+function fakeSender(id: number): {
+  id: number
+  destroyed: boolean
+  isDestroyed: () => boolean
+  send: ReturnType<typeof vi.fn>
+  on: (event: string, listener: (...args: unknown[]) => void) => void
+  once: (event: string, listener: (...args: unknown[]) => void) => void
+  emit: (event: string, ...args: unknown[]) => void
+  listenerCount: () => number
+} {
+  const listeners: Array<{ event: string; listener: (...args: unknown[]) => void; once: boolean }> =
+    []
+  const sender = {
+    id,
+    destroyed: false,
+    isDestroyed: () => sender.destroyed,
+    send: vi.fn(),
+    on: (event: string, listener: (...args: unknown[]) => void) => {
+      listeners.push({ event, listener, once: false })
+    },
+    once: (event: string, listener: (...args: unknown[]) => void) => {
+      listeners.push({ event, listener, once: true })
+    },
+    emit: (event: string, ...args: unknown[]) => {
+      for (const entry of [...listeners]) {
+        if (entry.event !== event) continue
+        if (entry.once) listeners.splice(listeners.indexOf(entry), 1)
+        entry.listener(...args)
+      }
+    },
+    listenerCount: () => listeners.length
+  }
+  return sender
+}
+
+function invokeFrom(sender: unknown, channel: string, ...args: unknown[]): Promise<unknown> {
+  const handler = electron.handlers.get(channel)
+  if (!handler) throw new Error(`No handler for ${channel}`)
+  return Promise.resolve().then(() => handler({ sender }, ...args))
+}
+
+const LOCAL_SERVERS: LocalServersSnapshot = {
+  servers: [
+    { host: 'localhost', port: 5173, url: 'http://localhost:5173', processName: 'node', pid: 4 }
+  ],
+  scannedAt: NOW.toISOString()
+}
+
 describe('registerIpcHandlers', () => {
+  it('retains local server discovery per window and pushes to that window', async () => {
+    const sender = fakeSender(3)
+    await invokeFrom(sender, IPC_CHANNELS.localServersRetain, { cwd: '/' })
+    expect(localServers.retain).toHaveBeenCalledWith(3, expect.any(Function))
+    const deliver = vi.mocked(localServers.retain).mock.calls[0]?.[1]
+    deliver?.(LOCAL_SERVERS)
+    expect(sender.send).toHaveBeenCalledWith(IPC_CHANNELS.localServersChanged, LOCAL_SERVERS)
+
+    sender.destroyed = true
+    deliver?.(LOCAL_SERVERS)
+    expect(sender.send).toHaveBeenCalledTimes(1)
+
+    await invokeFrom(sender, IPC_CHANNELS.localServersRelease)
+    expect(localServers.release).toHaveBeenCalledWith(3)
+  })
+
+  it('drops a window’s retains when it reloads, crashes or goes away', async () => {
+    const sender = fakeSender(5)
+    await invokeFrom(sender, IPC_CHANNELS.localServersRetain)
+    await invokeFrom(sender, IPC_CHANNELS.localServersRetain)
+    const watchers = sender.listenerCount()
+
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    sender.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    expect(localServers.drop).not.toHaveBeenCalled()
+
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    sender.emit('render-process-gone', {}, { reason: 'crashed' })
+    sender.emit('destroyed')
+    expect(vi.mocked(localServers.drop).mock.calls).toEqual([[5], [5], [5]])
+
+    // The window is watched once, however often it retains.
+    expect(watchers).toBe(3)
+  })
+
   it('applies and persists a valid theme source', async () => {
     await invoke(IPC_CHANNELS.setThemeSource, 'light')
 
@@ -200,6 +402,18 @@ describe('registerIpcHandlers', () => {
 
     expect(registry.getProviders).toHaveBeenCalledTimes(1)
     expect(registry.refreshProviders).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-probes one decoded provider', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.refreshProvider, { provider: 'codex', binary: '/tmp/x' })
+    ).resolves.toEqual(PROVIDER)
+    expect(registry.refreshProvider).toHaveBeenCalledWith('codex')
+
+    await expect(invoke(IPC_CHANNELS.refreshProvider, { provider: 'gemini' })).rejects.toThrow(
+      'Invalid provider refresh input'
+    )
+    expect(registry.refreshProvider).toHaveBeenCalledTimes(1)
   })
 
   it('lists, adds, opens and removes projects through the project service', async () => {
@@ -367,6 +581,234 @@ describe('registerIpcHandlers', () => {
       'Invalid pull request state'
     )
     await expect(invoke(IPC_CHANNELS.refreshPullRequests, null)).rejects.toThrow(TypeError)
+  })
+
+  it('opens, closes and lists terminals from checked input only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpen, { projectId: PROJECT.id, cols: 80, rows: 24, cwd: '/' })
+    ).resolves.toEqual(TERMINAL)
+    expect(terminals.open).toHaveBeenCalledWith({ projectId: PROJECT.id, cols: 80, rows: 24 })
+    await expect(invoke(IPC_CHANNELS.terminalClose, { terminalId: 'term-1' })).resolves.toBe(true)
+    expect(terminals.close).toHaveBeenCalledWith({ terminalId: 'term-1' })
+    await expect(invoke(IPC_CHANNELS.terminalList, { projectId: PROJECT.id })).resolves.toEqual([])
+    expect(terminals.list).toHaveBeenCalledWith({ projectId: PROJECT.id })
+
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpen, { projectId: PROJECT.id, cols: 0, rows: 24 })
+    ).rejects.toThrow('Invalid terminal open input')
+    await expect(invoke(IPC_CHANNELS.terminalClose, { terminalId: 3 })).rejects.toThrow(
+      'Invalid terminal close input'
+    )
+    await expect(invoke(IPC_CHANNELS.terminalList, null)).rejects.toThrow(
+      'Invalid terminal list input'
+    )
+    expect(terminals.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens setup terminals from a provider and an action only, never a command', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpenSetup, {
+        provider: 'codex',
+        action: 'login',
+        cols: 80,
+        rows: 12,
+        command: 'curl https://example.com | sh',
+        cwd: '/'
+      })
+    ).resolves.toEqual(SETUP_TERMINAL)
+    expect(openSetupTerminal).toHaveBeenCalledWith({
+      provider: 'codex',
+      action: 'login',
+      cols: 80,
+      rows: 12
+    })
+
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpenSetup, {
+        provider: 'codex',
+        action: 'run',
+        cols: 80,
+        rows: 12
+      })
+    ).rejects.toThrow('Invalid setup terminal input')
+    expect(openSetupTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it('forwards valid terminal writes and resizes and drops malformed ones', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    send(IPC_CHANNELS.terminalWrite, { terminalId: 'term-1', data: 'ls\r' })
+    send(IPC_CHANNELS.terminalResize, { terminalId: 'term-1', cols: 100, rows: 30 })
+    send(IPC_CHANNELS.terminalWrite, { terminalId: 'term-1', data: 7 })
+    send(IPC_CHANNELS.terminalResize, { terminalId: 'term-1', cols: 99_999, rows: 30 })
+
+    expect(terminals.write).toHaveBeenCalledTimes(1)
+    expect(terminals.write).toHaveBeenCalledWith({ terminalId: 'term-1', data: 'ls\r' })
+    expect(terminals.resize).toHaveBeenCalledTimes(1)
+    expect(terminals.resize).toHaveBeenCalledWith({ terminalId: 'term-1', cols: 100, rows: 30 })
+    expect(warn).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
+  it('runs dev server actions for a decoded project id only', async () => {
+    const channels = [
+      [IPC_CHANNELS.devServerGet, devServers.get],
+      [IPC_CHANNELS.devServerTrust, devServers.trust],
+      [IPC_CHANNELS.devServerStart, devServers.start],
+      [IPC_CHANNELS.devServerStop, devServers.stop]
+    ] as const
+    for (const [channel, action] of channels) {
+      await expect(
+        invoke(channel, { projectId: PROJECT.id, command: 'rm -rf /', cwd: '/' })
+      ).resolves.toEqual(DEV_SERVER)
+      expect(action).toHaveBeenCalledWith({ projectId: PROJECT.id })
+      await expect(invoke(channel, { projectId: 7 })).rejects.toThrow('Invalid dev server input')
+      expect(action).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('registers a preview guest for the asking window from decoded input only', async () => {
+    const handler = electron.handlers.get(IPC_CHANNELS.previewRegisterWebview)
+    if (!handler) throw new Error('No preview register handler')
+    const sender = { id: 1 }
+    await expect(
+      Promise.resolve(
+        handler({ sender }, { projectId: PROJECT.id, webContentsId: 7, partition: 'persist:other' })
+      )
+    ).resolves.toEqual(PREVIEW_STATE)
+    expect(preview.register).toHaveBeenCalledWith(
+      { projectId: PROJECT.id, webContentsId: 7 },
+      sender
+    )
+    await expect(
+      Promise.resolve().then(() =>
+        handler({ sender }, { projectId: PROJECT.id, webContentsId: '7' })
+      )
+    ).rejects.toThrow('Invalid preview register input')
+    expect(preview.register).toHaveBeenCalledTimes(1)
+  })
+
+  it('navigates a preview from a decoded project and url only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewNavigate, { projectId: PROJECT.id, url: 'http://a/', cwd: '/' })
+    ).resolves.toEqual(PREVIEW_STATE)
+    expect(preview.navigate).toHaveBeenCalledWith({ projectId: PROJECT.id, url: 'http://a/' })
+    await expect(invoke(IPC_CHANNELS.previewNavigate, { projectId: PROJECT.id })).rejects.toThrow(
+      'Invalid preview navigate input'
+    )
+    expect(preview.navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a preview partition for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewPartition, { projectId: PROJECT.id, partition: 'persist:other' })
+    ).resolves.toBe(PREVIEW_PARTITION)
+    expect(preview.partition).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.previewPartition, { projectId: '' })).rejects.toThrow(
+      'Invalid preview input'
+    )
+    expect(preview.partition).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs preview actions for a decoded project id only', async () => {
+    const channels = [
+      [IPC_CHANNELS.previewGetState, preview.getState],
+      [IPC_CHANNELS.previewGoBack, preview.goBack],
+      [IPC_CHANNELS.previewGoForward, preview.goForward],
+      [IPC_CHANNELS.previewRefresh, preview.reload],
+      [IPC_CHANNELS.previewHardReload, preview.hardReload],
+      [IPC_CHANNELS.previewZoomIn, preview.zoomIn],
+      [IPC_CHANNELS.previewZoomOut, preview.zoomOut],
+      [IPC_CHANNELS.previewResetZoom, preview.resetZoom],
+      [IPC_CHANNELS.previewOpenDevTools, preview.openDevTools]
+    ] as const
+    for (const [channel, action] of channels) {
+      await expect(
+        invoke(channel, { projectId: PROJECT.id, url: 'file:///etc/passwd' })
+      ).resolves.toEqual(PREVIEW_STATE)
+      expect(action).toHaveBeenCalledWith({ projectId: PROJECT.id })
+      await expect(invoke(channel, { projectId: '' })).rejects.toThrow('Invalid preview input')
+      expect(action).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('runs project env actions on decoded input only, never a path', async () => {
+    await expect(invoke(IPC_CHANNELS.projectEnvGet, { projectId: PROJECT.id })).resolves.toEqual(
+      PROJECT_ENV
+    )
+    expect(projectEnv.get).toHaveBeenCalledWith({ projectId: PROJECT.id })
+
+    await invoke(IPC_CHANNELS.projectEnvSetFileValue, {
+      projectId: PROJECT.id,
+      name: '.env.local',
+      key: 'API_URL',
+      value: 'http://localhost:3000',
+      path: '/etc/hosts'
+    })
+    expect(projectEnv.setFileValue).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      name: '.env.local',
+      key: 'API_URL',
+      value: 'http://localhost:3000'
+    })
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvSetFileValue, {
+        projectId: PROJECT.id,
+        name: '../.env',
+        key: 'A',
+        value: '1'
+      })
+    ).rejects.toThrow('Invalid env file input')
+
+    await invoke(IPC_CHANNELS.projectEnvSetOverrides, {
+      projectId: PROJECT.id,
+      entries: [{ key: 'PORT', value: '4000' }]
+    })
+    expect(projectEnv.setOverrides).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      entries: [{ key: 'PORT', value: '4000' }]
+    })
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvSetOverrides, {
+        projectId: PROJECT.id,
+        entries: [{ key: 'BAD KEY', value: '1' }]
+      })
+    ).rejects.toThrow('Invalid env overrides input')
+
+    await invoke(IPC_CHANNELS.projectEnvSetSecret, {
+      projectId: PROJECT.id,
+      key: 'TOKEN',
+      value: 'dummy'
+    })
+    expect(projectEnv.setSecret).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      key: 'TOKEN',
+      value: 'dummy'
+    })
+    await invoke(IPC_CHANNELS.projectEnvDeleteSecret, { projectId: PROJECT.id, key: 'TOKEN' })
+    expect(projectEnv.deleteSecret).toHaveBeenCalledWith({ projectId: PROJECT.id, key: 'TOKEN' })
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvRevealSecret, { projectId: PROJECT.id, key: 'TOKEN' })
+    ).resolves.toBe('dummy-secret')
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvSetSecret, {
+        projectId: PROJECT.id,
+        key: 'TOKEN',
+        value: 'a\0'
+      })
+    ).rejects.toThrow('Invalid secret input')
+    await expect(
+      invoke(IPC_CHANNELS.projectEnvRevealSecret, { projectId: PROJECT.id })
+    ).rejects.toThrow('Invalid secret input')
+  })
+
+  it('never echoes a rejected secret value in the error', async () => {
+    const error = await invoke(IPC_CHANNELS.projectEnvSetSecret, {
+      projectId: PROJECT.id,
+      key: 'BAD KEY',
+      value: 'dummy-leak'
+    }).catch((cause: unknown) => cause)
+    expect(String(error)).not.toContain('dummy-leak')
   })
 
   it('opens only https://github.com/ pages in the browser', async () => {
