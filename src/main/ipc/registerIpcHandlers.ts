@@ -1,11 +1,291 @@
-import { app, ipcMain } from 'electron'
-import { IPC_CHANNELS, type AppInfo } from '@shared/contracts'
+import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
+import {
+  IPC_CHANNELS,
+  decodePullRequestListInput,
+  isThemeSource,
+  type AddProjectResult,
+  type AppInfo,
+  type ClientSettings,
+  type CreateNewProjectInput,
+  type CreateNewProjectResult,
+  type FilesystemBrowseInput,
+  type FilesystemBrowseResult,
+  type GitHubAuthStatus,
+  type PickFolderOptions,
+  type Project,
+  type ProjectCloneSnapshot,
+  type ProjectCloneStartInput,
+  type PullRequestListResponse
+} from '@shared/contracts'
+import type { ServerProvider } from '@shared/contracts/provider'
 
-export function registerIpcHandlers(): void {
+import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
+import type { ProjectService } from '../projects/projectService'
+import type { ProviderRegistry } from '../providers/providerRegistry'
+import type { SettingsStore } from '../settings/settingsStore'
+import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
+import type { PullRequestService } from '../sourceControl/pullRequestService'
+import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
+
+export interface IpcHandlerDependencies {
+  readonly settingsStore: SettingsStore
+  readonly providerRegistry: ProviderRegistry
+  readonly projectService: ProjectService
+  readonly projectCloneTracker: ProjectCloneTracker
+  readonly browseFilesystem: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>
+  /** Opens the native folder picker attached to `owner` (when given). */
+  readonly pickFolder: (
+    options: PickFolderOptions | undefined,
+    owner: BrowserWindow | null
+  ) => Promise<string | null>
+  /** `shell.openPath`: resolves with an error message, or `''` on success. */
+  readonly openPath: (path: string) => Promise<string>
+  readonly gitHubAuth: GitHubAuth
+  readonly pullRequests: Pick<PullRequestService, 'list'>
+  /** `shell.openExternal`, only ever handed an allowlisted URL. */
+  readonly openExternal: (url: string) => Promise<void>
+  readonly now?: () => Date
+}
+
+function requireProjectId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError('Invalid project id')
+  }
+  return value
+}
+
+function requireCloneId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError('Invalid clone id')
+  }
+  return value
+}
+
+function decodeCloneStartInput(value: unknown): ProjectCloneStartInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid clone input')
+  }
+  const { remoteUrl, parentPath } = value as Record<string, unknown>
+  if (typeof remoteUrl !== 'string' || typeof parentPath !== 'string') {
+    throw new TypeError('Invalid clone input')
+  }
+  return { remoteUrl, parentPath }
+}
+
+function decodeBrowseInput(value: unknown): FilesystemBrowseInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid browse input')
+  }
+  const { partialPath, cwd } = value as Record<string, unknown>
+  if (typeof partialPath !== 'string' || (cwd !== undefined && typeof cwd !== 'string')) {
+    throw new TypeError('Invalid browse input')
+  }
+  return cwd === undefined ? { partialPath } : { partialPath, cwd }
+}
+
+function decodeCreateNewProjectInput(value: unknown): CreateNewProjectInput {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('Invalid new project input')
+  }
+  const { name, parentPath } = value as Record<string, unknown>
+  if (typeof name !== 'string' || typeof parentPath !== 'string') {
+    throw new TypeError('Invalid new project input')
+  }
+  return { name, parentPath }
+}
+
+/** Long enough for any GitHub token kind; the auth service checks the shape. */
+const MAX_TOKEN_INPUT_LENGTH = 1024
+
+function requireToken(value: unknown): string {
+  if (typeof value !== 'string' || value.length > MAX_TOKEN_INPUT_LENGTH) {
+    throw new TypeError('Invalid token')
+  }
+  return value
+}
+
+function decodePickFolderOptions(value: unknown): PickFolderOptions | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { initialPath } = value as Record<string, unknown>
+  return typeof initialPath === 'string' ? { initialPath } : undefined
+}
+
+export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
+  const now = deps.now ?? (() => new Date())
+
   ipcMain.handle(IPC_CHANNELS.getAppInfo, (): AppInfo => ({
     name: app.getName(),
     version: app.getVersion(),
     platform: process.platform,
     electronVersion: process.versions.electron
   }))
+
+  ipcMain.handle(IPC_CHANNELS.setThemeSource, async (_event, source: unknown): Promise<void> => {
+    if (!isThemeSource(source)) {
+      throw new TypeError('Invalid theme source')
+    }
+    nativeTheme.themeSource = source
+    // Persisted so the next launch applies it before the window paints. The
+    // renderer re-sends its mode on every launch; skip the write when unchanged.
+    if (deps.settingsStore.get().appearanceMode === source) return
+    try {
+      await deps.settingsStore.update({ appearanceMode: source })
+    } catch (cause) {
+      console.error('Failed to persist the appearance mode.', cause)
+    }
+  })
+
+  // Synchronous so the renderer can read the initial layout before first paint.
+  ipcMain.on(IPC_CHANNELS.getWindowFullscreenState, (event) => {
+    event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() === true
+  })
+
+  ipcMain.handle(IPC_CHANNELS.getClientSettings, (): Promise<ClientSettings> =>
+    deps.settingsStore.load()
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.setOnboardingCompleted,
+    (_event, completed: unknown): Promise<ClientSettings> => {
+      if (typeof completed !== 'boolean') {
+        throw new TypeError('Invalid onboarding state')
+      }
+      return deps.settingsStore.update({
+        onboardingCompletedAt: completed ? now().toISOString() : null
+      })
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.getProviders, (): Promise<ServerProvider[]> =>
+    deps.providerRegistry.getProviders()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.refreshProviders, (): Promise<ServerProvider[]> =>
+    deps.providerRegistry.refreshProviders()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.listProjects, (): Promise<Project[]> => deps.projectService.list())
+
+  ipcMain.handle(IPC_CHANNELS.addProject, (_event, path: unknown): Promise<AddProjectResult> => {
+    if (typeof path !== 'string') {
+      throw new TypeError('Invalid project path')
+    }
+    return deps.projectService.addProject(path)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.createNewProject,
+    (_event, input: unknown): Promise<CreateNewProjectResult> =>
+      deps.projectService.createNewProject(decodeCreateNewProjectInput(input))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.removeProject, (_event, projectId: unknown): Promise<boolean> =>
+    deps.projectService.removeProject(requireProjectId(projectId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.openProject, (_event, projectId: unknown): Promise<Project | null> =>
+    deps.projectService.openProject(requireProjectId(projectId))
+  )
+
+  // Takes a project id rather than a path so the renderer cannot open arbitrary paths.
+  ipcMain.handle(IPC_CHANNELS.revealProject, async (_event, projectId: unknown): Promise<void> => {
+    const project = await deps.projectService.getProject(requireProjectId(projectId))
+    if (!project) {
+      throw new Error('Project not found')
+    }
+    const error = await deps.openPath(project.workspaceRoot)
+    if (error) {
+      throw new Error(error)
+    }
+  })
+
+  // Every window gets the new list, including changes made from the main
+  // process (a finished clone), so renderers never poll.
+  deps.projectService.subscribe((projects) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.projectsChanged, projects)
+    }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.startProjectClone,
+    (_event, input: unknown): Promise<ProjectCloneSnapshot> =>
+      deps.projectCloneTracker.start(decodeCloneStartInput(input))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.cancelProjectClone, (_event, cloneId: unknown): Promise<boolean> =>
+    deps.projectCloneTracker.cancel(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.retryProjectClone, (_event, cloneId: unknown): Promise<boolean> =>
+    deps.projectCloneTracker.retry(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.dismissProjectClone, (_event, cloneId: unknown): boolean =>
+    deps.projectCloneTracker.dismiss(requireCloneId(cloneId))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.listProjectClones, (): ProjectCloneSnapshot[] =>
+    deps.projectCloneTracker.list()
+  )
+
+  // Clones run detached from the window that started them; every window
+  // follows them (the tracker throttles progress).
+  deps.projectCloneTracker.subscribe((clones) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.projectClonesChanged, clones)
+    }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.browseFilesystem,
+    (_event, input: unknown): Promise<FilesystemBrowseResult> =>
+      deps.browseFilesystem(decodeBrowseInput(input))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.pickFolder, (event, options: unknown): Promise<string | null> =>
+    deps.pickFolder(
+      decodePickFolderOptions(options),
+      BrowserWindow.fromWebContents(event.sender) ?? null
+    )
+  )
+
+  // The token goes in and never comes back: every answer is a GitHubAuthStatus.
+  ipcMain.handle(IPC_CHANNELS.getGitHubAuthStatus, (): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.status()
+  )
+
+  ipcMain.handle(IPC_CHANNELS.setGitHubToken, (_event, token: unknown): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.setToken(requireToken(token))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.clearGitHubToken, (): Promise<GitHubAuthStatus> =>
+    deps.gitHubAuth.clearToken()
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.listPullRequests,
+    (_event, input: unknown): Promise<PullRequestListResponse> =>
+      deps.pullRequests.list(decodePullRequestListInput(input))
+  )
+
+  // A refresh is the reader asking, so it is never a background read.
+  ipcMain.handle(
+    IPC_CHANNELS.refreshPullRequests,
+    (_event, input: unknown): Promise<PullRequestListResponse> =>
+      deps.pullRequests.list(
+        { ...decodePullRequestListInput(input), background: false },
+        { refresh: true }
+      )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {
+    const allowed = toAllowedGitHubUrl(url)
+    if (allowed === null) {
+      throw new TypeError('Only https://github.com/ pages can be opened.')
+    }
+    await deps.openExternal(allowed)
+  })
 }
