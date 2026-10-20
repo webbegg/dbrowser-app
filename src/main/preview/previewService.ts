@@ -114,6 +114,11 @@ export interface PreviewService {
   register(input: PreviewRegisterInput, host: WebContents): Promise<PreviewState>
   /** The project's current state (detached when no guest is registered). */
   getState(input: PreviewProjectInput): PreviewState
+  /**
+   * The partition the project's `<webview>` must use. Main mints the name
+   * (hashing needs Node); rejects with `UNKNOWN_PROJECT` for other ids.
+   */
+  partition(input: PreviewProjectInput): string
   /** Loads an http(s) URL; the current URL is reloaded instead. A failed load is pushed, not thrown. */
   navigate(input: PreviewNavigateInput): Promise<PreviewState>
   goBack(input: PreviewProjectInput): Promise<PreviewState>
@@ -377,6 +382,13 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
     },
 
     getState: ({ projectId }) => stateOf(projectId, requireKnown(projectId)),
+
+    partition: ({ projectId }) => {
+      if (!options.isKnownProject(projectId)) {
+        throw new PreviewServiceError('UNKNOWN_PROJECT', 'Unknown project.')
+      }
+      return previewPartitionFor(projectId)
+    },
 
     navigate: async ({ projectId, url }) => {
       if (!isHttpUrl(url)) {

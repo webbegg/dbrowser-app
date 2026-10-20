@@ -15,6 +15,7 @@ import type { DesktopBridge } from '@shared/contracts'
 import {
   decodePreviewShortcutEvent,
   decodePreviewState,
+  isPreviewPartition,
   type PreviewShortcutEvent,
   type PreviewState
 } from '@shared/contracts/preview'
@@ -27,6 +28,7 @@ export type PreviewBridge = Pick<
   DesktopBridge,
   | 'registerPreview'
   | 'getPreviewState'
+  | 'getPreviewPartition'
   | 'navigatePreview'
   | 'goBackPreview'
   | 'goForwardPreview'
@@ -51,6 +53,12 @@ export interface PreviewStoreState {
   registerPreview: (projectId: string, webContentsId: number) => Promise<boolean>
   /** Reads the project's state; a failure is kept as the entry's `error`. */
   loadPreview: (projectId: string) => Promise<void>
+  /**
+   * The partition main minted for the project's `<webview>`; `null` when the
+   * call failed or answered anything but a preview partition, the reason
+   * kept as the entry's `error`.
+   */
+  loadPartition: (projectId: string) => Promise<string | null>
   /** Loads an http(s) URL; rejects for any other URL or before registration. */
   navigatePreview: (projectId: string, url: string) => Promise<void>
   goBack: ProjectAction
@@ -68,7 +76,11 @@ export interface PreviewStoreState {
 /** The bridge calls that take a project id and answer a state. */
 type ProjectCall = Exclude<
   keyof PreviewBridge,
-  'registerPreview' | 'navigatePreview' | 'onPreviewState' | 'onPreviewShortcut'
+  | 'registerPreview'
+  | 'getPreviewPartition'
+  | 'navigatePreview'
+  | 'onPreviewState'
+  | 'onPreviewShortcut'
 >
 
 const UNAVAILABLE = 'The browser is only available in the desktop app.'
@@ -84,7 +96,7 @@ export function createPreviewStore(
 
   const bridge = (): Partial<PreviewBridge> => readBridge() ?? {}
 
-  return create<PreviewStoreState>()((set) => {
+  return create<PreviewStoreState>()((set, get) => {
     const updateProject = (
       projectId: string,
       update: (entry: PreviewEntry) => PreviewEntry
@@ -172,6 +184,31 @@ export function createPreviewStore(
           await request(projectId, (current) => current.getPreviewState?.({ projectId }))
         } catch (cause) {
           keepError(projectId, cause, 'Could not read the browser state.')
+        }
+      },
+
+      loadPartition: async (projectId) => {
+        try {
+          const pending = bridge().getPreviewPartition?.({ projectId })
+          if (!pending) throw new Error(UNAVAILABLE)
+          let partition: unknown
+          try {
+            partition = await pending
+          } catch (cause) {
+            throw new Error(ipcErrorMessage(cause))
+          }
+          if (!isPreviewPartition(partition)) {
+            throw new Error('The browser received an invalid partition.')
+          }
+          if (projectId in get().projects) {
+            updateProject(projectId, (entry) =>
+              entry.error === null ? entry : { ...entry, error: null }
+            )
+          }
+          return partition
+        } catch (cause) {
+          keepError(projectId, cause, 'Could not read the browser partition.')
+          return null
         }
       },
 

@@ -78,6 +78,7 @@ export interface IpcHandlerDependencies {
     PreviewService,
     | 'register'
     | 'getState'
+    | 'partition'
     | 'navigate'
     | 'goBack'
     | 'goForward'
@@ -424,6 +425,10 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.previewGetState, (_event, input: unknown): PreviewState =>
     deps.preview.getState(requireInput(input, decodePreviewProjectInput, 'preview input'))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.previewPartition, (_event, input: unknown): string =>
+    deps.preview.partition(requireInput(input, decodePreviewProjectInput, 'preview input'))
   )
 
   const previewActions = [

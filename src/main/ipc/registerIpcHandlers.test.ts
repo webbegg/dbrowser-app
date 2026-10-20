@@ -97,6 +97,7 @@ const DEV_SERVER: DevServerSnapshot = {
 }
 
 const PREVIEW_STATE = detachedPreviewState('project-1')
+const PREVIEW_PARTITION = 'persist:dbrowser-preview-0123456789abcdef'
 
 const TERMINAL: TerminalSnapshot = {
   terminalId: 'term-1',
@@ -226,6 +227,7 @@ beforeEach(() => {
   preview = {
     register: vi.fn(async () => PREVIEW_STATE),
     getState: vi.fn(() => PREVIEW_STATE),
+    partition: vi.fn(() => PREVIEW_PARTITION),
     navigate: vi.fn(async () => PREVIEW_STATE),
     goBack: vi.fn(async () => PREVIEW_STATE),
     goForward: vi.fn(async () => PREVIEW_STATE),
@@ -607,6 +609,17 @@ describe('registerIpcHandlers', () => {
       'Invalid preview navigate input'
     )
     expect(preview.navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a preview partition for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewPartition, { projectId: PROJECT.id, partition: 'persist:other' })
+    ).resolves.toBe(PREVIEW_PARTITION)
+    expect(preview.partition).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.previewPartition, { projectId: '' })).rejects.toThrow(
+      'Invalid preview input'
+    )
+    expect(preview.partition).toHaveBeenCalledTimes(1)
   })
 
   it('runs preview actions for a decoded project id only', async () => {

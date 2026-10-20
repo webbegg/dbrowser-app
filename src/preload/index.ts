@@ -104,6 +104,7 @@ const bridge: DesktopBridge = {
   revealProjectSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvRevealSecret, input),
   registerPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewRegisterWebview, input),
   getPreviewState: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGetState, input),
+  getPreviewPartition: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewPartition, input),
   navigatePreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewNavigate, input),
   goBackPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoBack, input),
   goForwardPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewGoForward, input),

@@ -97,6 +97,7 @@ export const IPC_CHANNELS = {
   projectEnvRevealSecret: 'desktop:project-env-reveal-secret',
   previewRegisterWebview: 'desktop:preview-register-webview',
   previewGetState: 'desktop:preview-get-state',
+  previewPartition: 'desktop:preview-partition',
   previewNavigate: 'desktop:preview-navigate',
   previewGoBack: 'desktop:preview-go-back',
   previewGoForward: 'desktop:preview-go-forward',
@@ -302,6 +303,11 @@ export interface DesktopBridge {
   registerPreview: (input: PreviewRegisterInput) => Promise<PreviewState>
   /** The project's browser state; `attached: false` without a registered guest. */
   getPreviewState: (input: PreviewProjectInput) => Promise<PreviewState>
+  /**
+   * The partition main minted for the project's `<webview>`
+   * (`persist:dbrowser-preview-<16 hex>`). Rejects for an unknown project.
+   */
+  getPreviewPartition: (input: PreviewProjectInput) => Promise<string>
   /**
    * Loads an absolute http(s) URL in the project's guest (the current URL is
    * reloaded). Rejects for any other URL or without a registered guest; a

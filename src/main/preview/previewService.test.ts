@@ -441,6 +441,14 @@ describe('createPreviewService actions', () => {
     })
   })
 
+  it('names the partition of a known project only', () => {
+    const { service } = setup({ known: ['project-1'] })
+    expect(service.partition({ projectId: 'project-1' })).toBe(previewPartitionFor('project-1'))
+    expect(() => service.partition({ projectId: 'project-2' })).toThrow(
+      expect.objectContaining({ code: 'UNKNOWN_PROJECT' })
+    )
+  })
+
   it('forgets a removed project and detaches its guest', async () => {
     const { service, guest, states, known } = await registered()
     service.removeProject('project-1')
