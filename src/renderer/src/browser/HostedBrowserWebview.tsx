@@ -4,7 +4,8 @@
  * project page. It reads the partition main minted for the project, mounts
  * the guest on `about:blank` (a guest needs a `src` to attach, and main's
  * attach gate allows it), registers it once attached, and sits over the
- * project page's slot while one shows it (off-screen otherwise).
+ * project page's slot while one shows it (off-screen otherwise), with the
+ * zoom indicator floating over the page.
  *
  * It also loads the dev server's URL on its own (see `autoLoadDecision`):
  * living outside the router, it does so even while another page is shown.
@@ -18,6 +19,8 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { PREVIEW_WEBVIEW_PREFERENCES } from '@shared/contracts/preview'
+import { zoomPreview } from '@renderer/components/browser/previewCommands'
+import { ZoomIndicator } from '@renderer/components/browser/ZoomIndicator'
 import { isMacPlatform } from '@renderer/lib/utils'
 import { usePreviewStore } from '@renderer/previewStore'
 import { useBrowserSurfaceStore } from './browserSurfaceStore'
@@ -35,6 +38,7 @@ export function HostedBrowserWebview({ projectId }: { projectId: string }): Reac
   const rect = useBrowserSurfaceStore((state) => state.surfaces[projectId]?.rect ?? null)
   const visible = useBrowserSurfaceStore((state) => state.surfaces[projectId]?.visible ?? false)
   const generation = useBrowserSurfaceStore((state) => state.generations[projectId] ?? 0)
+  const zoomFactor = usePreviewStore((state) => state.projects[projectId]?.state.zoomFactor ?? 1)
   const [partition, setPartition] = useState<{ generation: number; name: string } | null>(null)
   const webviewRef = useRef<ElectronWebview | null>(null)
   const ready = partition !== null && partition.generation === generation
@@ -123,6 +127,7 @@ export function HostedBrowserWebview({ projectId }: { projectId: string }): Reac
           className="flex size-full bg-white"
         />
       ) : null}
+      <ZoomIndicator zoomFactor={zoomFactor} onReset={() => zoomPreview(projectId, 'resetZoom')} />
     </div>
   )
 }

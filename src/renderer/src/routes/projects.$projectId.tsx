@@ -3,6 +3,7 @@ import { EllipsisIcon, FolderOpenIcon, FolderXIcon, KeyRoundIcon, Trash2Icon } f
 import { useEffect, useState } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
+import { BrowserMenuItems } from '@renderer/components/browser/BrowserMenuItems'
 import { ProjectBrowser, ProjectBrowserControls } from '@renderer/components/browser/ProjectBrowser'
 import { EnvironmentSection } from '@renderer/components/projectEnv/EnvironmentSection'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
@@ -43,7 +44,8 @@ export const Route = createFileRoute('/projects/$projectId')({
  * the project title, with the terminal drawer at the
  * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
  * the folder, opens the environment (`.env*` files, overrides and secrets)
- * in a sheet until it moves to the right panel, and removes the project.
+ * in a sheet until it moves to the right panel, zooms the page and opens its
+ * DevTools, and removes the project.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -147,6 +149,8 @@ function ProjectHomeRoute(): React.JSX.Element {
               <KeyRoundIcon />
               Environment
             </MenuItem>
+            <MenuSeparator />
+            <BrowserMenuItems projectId={project.id} />
             <MenuSeparator />
             <MenuItem variant="destructive" onClick={() => setConfirmingRemove(true)}>
               <Trash2Icon />
