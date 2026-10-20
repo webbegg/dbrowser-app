@@ -42,6 +42,8 @@ const WINDOWS_LISTENER_COMMAND =
 const PROC_FD_WALK_LIMIT = 50_000
 /** Scans that retry the fd walk for a listening socket whose owner was not found. */
 const SOCKET_OWNER_ATTEMPTS = 3
+/** `/proc/<pid>/fd` links one process's fd walk reads at a time. */
+const PROC_FD_READ_CONCURRENCY = 16
 export const WEB_PROBE_TIMEOUT_MS = 1_000
 export const WEB_PROBE_CACHE_TTL_MS = 15_000
 const WEB_PROBE_CONCURRENCY = 16
@@ -267,7 +269,7 @@ export function createPortScanner(deps: PortScannerDependencies): PortScanner {
       // Other users' fds are unreadable; their ports still list, without a pid.
       const fds = (await readDirOrEmpty(`/proc/${pidText}/fd`)).slice(0, budget)
       budget -= fds.length
-      const links = await mapWithConcurrency(fds, 16, (fd) =>
+      const links = await mapWithConcurrency(fds, PROC_FD_READ_CONCURRENCY, (fd) =>
         deps.fs.readLink(`/proc/${pidText}/fd/${fd}`).catch(() => '')
       )
       const held = links.flatMap((link) => /^socket:\[(\d+)\]$/.exec(link)?.[1] ?? [])
