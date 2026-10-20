@@ -1,8 +1,7 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
+import type { DesktopBridge } from '@shared/contracts'
 
 declare global {
   interface Window {
-    electron: ElectronAPI
-    api: unknown
+    desktopBridge: DesktopBridge
   }
 }

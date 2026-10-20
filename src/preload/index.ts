@@ -1,22 +1,78 @@
-import { contextBridge } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import {
+  IPC_CHANNELS,
+  type DesktopBridge,
+  type Project,
+  type ProjectCloneSnapshot
+} from '@shared/contracts'
 
-// Custom APIs for renderer
-const api = {}
+const bridge: DesktopBridge = {
+  getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getAppInfo),
+  setThemeSource: (source) => ipcRenderer.invoke(IPC_CHANNELS.setThemeSource, source),
+  getWindowFullscreenState: () =>
+    ipcRenderer.sendSync(IPC_CHANNELS.getWindowFullscreenState) === true,
+  onWindowFullscreenStateChange: (listener) => {
+    const handler = (_event: IpcRendererEvent, fullscreen: unknown): void => {
+      listener(fullscreen === true)
+    }
+    ipcRenderer.on(IPC_CHANNELS.windowFullscreenStateChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.windowFullscreenStateChanged, handler)
+    }
+  },
+  getClientSettings: () => ipcRenderer.invoke(IPC_CHANNELS.getClientSettings),
+  setOnboardingCompleted: (completed) =>
+    ipcRenderer.invoke(IPC_CHANNELS.setOnboardingCompleted, completed),
+  getProviders: () => ipcRenderer.invoke(IPC_CHANNELS.getProviders),
+  refreshProviders: () => ipcRenderer.invoke(IPC_CHANNELS.refreshProviders),
+  listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.listProjects),
+  addProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.addProject, path),
+  createNewProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.createNewProject, input),
+  removeProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.removeProject, projectId),
+  openProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.openProject, projectId),
+  revealProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.revealProject, projectId),
+  onProjectsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, projects: Project[]): void => {
+      listener(projects)
+    }
+    ipcRenderer.on(IPC_CHANNELS.projectsChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.projectsChanged, handler)
+    }
+  },
+  startProjectClone: (input) => ipcRenderer.invoke(IPC_CHANNELS.startProjectClone, input),
+  cancelProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.cancelProjectClone, cloneId),
+  retryProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.retryProjectClone, cloneId),
+  dismissProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.dismissProjectClone, cloneId),
+  listProjectClones: () => ipcRenderer.invoke(IPC_CHANNELS.listProjectClones),
+  onProjectClonesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, clones: ProjectCloneSnapshot[]): void => {
+      listener(clones)
+    }
+    ipcRenderer.on(IPC_CHANNELS.projectClonesChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.projectClonesChanged, handler)
+    }
+  },
+  browseFilesystem: (input) => ipcRenderer.invoke(IPC_CHANNELS.browseFilesystem, input),
+  pickFolder: (options) => ipcRenderer.invoke(IPC_CHANNELS.pickFolder, options),
+  getGitHubAuthStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getGitHubAuthStatus),
+  setGitHubToken: (token) => ipcRenderer.invoke(IPC_CHANNELS.setGitHubToken, token),
+  clearGitHubToken: () => ipcRenderer.invoke(IPC_CHANNELS.clearGitHubToken),
+  listPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.listPullRequests, input),
+  refreshPullRequests: (input) => ipcRenderer.invoke(IPC_CHANNELS.refreshPullRequests, input),
+  openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url)
+}
 
-// Use `contextBridge` APIs to expose Electron APIs to
-// renderer only if context isolation is enabled, otherwise
-// just add to the DOM global.
+// Use `contextBridge` APIs to expose the bridge to the renderer only if context
+// isolation is enabled; otherwise attach it to the global object directly.
 if (process.contextIsolated) {
   try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
+    contextBridge.exposeInMainWorld('desktopBridge', bridge)
   } catch (error) {
-    console.error(error)
+    console.error('Failed to expose the desktop bridge.', error)
   }
 } else {
-  // @ts-ignore (define in dts)
-  window.electron = electronAPI
-  // @ts-ignore (define in dts)
-  window.api = api
+  // The preload build has no DOM types; `window` is the global object here.
+  ;(globalThis as typeof globalThis & { desktopBridge: DesktopBridge }).desktopBridge = bridge
 }
