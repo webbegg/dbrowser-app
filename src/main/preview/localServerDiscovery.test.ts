@@ -6,6 +6,7 @@ import {
   LOCAL_SERVER_POLL_INTERVAL_MS,
   type LocalServerDiscovery
 } from './localServerDiscovery'
+import { createPortScanner, type ExecFileText } from './portScanner'
 
 function server(port: number): DiscoveredLocalServer {
   return { host: 'localhost', port, url: `http://localhost:${port}`, processName: 'node', pid: 1 }
@@ -148,6 +149,47 @@ describe('createLocalServerDiscovery', () => {
     expect(onError).toHaveBeenCalledTimes(1)
     expect(subscriber.ports()).toEqual([])
     await vi.advanceTimersByTimeAsync(LOCAL_SERVER_POLL_INTERVAL_MS)
+    expect(subscriber.ports()).toEqual([[5173]])
+  })
+
+  it('keeps the last list when the real scanner cannot list listeners for a while', async () => {
+    const listed = { stdout: 'p100\ncnode\nn127.0.0.1:5173\n', exitCode: 0 }
+    const exec = vi
+      .fn<ExecFileText>()
+      .mockResolvedValueOnce(listed)
+      .mockRejectedValueOnce(Object.assign(new Error('lsof timed out'), { killed: true }))
+      .mockResolvedValue(listed)
+    const portScanner = createPortScanner({
+      platform: 'darwin',
+      exec,
+      fs: {
+        readFile: () => Promise.reject(new Error('no /proc')),
+        readDir: () => Promise.reject(new Error('no /proc')),
+        readLink: () => Promise.reject(new Error('no /proc'))
+      },
+      fetch: async () => new Response('hello', { headers: { 'content-type': 'text/html' } }),
+      now: () => 0,
+      excludedPids: () => new Set(),
+      excludedPorts: () => new Set()
+    })
+    const onError = vi.fn()
+    const service = createLocalServerDiscovery({
+      scan: portScanner.scan,
+      now: () => NOW,
+      onError
+    })
+    const subscriber = recorder()
+    service.retain(1, subscriber.deliver)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(subscriber.ports()).toEqual([[5173]])
+
+    await vi.advanceTimersByTimeAsync(LOCAL_SERVER_POLL_INTERVAL_MS)
+    expect(exec).toHaveBeenCalledTimes(2)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(subscriber.ports()).toEqual([[5173]])
+
+    await vi.advanceTimersByTimeAsync(LOCAL_SERVER_POLL_INTERVAL_MS)
+    expect(exec).toHaveBeenCalledTimes(3)
     expect(subscriber.ports()).toEqual([[5173]])
   })
 

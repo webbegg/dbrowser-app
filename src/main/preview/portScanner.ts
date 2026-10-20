@@ -9,7 +9,10 @@
  * `/proc/net/tcp{,6}` and finds their processes through `/proc/<pid>/fd`.
  * Windows: `Get-NetTCPConnection` through PowerShell. Commands run with
  * `execFile` (never a shell), a timeout and an output cap; a missing `lsof`
- * stays missing for the scanner's lifetime.
+ * stays missing for the scanner's lifetime. When no source can list the
+ * listeners (a timeout, an overflowing answer, a failed command), the scan
+ * rejects instead of answering an empty list, so a hiccup does not clear
+ * what the browser offers.
  *
  * A port is published only after a bounded HTTP(S) probe (no redirects
  * followed, the body never read) finds an HTML document or a redirect to
@@ -31,6 +34,8 @@ const LSOF_ARGS = ['-iTCP', '-sTCP:LISTEN', '-P', '-n', '-F', 'pcn'] as const
 const LISTENER_COMMAND_TIMEOUT_MS = 5_000
 /** Partial output could hide a listener, so a larger answer is a failure. */
 const LISTENER_COMMAND_MAX_OUTPUT_BYTES = 1024 * 1024
+/** `lsof` exits 1, with no output, when nothing listens; it uses no other status for an answer. */
+const LSOF_ANSWER_EXIT_CODES: ReadonlySet<number> = new Set([0, 1])
 const WINDOWS_LISTENER_COMMAND =
   'Get-NetTCPConnection -State Listen -ErrorAction Stop | ForEach-Object { $processName = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName; Write-Output "$($_.LocalAddress)|$($_.LocalPort)|$($_.OwningProcess)|$processName" }'
 /** File descriptors one `/proc` walk may read before it stops looking for socket owners. */
@@ -101,7 +106,10 @@ export interface PortScannerDependencies {
 }
 
 export interface PortScanner {
-  /** The loopback servers serving a page, sorted by port. Never rejects. */
+  /**
+   * The loopback servers serving a page, sorted by port. Rejects when no
+   * source could list the listening sockets.
+   */
   readonly scan: () => Promise<DiscoveredLocalServer[]>
 }
 
@@ -274,12 +282,16 @@ export function createPortScanner(deps: PortScannerDependencies): PortScanner {
     return owners
   }
 
-  /** Linux listeners from `/proc/net/tcp{,6}`, for hosts without `lsof`. */
-  const listProcListeners = async (): Promise<ListeningSocket[]> => {
-    if (deps.platform !== 'linux') return []
+  /**
+   * Linux listeners from `/proc/net/tcp{,6}`, for hosts without a working
+   * `lsof`; `null` when neither table can be read.
+   */
+  const listProcListeners = async (): Promise<ListeningSocket[] | null> => {
     const tables = await Promise.all(
       ['/proc/net/tcp', '/proc/net/tcp6'].map((path) => deps.fs.readFile(path).catch(() => null))
     )
+    // A host without IPv6 has no tcp6 table; only both missing means no answer.
+    if (tables.every((table) => table === null)) return null
     const sockets = tables.flatMap((table) => (table === null ? [] : parseProcNetTcp(table)))
     const inodes = new Set(sockets.map((socket) => socket.inode))
     // Listeners rarely change, so the fd walk runs only for sockets without a
@@ -311,29 +323,37 @@ export function createPortScanner(deps: PortScannerDependencies): PortScanner {
       maxOutputBytes: LISTENER_COMMAND_MAX_OUTPUT_BYTES
     }
     if (deps.platform === 'win32') {
+      let result: Awaited<ReturnType<ExecFileText>>
       try {
-        const { stdout } = await deps.exec(
+        result = await deps.exec(
           'powershell.exe',
           ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LISTENER_COMMAND],
           options
         )
-        return parseWindowsListenerOutput(stdout)
       } catch (cause) {
-        console.debug('Could not list listening ports with PowerShell.', cause)
-        return []
+        throw new Error('Could not list listening ports with PowerShell.', { cause })
       }
+      // `-ErrorAction Stop` turns a failed Get-NetTCPConnection into a non-zero exit.
+      if (result.exitCode !== 0) {
+        throw new Error(`Could not list listening ports: PowerShell exited ${result.exitCode}.`)
+      }
+      return parseWindowsListenerOutput(result.stdout)
     }
+    let lsofFailure: unknown = new Error('lsof is missing.')
     if (!lsofMissing) {
       try {
-        const { stdout } = await deps.exec('lsof', LSOF_ARGS, options)
-        return parseLsofOutput(stdout)
+        const { stdout, exitCode } = await deps.exec('lsof', LSOF_ARGS, options)
+        if (LSOF_ANSWER_EXIT_CODES.has(exitCode)) return parseLsofOutput(stdout)
+        lsofFailure = new Error(`lsof exited ${exitCode}.`)
       } catch (cause) {
         // A missing lsof stays missing; later scans skip straight to the fallback.
         if (isCommandMissing(cause)) lsofMissing = true
-        else console.debug('Could not list listening ports with lsof.', cause)
+        lsofFailure = cause
       }
     }
-    return listProcListeners()
+    const fromProc = deps.platform === 'linux' ? await listProcListeners() : null
+    if (fromProc !== null) return fromProc
+    throw new Error('Could not list listening ports with lsof.', { cause: lsofFailure })
   }
 
   const probeWebUrl = async (url: string): Promise<boolean> => {

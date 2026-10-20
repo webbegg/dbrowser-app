@@ -319,13 +319,34 @@ describe('createPortScanner', () => {
     expect(aborted).toEqual(['http://localhost:5173', 'https://localhost:5173'])
   })
 
-  it('stops spawning a missing lsof, and finds nothing without /proc', async () => {
-    const exec = vi.fn<ExecFileText>(async () => Promise.reject(enoent()))
+  it('resolves no servers when lsof exits 1 because nothing listens', async () => {
+    // lsof exits 1 with no output when no file matches its filters.
+    const exec = vi.fn<ExecFileText>(async () => ({ stdout: '', exitCode: 1 }))
     const { scan, fetch } = scanner({ exec })
     await expect(scan()).resolves.toEqual([])
-    await expect(scan()).resolves.toEqual([])
-    expect(exec).toHaveBeenCalledTimes(1)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects when lsof times out, overflows its output cap or fails off Linux', async () => {
+    const failures = [
+      Object.assign(new Error('spawn lsof ETIMEDOUT'), { killed: true, signal: 'SIGTERM' }),
+      Object.assign(new RangeError('stdout maxBuffer length exceeded'), {
+        code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      }),
+      Object.assign(new Error('spawn lsof EACCES'), { code: 'EACCES' })
+    ]
+    for (const failure of failures) {
+      const exec = vi.fn<ExecFileText>(async () => Promise.reject(failure))
+      const { scan, fetch } = scanner({ exec })
+      await expect(scan()).rejects.toThrow('Could not list listening ports')
+      expect(fetch).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rejects when lsof exits with a status it never uses for an answer', async () => {
+    const exec = vi.fn<ExecFileText>(async () => ({ stdout: '', exitCode: 2 }))
+    const { scan } = scanner({ exec })
+    await expect(scan()).rejects.toThrow('Could not list listening ports')
   })
 
   it('keeps spawning lsof after a failure other than a missing command', async () => {
@@ -333,8 +354,43 @@ describe('createPortScanner', () => {
       Promise.reject(Object.assign(new Error('timed out'), { killed: true }))
     )
     const { scan } = scanner({ exec })
-    await expect(scan()).resolves.toEqual([])
-    await expect(scan()).resolves.toEqual([])
+    await expect(scan()).rejects.toThrow()
+    await expect(scan()).rejects.toThrow()
+    expect(exec).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops spawning a missing lsof, and rejects when no other source can answer', async () => {
+    const exec = vi.fn<ExecFileText>(async () => Promise.reject(enoent()))
+    const { scan, fetch } = scanner({ exec })
+    await expect(scan()).rejects.toThrow('Could not list listening ports')
+    await expect(scan()).rejects.toThrow('Could not list listening ports')
+    expect(exec).toHaveBeenCalledTimes(1)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects on Linux when neither lsof nor /proc can answer', async () => {
+    const exec = vi.fn<ExecFileText>(async () =>
+      Promise.reject(Object.assign(new Error('timed out'), { killed: true }))
+    )
+    const { scan } = scanner({ platform: 'linux', exec })
+    await expect(scan()).rejects.toThrow('Could not list listening ports')
+  })
+
+  it('falls back to /proc on Linux when lsof fails', async () => {
+    const exec = vi.fn<ExecFileText>(async () =>
+      Promise.reject(Object.assign(new Error('timed out'), { killed: true }))
+    )
+    const fs: PortScannerFileSystem = {
+      ...NO_PROC,
+      readFile: async (path) => (path === '/proc/net/tcp' ? PROC_NET_TCP : Promise.reject(enoent()))
+    }
+    const fetch = vi.fn<PortScannerDependencies['fetch']>(async (url) =>
+      url.includes(':8765') ? html() : Promise.reject(new TypeError('fetch failed'))
+    )
+    const { scan } = scanner({ platform: 'linux', exec, fetch, fs })
+    await expect(scan()).resolves.toMatchObject([{ port: 8765, pid: null }])
+    await scan()
+    // lsof is not missing, so every scan tries it first.
     expect(exec).toHaveBeenCalledTimes(2)
   })
 
@@ -403,6 +459,22 @@ describe('createPortScanner', () => {
     expect(file).toBe('powershell.exe')
     expect(args?.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command'])
     expect(options).toEqual({ timeoutMs: 5_000, maxOutputBytes: 1024 * 1024 })
+  })
+
+  it('rejects when PowerShell fails, times out or exits non-zero', async () => {
+    const failures: Array<() => ReturnType<ExecFileText>> = [
+      () => Promise.reject(Object.assign(new Error('timed out'), { killed: true })),
+      () =>
+        Promise.reject(Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' })),
+      // `-ErrorAction Stop` turns a failed Get-NetTCPConnection into exit 1.
+      async () => ({ stdout: '', exitCode: 1 })
+    ]
+    for (const failure of failures) {
+      const exec = vi.fn<ExecFileText>(failure)
+      const { scan, fetch } = scanner({ platform: 'win32', exec })
+      await expect(scan()).rejects.toThrow('Could not list listening ports')
+      expect(fetch).not.toHaveBeenCalled()
+    }
   })
 
   it('shares one scan between overlapping callers', async () => {
