@@ -18,12 +18,11 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { PREVIEW_WEBVIEW_PREFERENCES } from '@shared/contracts/preview'
-import { useDevServerStore } from '@renderer/devServerStore'
 import { isMacPlatform } from '@renderer/lib/utils'
 import { usePreviewStore } from '@renderer/previewStore'
-import { autoLoadDecision } from './browserView.logic'
 import { useBrowserSurfaceStore } from './browserSurfaceStore'
 import { hostedWebviewStyle } from './hostedWebviewStyle.logic'
+import { useDevServerAutoLoad } from './useDevServerAutoLoad'
 
 /** The `<webview>` methods used here (Electron's `WebviewTag`). */
 interface ElectronWebview extends HTMLWebViewElement {
@@ -31,46 +30,6 @@ interface ElectronWebview extends HTMLWebViewElement {
 }
 
 const KEEP_PAINTABLE = typeof navigator !== 'undefined' && isMacPlatform(navigator.platform)
-
-/**
- * Loads the dev server URL into the guest when `autoLoadDecision` says so.
- * A run counts as handled until the server stops or the guest goes away (a
- * remounted guest starts empty, so the URL loads again).
- */
-function useDevServerAutoLoad(projectId: string): void {
-  const attached = usePreviewStore((state) => state.projects[projectId]?.state.attached ?? false)
-  const pageUrl = usePreviewStore((state) => state.projects[projectId]?.state.url ?? '')
-  const failureUrl = usePreviewStore(
-    (state) => state.projects[projectId]?.state.failure?.url ?? null
-  )
-  const devServerUrl = useDevServerStore((state) => {
-    const current = state.projects[projectId]?.state
-    return current?.status === 'running' ? current.url : null
-  })
-  const handledUrl = useRef<string | null>(null)
-  const homeUrl = useRef<string | null>(null)
-
-  useEffect(() => {
-    if (!attached || devServerUrl === null) handledUrl.current = null
-    const decision = autoLoadDecision({
-      attached,
-      devServerUrl,
-      handledUrl: handledUrl.current,
-      homeUrl: homeUrl.current,
-      pageUrl,
-      failureUrl
-    })
-    if (decision.kind === 'wait' || devServerUrl === null) return
-    handledUrl.current = devServerUrl
-    homeUrl.current = devServerUrl
-    if (decision.kind === 'navigate') {
-      void usePreviewStore
-        .getState()
-        .navigatePreview(projectId, decision.url)
-        .catch((cause: unknown) => console.warn('Could not open the dev server.', cause))
-    }
-  }, [attached, devServerUrl, failureUrl, pageUrl, projectId])
-}
 
 export function HostedBrowserWebview({ projectId }: { projectId: string }): React.JSX.Element {
   const rect = useBrowserSurfaceStore((state) => state.surfaces[projectId]?.rect ?? null)
