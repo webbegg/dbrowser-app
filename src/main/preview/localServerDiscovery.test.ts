@@ -138,6 +138,32 @@ describe('createLocalServerDiscovery', () => {
     expect(later.ports()).toEqual([[3000]])
   })
 
+  it('never serves a scan started before the last release to a new retained period', async () => {
+    let finishFirst: (servers: DiscoveredLocalServer[]) => void = () => undefined
+    scan.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishFirst = resolve
+        })
+    )
+    results = [[server(3000)]]
+    const service = discovery()
+    const earlier = recorder()
+    service.retain(1, earlier.deliver)
+    await vi.advanceTimersByTimeAsync(0)
+    service.release(1)
+    const later = recorder()
+    service.retain(2, later.deliver)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(scan).toHaveBeenCalledTimes(1)
+
+    finishFirst([server(5173)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(scan).toHaveBeenCalledTimes(2)
+    expect(earlier.ports()).toEqual([])
+    expect(later.ports()).toEqual([[3000]])
+  })
+
   it('keeps polling after a failed scan', async () => {
     const onError = vi.fn()
     scan.mockRejectedValueOnce(new Error('boom'))

@@ -8,7 +8,8 @@
  * `LOCAL_SERVER_POLL_INTERVAL_MS` (the next scan starts once the previous one
  * finished) and stops when the last retain is released or its window goes
  * away (`drop`). A list from an earlier retained period is never served: it
- * may be minutes old.
+ * may be minutes old. That includes a scan still in flight when the last
+ * retain went away: a new period discards its result and scans afresh.
  *
  * Upstream: the retain-counted polling of t3code's `PortScanner`
  * (`apps/server/src/preview/PortScanner.ts`), with per-window subscribers.
@@ -75,6 +76,8 @@ export function createLocalServerDiscovery(
   let timer: ReturnType<typeof setTimeout> | null = null
   let scanning = false
   let disposed = false
+  /** Counts retained periods, so a scan knows whether the one that started it is over. */
+  let period = 0
 
   const active = (): boolean => !disposed && subscribers.size > 0
 
@@ -105,17 +108,24 @@ export function createLocalServerDiscovery(
     // A scan in flight schedules the next one when it finishes.
     if (scanning || !active()) return
     scanning = true
+    const scanPeriod = period
+    let servers: DiscoveredLocalServer[] | null = null
     try {
-      const servers = await deps.scan()
-      if (active() && (snapshot === null || !serversEqual(snapshot.servers, servers))) {
-        snapshot = { servers, scannedAt: now().toISOString() }
-      }
+      servers = await deps.scan()
     } catch (cause) {
       onError(cause)
     } finally {
       scanning = false
     }
     if (!active()) return
+    if (scanPeriod !== period) {
+      // Started before the last release: the period retained since scans afresh.
+      void tick()
+      return
+    }
+    if (servers !== null && (snapshot === null || !serversEqual(snapshot.servers, servers))) {
+      snapshot = { servers, scannedAt: now().toISOString() }
+    }
     for (const subscriber of subscribers.values()) deliverTo(subscriber)
     schedule()
   }
@@ -134,6 +144,7 @@ export function createLocalServerDiscovery(
       subscriber.deliver = deliver
       subscribers.set(subscriberId, subscriber)
       if (wasIdle) {
+        period += 1
         snapshot = null
         void tick()
         return
