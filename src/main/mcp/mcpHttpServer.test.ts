@@ -275,4 +275,48 @@ describe('createMcpHttpServer', () => {
     await expect(post(port, {})).rejects.toThrow()
     expect(mcp.connection()).toBeNull()
   })
+
+  it('reports stopped after close, and start does not listen again', async () => {
+    const mcp = setup()
+    await mcp.start()
+    await mcp.close()
+    expect(mcp.status()).toEqual({ state: 'stopped' })
+    expect(await mcp.start()).toEqual({ state: 'stopped' })
+    expect(mcp.connection()).toBeNull()
+  })
+
+  it('reports stopped when closed while starting', async () => {
+    const mcp = setup()
+    const started = mcp.start()
+    const closing = mcp.close()
+    expect(mcp.status()).toEqual({ state: 'stopped' })
+    expect(await started).toEqual({ state: 'stopped' })
+    await closing
+    expect(mcp.status()).toEqual({ state: 'stopped' })
+    expect(mcp.connection()).toBeNull()
+  })
+
+  it('reports stopped when closed before it started', async () => {
+    const mcp = setup()
+    await mcp.close()
+    expect(mcp.status()).toEqual({ state: 'stopped' })
+    expect(await mcp.start()).toEqual({ state: 'stopped' })
+  })
+
+  it('keeps the persisted token equal to the last one under concurrent regenerations', async () => {
+    let counter = 0
+    server = createMcpHttpServer({
+      config: createMcpConfigStore({ filePath }),
+      serverInfo: { name: 'dbrowser-test', version: '0.0.0' },
+      registerTools: () => undefined,
+      randomToken: () => `token-${++counter}`,
+      warn: vi.fn()
+    })
+    const mcp = server
+    await mcp.start()
+    await Promise.all([mcp.regenerateToken(), mcp.regenerateToken(), mcp.regenerateToken()])
+    const current = mcp.connection()?.token
+    expect(current).toBe(`token-${counter}`)
+    expect(JSON.parse(await readFile(filePath, 'utf8')).token).toBe(current)
+  })
 })

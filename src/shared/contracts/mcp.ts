@@ -13,9 +13,12 @@
 /** Longest accepted project id (matches the other project inputs). */
 export const MAX_MCP_PROJECT_ID_LENGTH = 200
 
-export type McpServerState = 'starting' | 'running' | 'failed'
+export type McpServerState = 'starting' | 'running' | 'failed' | 'stopped'
 
-/** The server's state; `url` and `port` while running, `error` once failed. */
+/**
+ * The server's state; `url` and `port` while running, `error` once failed.
+ * `stopped` once it was closed (the app is quitting); it does not restart.
+ */
 export interface McpServerStatus {
   readonly state: McpServerState
   /** `http://127.0.0.1:<port>/mcp`. */
