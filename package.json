@@ -18,7 +18,8 @@
     "build:win": "npm run build && electron-builder --win",
     "build:mac": "electron-vite build && electron-builder --mac",
     "build:linux": "electron-vite build && electron-builder --linux",
-    "test": "vitest run"
+    "test": "vitest run",
+    "smoke:cdp": "node scripts/smoke/cdp-relay.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
