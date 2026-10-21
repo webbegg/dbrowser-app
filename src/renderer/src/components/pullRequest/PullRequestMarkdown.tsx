@@ -16,14 +16,8 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { cn } from '../../lib/utils'
-import { ipcErrorMessage } from '../../projectsStore'
-import { toastManager } from '../ui/toast'
-import {
-  markdownLinkTarget,
-  openInSystemBrowser,
-  openMarkdownLink,
-  type MarkdownLinkTarget
-} from './pullRequestMarkdown.logic'
+import { markdownLinkTarget, type MarkdownLinkTarget } from './pullRequestMarkdown.logic'
+import { usePullRequestLinkOpener } from './usePullRequestLinkOpener'
 
 interface MarkdownLinkContext {
   readonly open: (target: MarkdownLinkTarget) => void
@@ -97,24 +91,8 @@ export function PullRequestMarkdown({
   onOpenGitHub: (url: string) => Promise<void>
   className?: string
 }): React.JSX.Element {
-  const context = useMemo(
-    (): MarkdownLinkContext => ({
-      insideLink: false,
-      open: (target) => {
-        openMarkdownLink(target, {
-          openGitHub: onOpenGitHub,
-          openExternal: openInSystemBrowser
-        }).catch((cause: unknown) => {
-          toastManager.add({
-            type: 'error',
-            title: 'Could not open the link',
-            description: ipcErrorMessage(cause)
-          })
-        })
-      }
-    }),
-    [onOpenGitHub]
-  )
+  const open = usePullRequestLinkOpener(onOpenGitHub)
+  const context = useMemo((): MarkdownLinkContext => ({ insideLink: false, open }), [open])
   return (
     <div className={cn('chat-markdown min-w-0 text-sm leading-relaxed break-words', className)}>
       <LinkContext value={context}>
