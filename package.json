@@ -31,6 +31,7 @@
     "@base-ui/react": "^1.9.0",
     "@electron-toolkit/utils": "^4.0.0",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "@pierre/diffs": "1.5.2",
     "@tanstack/react-router": "^1.170.44",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-unicode11": "0.9.0",
