@@ -76,7 +76,10 @@ export interface CaptureToolDependencies {
 const SCREENSHOT_TIMEOUT_MS = 20_000
 const RUN_GRACE_MS = 5_000
 export const DEFAULT_CONSOLE_LIMIT = 100
-export const MAX_CONSOLE_LIMIT = 500
+/** A read can return the whole log. */
+export const MAX_CONSOLE_LIMIT = DEFAULT_CONSOLE_CAPACITY
+/** The characters one formatted entry adds besides its text and source. */
+const CONSOLE_ENTRY_OVERHEAD = 64
 
 const projectId = z
   .string()
@@ -140,7 +143,7 @@ export function fitConsoleRead(read: ConsoleRead, budget = MAX_TOOL_TEXT_LENGTH)
   let used = 0
   let kept = 0
   for (const entry of read.entries) {
-    used += entry.text.length + entry.source.length + 64
+    used += entry.text.length + entry.source.length + CONSOLE_ENTRY_OVERHEAD
     if (used > budget && kept > 0) break
     kept += 1
   }
@@ -155,7 +158,7 @@ function formatEntry(entry: ConsoleEntry): string {
   return `#${entry.seq} ${time} [${entry.level}] ${entry.text}${where}`
 }
 
-const consoleLevel = z.enum(CONSOLE_LEVELS as [string, ...string[]])
+const consoleLevel = z.enum(CONSOLE_LEVELS)
 
 const consoleEntryOutput = z.object({
   seq: z.number(),
@@ -315,7 +318,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       const read = fitConsoleRead(
         deps.consoles.read(project.value, {
           since: input.since,
-          level: input.level as ConsoleReadOptions['level'],
+          level: input.level,
           limit: input.limit ?? DEFAULT_CONSOLE_LIMIT
         })
       )
@@ -383,7 +386,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       }
       const cleared = deps.consoles.clear(project.value, {
         through: input.through,
-        level: input.level as ConsoleClearOptions['level']
+        level: input.level
       })
       return {
         content: [

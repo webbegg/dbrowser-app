@@ -18,6 +18,7 @@ import type { WebContents } from 'electron'
 
 import {
   createConsoleBuffer,
+  isConsoleLevel,
   type ConsoleBuffer,
   type ConsoleClearOptions,
   type ConsoleLevel,
@@ -59,10 +60,8 @@ interface ProjectConsole {
   detach: () => void
 }
 
-const LEVELS: ReadonlySet<string> = new Set<ConsoleLevel>(['debug', 'info', 'warning', 'error'])
-
 function levelOf(value: unknown): ConsoleLevel {
-  return typeof value === 'string' && LEVELS.has(value) ? (value as ConsoleLevel) : 'info'
+  return isConsoleLevel(value) ? value : 'info'
 }
 
 const EMPTY_READ: ConsoleRead = { entries: [], cursor: 0, more: false, dropped: 0 }

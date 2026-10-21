@@ -17,10 +17,14 @@
  * drops included (a replaced guest).
  */
 
-export type ConsoleLevel = 'debug' | 'info' | 'warning' | 'error'
-
 /** Lowest to highest severity. */
-export const CONSOLE_LEVELS: ReadonlyArray<ConsoleLevel> = ['debug', 'info', 'warning', 'error']
+export const CONSOLE_LEVELS = ['debug', 'info', 'warning', 'error'] as const
+
+export type ConsoleLevel = (typeof CONSOLE_LEVELS)[number]
+
+export function isConsoleLevel(value: unknown): value is ConsoleLevel {
+  return typeof value === 'string' && (CONSOLE_LEVELS as ReadonlyArray<string>).includes(value)
+}
 
 /** How many entries a project's buffer keeps. */
 export const DEFAULT_CONSOLE_CAPACITY = 500
