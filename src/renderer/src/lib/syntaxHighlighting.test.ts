@@ -44,7 +44,10 @@ describe('the window highlighter', () => {
     })
     const { tokens } = highlighter.codeToTokens('const answer: number = 42 // done', {
       lang: 'typescript',
-      theme: 'pierre-dark'
+      theme: 'pierre-dark',
+      // No time limit: the default half second can stop the first line early on a loaded test
+      // machine while the grammar's patterns compile, leaving it as one plain token.
+      tokenizeTimeLimit: 0
     })
     const line = tokens[0] ?? []
     expect(line.map((token) => token.content).join('')).toBe('const answer: number = 42 // done')
