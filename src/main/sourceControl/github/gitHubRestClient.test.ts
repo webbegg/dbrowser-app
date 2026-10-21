@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { GitHubApiError } from './gitHubGraphQlClient'
+import { GitHubBodyTimeoutError } from './gitHubHttp'
+import { slowFetch } from './slowFetch.testing'
 import { createGitHubRateLimit } from './gitHubRateLimit'
 import { createGitHubRestClient, type GitHubRestClient } from './gitHubRestClient'
 
@@ -38,6 +40,61 @@ function chunkedBody(chunks: number): { stream: ReadableStream<Uint8Array>; pull
   })
   return { stream, pulls: () => pulled }
 }
+
+describe('createGitHubRestClient timeouts', () => {
+  const read = (
+    fetch: typeof globalThis.fetch,
+    bodyTimeout?: { idleMs: number; totalMs: number }
+  ): Promise<{ body: string; truncated: boolean }> =>
+    createGitHubRestClient({
+      fetch,
+      rateLimit: createGitHubRateLimit({ now: () => NOW }),
+      now: () => NOW,
+      timeoutMs: 60
+    }).get(CREDENTIAL, 'repos/acme/web/pulls/7', {
+      accept: DIFF,
+      maxBytes: 1024 * 1024,
+      ...(bodyTimeout === undefined ? {} : { bodyTimeout })
+    })
+
+  it('reads a body slower than the header timeout while it keeps arriving', async () => {
+    const answer = await read(slowFetch({ chunks: 8, intervalMs: 20 }), {
+      idleMs: 50,
+      totalMs: 2_000
+    })
+    expect(answer).toEqual({ body: 'x'.repeat(8 * 1024), truncated: false })
+  })
+
+  it('fails a body that stalls longer than the idle timeout as a body timeout', async () => {
+    const error = await failure(
+      read(slowFetch({ chunks: 3, intervalMs: 120 }), { idleMs: 40, totalMs: 2_000 })
+    )
+    expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
+    expect(error.kind).toBe('network')
+    expect(error.status).toBe(200)
+  })
+
+  it('fails a body that takes longer than the body total as a body timeout', async () => {
+    const error = await failure(
+      read(slowFetch({ chunks: 40, intervalMs: 10 }), { idleMs: 50, totalMs: 100 })
+    )
+    expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
+  })
+
+  it('still fails headers slower than the header timeout as a network error', async () => {
+    const error = await failure(
+      read(slowFetch({ headerMs: 200, chunks: 1, intervalMs: 0 }), { idleMs: 50, totalMs: 2_000 })
+    )
+    expect(error.kind).toBe('network')
+    expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+  })
+
+  it('keeps one timeout over the headers and the body when no body timeout is asked', async () => {
+    const error = await failure(read(slowFetch({ chunks: 8, intervalMs: 20 })))
+    expect(error.kind).toBe('network')
+    expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+  })
+})
 
 describe('createGitHubRestClient', () => {
   it('gets a path from api.github.com with the token, version, user agent and Accept', async () => {

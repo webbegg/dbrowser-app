@@ -1,8 +1,9 @@
 /**
  * The one way main talks to GitHub's API over `fetch`, shared by the GraphQL
  * and REST clients: bearer token, API version 2022-11-28, `User-Agent:
- * dbrowser`, a 30 s timeout over the headers and the body, a body read up to a
- * byte cap and no further, the `x-ratelimit-*` headers fed to the rate
+ * dbrowser`, a 30 s timeout over the headers and the body (or, for a large
+ * body, over the headers alone, with the body watched for stalls and its own
+ * deadline), a body read up to a byte cap and no further, the `x-ratelimit-*` headers fed to the rate
  * limiter, and every failure turned into a `GitHubApiError` with a kind the
  * page can act on. The token goes into the Authorization header only; no
  * message ever carries it.
@@ -30,6 +31,30 @@ export class GitHubApiError extends Error {
   }
 }
 
+/**
+ * GitHub answered, then the body stopped arriving or took longer than its
+ * deadline. A `network` error, apart so a caller can try a smaller read.
+ */
+export class GitHubBodyTimeoutError extends GitHubApiError {
+  constructor(status: number) {
+    super(
+      'network',
+      'GitHub took too long to send the answer. Check your connection.',
+      undefined,
+      status
+    )
+    this.name = 'GitHubBodyTimeoutError'
+  }
+}
+
+/** How long a large body may take once the headers came, and how long it may pause. */
+export interface GitHubBodyTimeout {
+  /** The longest wait for the next chunk. */
+  readonly idleMs: number
+  /** The longest the whole body may take. */
+  readonly totalMs: number
+}
+
 export interface GitHubTransportOptions {
   readonly fetch: typeof globalThis.fetch
   readonly rateLimit: GitHubRateLimit
@@ -49,6 +74,12 @@ export interface GitHubRequest {
   readonly maxBytes: number
   /** The reader asked: may spend the quota's reserve and go through a pause. */
   readonly interactive: boolean
+  /**
+   * When set, the transport timeout covers the headers only and the body
+   * gets these limits instead; past one the read fails with a
+   * `GitHubBodyTimeoutError`. Unset, one timeout covers the headers and the body.
+   */
+  readonly bodyTimeout?: GitHubBodyTimeout
 }
 
 export interface GitHubAnswerBody {
@@ -70,18 +101,42 @@ function headersOf(response: Response): Record<string, string> {
   return headers
 }
 
-/** Reads a body as UTF-8 up to `maxBytes`, cancelling the rest rather than downloading it. */
+class BodyTimedOut extends Error {}
+
+/**
+ * Reads a body as UTF-8 up to `maxBytes`, cancelling the rest rather than
+ * downloading it. With `limits`, a read that waits past the idle time or the
+ * body's deadline is cancelled and throws `BodyTimedOut`.
+ */
 async function readCapped(
   response: Response,
-  maxBytes: number
+  maxBytes: number,
+  limits?: GitHubBodyTimeout
 ): Promise<{ text: string; truncated: boolean }> {
   if (response.body === null) return { text: '', truncated: false }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
+  const deadline = limits === undefined ? 0 : Date.now() + limits.totalMs
+  const next = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (limits === undefined) return reader.read()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const wait = Math.max(0, Math.min(limits.idleMs, deadline - Date.now()))
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new BodyTimedOut()), wait)
+    })
+    try {
+      return await Promise.race([reader.read(), expired])
+    } catch (cause) {
+      if (cause instanceof BodyTimedOut) await reader.cancel().catch(() => undefined)
+      throw cause
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   let received = 0
   let text = ''
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await next()
     if (done) return { text: text + decoder.decode(), truncated: false }
     if (received + value.byteLength > maxBytes) {
       await reader.cancel().catch(() => undefined)
@@ -109,6 +164,11 @@ export async function sendGitHubRequest(
     )
   }
 
+  const timeoutMs = options.timeoutMs ?? TIMEOUT_MS
+  const headersOnly = request.bodyTimeout !== undefined
+  const controller = headersOnly ? new AbortController() : null
+  const headerTimer =
+    controller === null ? undefined : setTimeout(() => controller.abort(), timeoutMs)
   let response: Response
   let read: { text: string; truncated: boolean }
   try {
@@ -122,10 +182,20 @@ export async function sendGitHubRequest(
         ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' })
       },
       ...(request.body === undefined ? {} : { body: request.body }),
-      signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)
+      signal: controller?.signal ?? AbortSignal.timeout(timeoutMs)
     })
-    read = await readCapped(response, request.maxBytes)
   } catch {
+    throw new GitHubApiError('network', 'Could not reach GitHub. Check your connection.')
+  } finally {
+    clearTimeout(headerTimer)
+  }
+  try {
+    read = await readCapped(response, request.maxBytes, request.bodyTimeout)
+  } catch (cause) {
+    if (cause instanceof BodyTimedOut) {
+      controller?.abort()
+      throw new GitHubBodyTimeoutError(response.status)
+    }
     throw new GitHubApiError('network', 'Could not reach GitHub. Check your connection.')
   }
 

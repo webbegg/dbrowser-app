@@ -41,6 +41,7 @@ import type {
 import type { GitHubViewerCache } from './github/gitHubAuth'
 import type { GitHubCredential, GitHubCredentials } from './github/gitHubCredentials'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
+import { GitHubBodyTimeoutError, type GitHubBodyTimeout } from './github/gitHubHttp'
 import {
   decodePullRequestDetail,
   pullRequestDetailGraphQlQuery
@@ -77,6 +78,12 @@ const FILES_MAX_PAGES = 30
 const FILES_PAGE_MAX_BYTES = 8 * 1024 * 1024
 /** Paging stops once the pages read hold this much, and the rest is reported missing. */
 const FILES_MAX_BYTES = 32 * 1024 * 1024
+/**
+ * Large bodies (the diff, the file list's pages) may take long on a slow link:
+ * the 30 s timeout covers their headers, then they may pause 30 s at most and
+ * take three minutes in all.
+ */
+const LARGE_BODY_TIMEOUT: GitHubBodyTimeout = { idleMs: 30_000, totalMs: 180_000 }
 /** Diffs are large, so only the latest few are kept. */
 const DIFF_CACHE_ENTRIES = 8
 
@@ -520,7 +527,7 @@ export function createPullRequestService(options: {
       const answer = await options.rest.get(
         credential,
         `${path}/files?per_page=${FILES_PAGE_SIZE}&page=${page}`,
-        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES }
+        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES, bodyTimeout: LARGE_BODY_TIMEOUT }
       )
       // A page cut at the cap is a JSON prefix: nothing of it can be read.
       if (answer.truncated) throw new DiffTooLargeError()
@@ -572,15 +579,23 @@ export function createPullRequestService(options: {
         try {
           const answer = await options.rest.get(credential, path, {
             accept: DIFF_ACCEPT,
-            maxBytes: DIFF_MAX_BYTES
+            maxBytes: DIFF_MAX_BYTES,
+            bodyTimeout: LARGE_BODY_TIMEOUT
           })
           // A diff cut at the cap ends mid-file; the file list serves whole files instead.
           if (!answer.truncated) files = parseUnifiedDiff(answer.body)
         } catch (cause) {
           // GitHub refuses a diff it considers too large (406, 422); any answered refusal
-          // tries the file list. A missing token, a rate limit or the network do not.
-          if (!(cause instanceof GitHubApiError && cause.kind === 'failed')) throw cause
-          refusal = cause
+          // tries the file list, and so does a diff body too slow to arrive, since the
+          // list comes in smaller pages. A missing token, a rate limit or an
+          // unreachable host do not.
+          if (cause instanceof GitHubBodyTimeoutError) {
+            // The file list answers instead.
+          } else if (cause instanceof GitHubApiError && cause.kind === 'failed') {
+            refusal = cause
+          } else {
+            throw cause
+          }
         }
         if (files === null) {
           source = 'files'

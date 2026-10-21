@@ -5,6 +5,7 @@ import type { PullRequestDiffInput } from '@shared/contracts/pullRequestDiff'
 import type { GitHubCredential } from './github/gitHubCredentials'
 import { createGitHubViewerCache } from './github/gitHubAuth'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
+import { GitHubBodyTimeoutError } from './github/gitHubHttp'
 import { parseGitHubRemoteUrl } from './github/gitHubRemote'
 import { createGitHubRateLimit } from './github/gitHubRateLimit'
 import { createGitHubRestClient, type GitHubRestClient } from './github/gitHubRestClient'
@@ -245,6 +246,39 @@ describe('PullRequestService.diff', () => {
     expect(hugeRequests().at(-1)).toBe('files:30')
     expect(capped).toMatchObject({ ok: true, diff: { changedFiles: 3500, truncated: true } })
     if (capped.ok) expect(capped.diff.files).toHaveLength(3000)
+  })
+
+  it('falls back to the file list when the diff body stalls, with body limits on both reads', async () => {
+    const { service, requests, get } = setup({
+      answer: (request) =>
+        request === 'refs'
+          ? refs(3)
+          : request === 'diff'
+            ? new GitHubBodyTimeoutError(200)
+            : filesPage(1, 3)
+    })
+    const response = await service.diff(INPUT)
+    expect(requests()).toEqual(['refs', 'diff', 'files:1'])
+    expect(response).toMatchObject({ ok: true, diff: { source: 'files', truncated: false } })
+    const [refsRead, diffRead, filesRead] = get.mock.calls.map(([, , getOptions]) => getOptions)
+    expect(refsRead?.bodyTimeout).toBeUndefined()
+    expect(diffRead?.bodyTimeout).toEqual({ idleMs: 30_000, totalMs: 180_000 })
+    expect(filesRead?.bodyTimeout).toEqual({ idleMs: 30_000, totalMs: 180_000 })
+  })
+
+  it('reports a stalled file list as a network error', async () => {
+    const { service } = setup({
+      answer: (request) =>
+        request === 'refs'
+          ? refs(3)
+          : request === 'diff'
+            ? new GitHubBodyTimeoutError(200)
+            : new GitHubBodyTimeoutError(200)
+    })
+    await expect(service.diff(INPUT)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'network' }
+    })
   })
 
   it('answers too_large only when a page of the file list is past its cap too', async () => {
