@@ -124,4 +124,38 @@ describe('createGitHubRestClient', () => {
     expect(rateLimit.admit('abc', 'core', { interactive: true }).ok).toBe(false)
     expect(rateLimit.admit('abc', 'graphql', { interactive: true }).ok).toBe(true)
   })
+
+  it('cuts an endless body at the cap and cancels the stream', async () => {
+    let pulls = 0
+    let cancelled = false
+    const endless = (): ReadableStream<Uint8Array> =>
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulls += 1
+            controller.enqueue(new TextEncoder().encode('x'.repeat(1024)))
+          },
+          cancel() {
+            cancelled = true
+          }
+        },
+        { highWaterMark: 0 }
+      )
+    const read = (headers: Record<string, string>): Promise<{ body: string; truncated: boolean }> =>
+      client(async () => new Response(endless(), { status: 200, headers })).client.get(
+        CREDENTIAL,
+        'repos/acme/web/pulls/7',
+        { accept: DIFF, maxBytes: 4096 }
+      )
+
+    // No Content-Length, and one that claims far less than is sent, end the same way.
+    for (const headers of [{}, { 'content-length': '10' }] as Array<Record<string, string>>) {
+      pulls = 0
+      cancelled = false
+      const answer = await read(headers)
+      expect(answer).toEqual({ body: 'x'.repeat(4096), truncated: true })
+      expect(pulls).toBe(5)
+      expect(cancelled).toBe(true)
+    }
+  })
 })

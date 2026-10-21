@@ -6,7 +6,8 @@ import type { GitHubCredential } from './github/gitHubCredentials'
 import { createGitHubViewerCache } from './github/gitHubAuth'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
 import { parseGitHubRemoteUrl } from './github/gitHubRemote'
-import type { GitHubRestClient } from './github/gitHubRestClient'
+import { createGitHubRateLimit } from './github/gitHubRateLimit'
+import { createGitHubRestClient, type GitHubRestClient } from './github/gitHubRestClient'
 import { createPullRequestService } from './pullRequestService'
 
 const NOW = Date.parse('2026-10-14T12:00:00Z')
@@ -62,6 +63,8 @@ interface Setup {
   credential?: GitHubCredential | null
   /** Answers by request: `refs`, `diff`, or `files:<page>`. */
   answer?: (request: string) => Answer | Promise<Answer>
+  /** A real client in place of the scripted `answer`s. */
+  rest?: GitHubRestClient
 }
 
 function setup(options: Setup = {}): {
@@ -104,7 +107,7 @@ function setup(options: Setup = {}): {
     credentials,
     resolver,
     client,
-    rest: { get },
+    rest: options.rest ?? { get },
     viewer: createGitHubViewerCache({ client, now: () => NOW }),
     now: () => NOW
   })
@@ -380,5 +383,162 @@ describe('PullRequestService.diff', () => {
         message: 'GitHub rate limit reached. Try again once it resets.'
       }
     })
+  })
+})
+
+describe('PullRequestService.diff through the REST client', () => {
+  const MIB = 1024 * 1024
+
+  /** A real REST client over a fetch that answers by request: `refs`, `diff`, or `files:<page>`. */
+  function wired(answer: (request: string) => Response): {
+    service: ReturnType<typeof createPullRequestService>
+    credentials: ReturnType<typeof setup>['credentials']
+    fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>
+    requests: () => string[]
+  } {
+    const name = (url: string, accept: string): string => {
+      const page = /\/files\?per_page=100&page=(\d+)$/u.exec(url)
+      if (page) return `files:${page[1]}`
+      return accept === DIFF_ACCEPT ? 'diff' : 'refs'
+    }
+    const acceptOf = (init?: RequestInit): string =>
+      (init?.headers as Record<string, string> | undefined)?.Accept ?? ''
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) =>
+      answer(name(String(url), acceptOf(init)))
+    )
+    const rest = createGitHubRestClient({
+      fetch,
+      rateLimit: createGitHubRateLimit({ now: () => NOW }),
+      now: () => NOW
+    })
+    const { service, credentials } = setup({ rest })
+    const requests = (): string[] =>
+      fetch.mock.calls.map(([url, init]) => name(String(url), acceptOf(init)))
+    return { service, credentials, fetch, requests }
+  }
+
+  const json = (value: unknown): Response => new Response(JSON.stringify(value), { status: 200 })
+  const refsBody = { head: { sha: HEAD }, base: { sha: BASE }, changed_files: 1 }
+
+  /** A one-file diff padded with one long added line to exactly `bytes`. */
+  function diffOf(bytes: number): string {
+    const head = 'diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -0,0 +1 @@\n+'
+    return `${head}${'x'.repeat(bytes - head.length - 1)}\n`
+  }
+
+  it('uses a diff exactly at the 20 MiB cap, and falls back one byte past it', async () => {
+    const at = wired((request) =>
+      request === 'refs' ? json(refsBody) : new Response(diffOf(20 * MIB), { status: 200 })
+    )
+    const exact = await at.service.diff(INPUT)
+    expect(at.requests()).toEqual(['refs', 'diff'])
+    expect(exact).toMatchObject({ ok: true, diff: { source: 'diff', additions: 1 } })
+
+    const over = wired((request) =>
+      request === 'refs'
+        ? json(refsBody)
+        : request === 'diff'
+          ? new Response(diffOf(20 * MIB + 1), { status: 200 })
+          : json([{ filename: 'big.txt', status: 'added', additions: 1, deletions: 0 }])
+    )
+    const fallback = await over.service.diff(INPUT)
+    expect(over.requests()).toEqual(['refs', 'diff', 'files:1'])
+    expect(fallback).toMatchObject({
+      ok: true,
+      diff: { source: 'files', truncated: false, files: [{ path: 'big.txt', patchMissing: true }] }
+    })
+  })
+
+  it('answers too_large when a page of the file list is past its 8 MiB cap', async () => {
+    const { service, requests } = wired((request) =>
+      request === 'refs'
+        ? json(refsBody)
+        : request === 'diff'
+          ? new Response('{}', { status: 406 })
+          : new Response(`[${' '.repeat(8 * MIB)}]`, { status: 200 })
+    )
+    await expect(service.diff(INPUT)).resolves.toEqual({
+      ok: false,
+      error: {
+        kind: 'too_large',
+        message: "This pull request's changes are too large to show here."
+      }
+    })
+    expect(requests()).toEqual(['refs', 'diff', 'files:1'])
+  })
+
+  it('maps a 403 rate limit to rate_limited with its reset time', async () => {
+    const reset = NOW / 1000 + 3600
+    const { service } = wired(
+      () =>
+        new Response('{"message":"API rate limit exceeded"}', {
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(reset)
+          }
+        })
+    )
+    await expect(service.diff(INPUT)).resolves.toEqual({
+      ok: false,
+      error: {
+        kind: 'rate_limited',
+        message: 'GitHub rate limit reached. Try again once it resets.',
+        retryAt: new Date(reset * 1000).toISOString()
+      }
+    })
+  })
+
+  it('reads no credential and fetches nothing for a repository outside the project', async () => {
+    const { service, credentials, fetch } = wired(() => json(refsBody))
+    await expect(service.diff({ ...INPUT, repository: 'acme/other' })).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'not_found' }
+    })
+    expect(credentials.get).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('PullRequestService.diff file list paging', () => {
+  const fallback = (changedFiles: number | null, sizes: number[]): Setup['answer'] => {
+    return (request) =>
+      request === 'refs'
+        ? {
+            body: JSON.stringify({
+              head: { sha: HEAD },
+              base: { sha: BASE },
+              ...(changedFiles === null ? {} : { changed_files: changedFiles })
+            })
+          }
+        : request === 'diff'
+          ? refused(406)
+          : filesPage(Number(request.slice(6)), sizes[Number(request.slice(6)) - 1] ?? 0)
+  }
+
+  it('reads pages of 100, 100 and 5 as all 205 files', async () => {
+    const { service, requests } = setup({ answer: fallback(null, [100, 100, 5]) })
+    const response = await service.diff(INPUT)
+    expect(requests()).toEqual(['refs', 'diff', 'files:1', 'files:2', 'files:3'])
+    expect(response).toMatchObject({ ok: true, diff: { changedFiles: 205, truncated: false } })
+    if (response.ok) expect(response.diff.files).toHaveLength(205)
+  })
+
+  it.each([
+    [3000, false],
+    [3500, true]
+  ])('reads 30 full pages of %i changed files as truncated: %s', async (changed, truncated) => {
+    const { service, requests } = setup({
+      answer: fallback(
+        changed,
+        Array.from({ length: 30 }, () => 100)
+      )
+    })
+    const response = await service.diff(INPUT)
+    expect(requests().at(-1)).toBe('files:30')
+    expect(response).toMatchObject({ ok: true, diff: { changedFiles: changed, truncated } })
+    if (response.ok) expect(response.diff.files).toHaveLength(3000)
   })
 })

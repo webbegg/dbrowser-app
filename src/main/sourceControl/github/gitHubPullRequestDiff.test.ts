@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
+import type { PullRequestDiffFile } from '@shared/contracts/pullRequestDiff'
+
 import {
   decodePullRequestFilesPage,
   decodePullRequestRefs,
-  parseUnifiedDiff
+  parseUnifiedDiff,
+  quoteGitPatchPath
 } from './gitHubPullRequestDiff'
 
 const MODIFIED = [
@@ -267,5 +270,374 @@ describe('decodePullRequestRefs', () => {
       baseSha: null,
       changedFiles: null
     })
+  })
+})
+
+/** A file as the parser reads it, with `patch` reduced to whether the section was kept. */
+function summary(file: PullRequestDiffFile): Omit<PullRequestDiffFile, 'patch'> & {
+  patch: boolean
+} {
+  return { ...file, patch: file.patch !== null }
+}
+
+function lines(...rows: string[]): string {
+  return `${rows.join('\n')}\n`
+}
+
+const EDIT = ['@@ -1 +1 @@', '-a', '+b']
+
+describe('parseUnifiedDiff edge cases', () => {
+  const file = (
+    path: string,
+    overrides: Partial<Omit<PullRequestDiffFile, 'patch'> & { patch: boolean }> = {}
+  ): Omit<PullRequestDiffFile, 'patch'> & { patch: boolean } => ({
+    path,
+    previousPath: null,
+    status: 'modified',
+    additions: 1,
+    deletions: 1,
+    patch: true,
+    binary: false,
+    patchMissing: false,
+    ...overrides
+  })
+
+  it.each<[string, string, Array<ReturnType<typeof file>>]>([
+    [
+      "a name with spaces and git's trailing tab",
+      lines(
+        'diff --git a/my file.txt b/my file.txt',
+        '--- a/my file.txt\t',
+        '+++ b/my file.txt\t',
+        ...EDIT
+      ),
+      [file('my file.txt')]
+    ],
+    [
+      'a header whose name holds " b/"',
+      lines('diff --git a/x b/y.txt b/x b/y.txt', 'old mode 100644', 'new mode 100755'),
+      [file('x b/y.txt', { status: 'changed', additions: 0, deletions: 0, patch: false })]
+    ],
+    [
+      'quoted names with a tab, a quote and a backslash',
+      lines(
+        'diff --git "a/t\\tq\\"b\\\\.txt" "b/t\\tq\\"b\\\\.txt"',
+        '--- "a/t\\tq\\"b\\\\.txt"',
+        '+++ "b/t\\tq\\"b\\\\.txt"',
+        ...EDIT
+      ),
+      [file('t\tq"b\\.txt')]
+    ],
+    [
+      'octal UTF-8 escapes',
+      lines(
+        'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"',
+        '--- "a/caf\\303\\251.txt"',
+        '+++ "b/caf\\303\\251.txt"',
+        ...EDIT,
+        'diff --git "a/\\360\\237\\230\\200.txt" "b/\\360\\237\\230\\200.txt"',
+        '--- "a/\\360\\237\\230\\200.txt"',
+        '+++ "b/\\360\\237\\230\\200.txt"',
+        ...EDIT
+      ),
+      [file('café.txt'), file('😀.txt')]
+    ],
+    [
+      'a raw unicode name',
+      lines('diff --git a/naïve.txt b/naïve.txt', '--- a/naïve.txt', '+++ b/naïve.txt', ...EDIT),
+      [file('naïve.txt')]
+    ],
+    [
+      'a missing newline at the end',
+      lines(
+        'diff --git a/n.txt b/n.txt',
+        '--- a/n.txt',
+        '+++ b/n.txt',
+        '@@ -1 +1 @@',
+        '-a',
+        '\\ No newline at end of file',
+        '+b',
+        '\\ No newline at end of file'
+      ),
+      [file('n.txt')]
+    ],
+    [
+      'a mode-only change',
+      lines('diff --git a/run.sh b/run.sh', 'old mode 100644', 'new mode 100755'),
+      [file('run.sh', { status: 'changed', additions: 0, deletions: 0, patch: false })]
+    ],
+    [
+      'new and modified binary files',
+      lines(
+        'diff --git a/new.png b/new.png',
+        'new file mode 100644',
+        'index 0000000..1111111',
+        'Binary files /dev/null and b/new.png differ',
+        'diff --git a/old.png b/old.png',
+        'index 1111111..2222222 100644',
+        'Binary files a/old.png and b/old.png differ'
+      ),
+      [
+        file('new.png', {
+          status: 'added',
+          additions: 0,
+          deletions: 0,
+          patch: false,
+          binary: true
+        }),
+        file('old.png', { additions: 0, deletions: 0, patch: false, binary: true })
+      ]
+    ],
+    [
+      'a pure rename with spaces',
+      lines(
+        'diff --git a/a dir/old name.ts b/b dir/new name.ts',
+        'similarity index 100%',
+        'rename from a dir/old name.ts',
+        'rename to b dir/new name.ts'
+      ),
+      [
+        file('b dir/new name.ts', {
+          previousPath: 'a dir/old name.ts',
+          status: 'renamed',
+          additions: 0,
+          deletions: 0,
+          patch: false
+        })
+      ]
+    ],
+    [
+      'a rename with edits',
+      lines(
+        'diff --git a/old.ts b/new.ts',
+        'similarity index 90%',
+        'rename from old.ts',
+        'rename to new.ts',
+        'index 1111111..2222222 100644',
+        '--- a/old.ts',
+        '+++ b/new.ts',
+        ...EDIT
+      ),
+      [file('new.ts', { previousPath: 'old.ts', status: 'renamed' })]
+    ],
+    [
+      'a quoted rename source',
+      lines(
+        'diff --git "a/old\\tname.ts" b/new.ts',
+        'similarity index 100%',
+        'rename from "old\\tname.ts"',
+        'rename to new.ts'
+      ),
+      [
+        file('new.ts', {
+          previousPath: 'old\tname.ts',
+          status: 'renamed',
+          additions: 0,
+          deletions: 0,
+          patch: false
+        })
+      ]
+    ],
+    [
+      'a copy',
+      lines(
+        'diff --git a/src/a.ts b/src/b.ts',
+        'similarity index 100%',
+        'copy from src/a.ts',
+        'copy to src/b.ts'
+      ),
+      [
+        file('src/b.ts', {
+          previousPath: 'src/a.ts',
+          status: 'copied',
+          additions: 0,
+          deletions: 0,
+          patch: false
+        })
+      ]
+    ],
+    [
+      'CRLF content',
+      lines(
+        'diff --git a/w.txt b/w.txt',
+        '--- a/w.txt',
+        '+++ b/w.txt',
+        '@@ -1 +1 @@',
+        '-old\r',
+        '+new\r'
+      ),
+      [file('w.txt')]
+    ],
+    [
+      'header-like lines inside a hunk',
+      lines(
+        'diff --git a/doc.md b/doc.md',
+        '--- a/doc.md',
+        '+++ b/doc.md',
+        '@@ -1,3 +1,3 @@',
+        ' diff --git a/c b/c',
+        '----',
+        '++++',
+        '-diff --git a/z b/z',
+        '+diff --git a/z b/z'
+      ),
+      [file('doc.md', { additions: 2, deletions: 2 })]
+    ],
+    [
+      'two files, one deleted',
+      lines(
+        'diff --git a/keep.ts b/keep.ts',
+        '--- a/keep.ts',
+        '+++ b/keep.ts',
+        ...EDIT,
+        'diff --git a/gone.ts b/gone.ts',
+        'deleted file mode 100644',
+        '--- a/gone.ts',
+        '+++ /dev/null',
+        '@@ -1 +0,0 @@',
+        '-bye'
+      ),
+      [file('keep.ts'), file('gone.ts', { status: 'removed', additions: 0 })]
+    ],
+    [
+      'a mail header before the first file',
+      lines(
+        'From 1111111 Mon Sep 17 00:00:00 2001',
+        'Subject: [PATCH] edit',
+        '',
+        '---',
+        ' f.txt | 2 +-',
+        '',
+        'diff --git a/f.txt b/f.txt',
+        '--- a/f.txt',
+        '+++ b/f.txt',
+        ...EDIT
+      ),
+      [file('f.txt')]
+    ],
+    ['empty input', '', []],
+    [
+      'an empty new file',
+      lines('diff --git a/empty.txt b/empty.txt', 'new file mode 100644', 'index 0000000..e69de29'),
+      [file('empty.txt', { status: 'added', additions: 0, deletions: 0, patch: false })]
+    ],
+    [
+      '/dev/null with a trailing tab',
+      lines(
+        'diff --git a/n.txt b/n.txt',
+        'new file mode 100644',
+        '--- /dev/null\t',
+        '+++ b/n.txt\t',
+        '@@ -0,0 +1 @@',
+        '+x'
+      ),
+      [file('n.txt', { status: 'added', deletions: 0 })]
+    ]
+  ])('reads %s', (_name, diff, expected) => {
+    const files = parseUnifiedDiff(diff)
+    expect(files.map(summary)).toEqual(expected)
+    // A single file with hunks keeps its whole section, from its `diff --git` line on.
+    if (files.length === 1 && files[0]!.patch !== null) {
+      expect(files[0]!.patch).toBe(diff.slice(diff.indexOf('diff --git ')))
+    }
+  })
+
+  it('quotes a name with a newline and a control byte, and reads it back', () => {
+    const name = 'x\ny\u0001z.txt'
+    const old = quoteGitPatchPath(`a/${name}`)
+    const next = quoteGitPatchPath(`b/${name}`)
+    expect(old).toBe('"a/x\\ny\\001z.txt"')
+    expect(quoteGitPatchPath('plain name.txt')).toBe('plain name.txt')
+    const diff = lines(`diff --git ${old} ${next}`, `--- ${old}`, `+++ ${next}`, ...EDIT)
+    expect(parseUnifiedDiff(diff).map(summary)).toEqual([file(name)])
+  })
+})
+
+describe('decodePullRequestFilesPage edge cases', () => {
+  const decode = (entries: unknown[]): ReturnType<typeof decodePullRequestFilesPage> =>
+    decodePullRequestFilesPage(JSON.stringify(entries))
+
+  it('quotes a previous name holding a quote, and the parser reads it back', () => {
+    const [file] = decode([
+      {
+        filename: 'new.ts',
+        previous_filename: 'o"ld.ts',
+        status: 'renamed',
+        additions: 1,
+        deletions: 1,
+        patch: '@@ -1 +1 @@\n-a\n+b'
+      }
+    ])!.files
+    expect(file).toEqual({
+      path: 'new.ts',
+      previousPath: 'o"ld.ts',
+      status: 'renamed',
+      additions: 1,
+      deletions: 1,
+      patch: lines(
+        'diff --git "a/o\\"ld.ts" b/new.ts',
+        'rename from "o\\"ld.ts"',
+        'rename to new.ts',
+        '--- "a/o\\"ld.ts"',
+        '+++ b/new.ts',
+        ...EDIT
+      ),
+      binary: false,
+      patchMissing: false
+    })
+    expect(parseUnifiedDiff(file!.patch!)).toEqual([file])
+  })
+
+  it.each<[string, Record<string, unknown>, Partial<PullRequestDiffFile>]>([
+    [
+      'an added file with no patch is binary',
+      { filename: 'a.bin', status: 'added', additions: 0, deletions: 0 },
+      { status: 'added', patch: null, binary: true, patchMissing: false }
+    ],
+    [
+      'counted lines with no patch were withheld',
+      { filename: 'big.txt', status: 'modified', additions: 5000, deletions: 0 },
+      { additions: 5000, patch: null, binary: false, patchMissing: true }
+    ],
+    [
+      'an unknown status reads as modified',
+      { filename: 'x.ts', status: 'weird', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+x' },
+      { status: 'modified', additions: 1 }
+    ],
+    [
+      'negative and fractional counts read as zero',
+      { filename: 'x.ts', status: 'modified', additions: -1, deletions: 1.5, patch: '@@ -1 +1 @@' },
+      { additions: 0, deletions: 0 }
+    ]
+  ])('%s', (_name, entry, expected) => {
+    expect(decode([entry])!.files).toEqual([expect.objectContaining(expected)])
+  })
+
+  it('quotes a tab in the name in every header line', () => {
+    const [file] = decode([
+      {
+        filename: 'a\tb.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: EDIT.join('\n')
+      }
+    ])!.files
+    expect(file!.patch).toBe(
+      lines('diff --git "a/a\\tb.ts" "b/a\\tb.ts"', '--- "a/a\\tb.ts"', '+++ "b/a\\tb.ts"', ...EDIT)
+    )
+    expect(parseUnifiedDiff(file!.patch!)).toEqual([file])
+  })
+
+  it('drops an overlong or empty name and entries that are not files', () => {
+    const decoded = decode([
+      { filename: 'x'.repeat(5000), status: 'modified' },
+      { filename: '', status: 'modified' },
+      7,
+      null,
+      { filename: 'ok.ts', status: 'modified', additions: 0, deletions: 0 }
+    ])
+    expect(decoded?.rawCount).toBe(5)
+    expect(decoded?.files.map((file) => file.path)).toEqual(['ok.ts'])
   })
 })
