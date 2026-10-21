@@ -23,6 +23,9 @@
  * read, a click) sees the effect of the keys. The wait is bounded by
  * `GUEST_INPUT_SETTLE_TIMEOUT_MS` (a page stuck in a dialog or a navigation
  * still gets its answer) and a failed round trip only skips the wait.
+ * `createGuestInputSettler` keeps a hung page from costing that bound on
+ * every key: after one round trip outlives it, keys answer at once (and
+ * start no new round trip) until that round trip comes back.
  */
 import type { InputEvent, KeyboardInputEvent } from 'electron'
 
@@ -55,8 +58,11 @@ export const GUEST_INPUT_SETTLE_EXPRESSION =
 export const GUEST_INPUT_SETTLE_TIMEOUT_MS = 1_000
 
 export interface GuestKeyboardOptions {
-  /** A round trip through the guest that ends after the input sent so far was handled. */
-  readonly settle: () => Promise<unknown>
+  /**
+   * Resolves once the guest handled the input sent so far, or when it is
+   * not worth waiting longer; never rejects (`createGuestInputSettler`).
+   */
+  readonly settle: () => Promise<void>
 }
 
 /** The guest's `webContents`, as far as keyboard input needs it. */
@@ -155,22 +161,41 @@ export function translateDispatchKeyEvent(
   return { events, commands }
 }
 
-/** Waits for `settle`, at most `GUEST_INPUT_SETTLE_TIMEOUT_MS`; never rejects. */
-async function settleWithin(settle: () => Promise<unknown>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const bound = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, GUEST_INPUT_SETTLE_TIMEOUT_MS)
-  })
-  try {
-    await Promise.race([
-      settle().then(
-        () => undefined,
-        () => undefined
-      ),
-      bound
-    ])
-  } finally {
-    clearTimeout(timer)
+/**
+ * A guest's settle step for keyboard commands, around `roundTrip` (a
+ * round trip through the guest that ends after the input sent so far was
+ * handled). Each call waits for a new round trip, at most `timeoutMs`; a
+ * failed round trip only skips the wait. When a round trip outlives the
+ * bound the guest counts as hung: calls resolve at once and start no round
+ * trip until that one settles, so a stuck page costs one bound, not one per
+ * key. Never rejects.
+ */
+export function createGuestInputSettler(
+  roundTrip: () => Promise<unknown>,
+  timeoutMs = GUEST_INPUT_SETTLE_TIMEOUT_MS
+): () => Promise<void> {
+  /** A round trip that outlived its wait and is still out. */
+  let stalled: Promise<void> | null = null
+  return async () => {
+    if (stalled) return
+    const trip = roundTrip().then(
+      () => undefined,
+      () => undefined
+    )
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), timeoutMs)
+    })
+    try {
+      const outlived = await Promise.race([trip.then(() => false), timedOut])
+      if (!outlived) return
+      stalled = trip
+      void trip.then(() => {
+        if (stalled === trip) stalled = null
+      })
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }
 
@@ -207,6 +232,6 @@ export async function dispatchGuestKeyboard(
   options: GuestKeyboardOptions
 ): Promise<Record<string, never>> {
   await deliver(target, method, params)
-  await settleWithin(options.settle)
+  await options.settle()
   return {}
 }

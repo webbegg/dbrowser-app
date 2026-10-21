@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   GUEST_INPUT_SETTLE_TIMEOUT_MS,
+  createGuestInputSettler,
   dispatchGuestKeyboard,
   isGuestKeyboardMethod,
   translateDispatchKeyEvent,
@@ -207,39 +208,66 @@ describe('dispatchGuestKeyboard', () => {
     await dispatched
     expect(answered).toBe(true)
   })
+})
 
-  it('answers after the bound when the guest never settles', async () => {
+describe('createGuestInputSettler', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('waits for a round trip the guest answers', async () => {
+    let release: () => void = () => undefined
+    const roundTrip = vi.fn(() => new Promise<void>((resolve) => (release = resolve)))
+    const settle = createGuestInputSettler(roundTrip)
+    let settled = false
+    const waiting = settle().then(() => (settled = true))
+    await tick()
+    expect(settled).toBe(false)
+    release()
+    await waiting
+    expect(roundTrip).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops waiting after one timeout until the stalled round trip comes back', async () => {
     vi.useFakeTimers()
     try {
-      const target = fakeTarget()
-      let answered = false
-      const dispatched = dispatchGuestKeyboard(
-        target,
-        'Input.insertText',
-        { text: 'x' },
-        { settle: () => new Promise<void>(() => undefined) }
-      ).then(() => {
-        answered = true
-      })
+      const releases: Array<() => void> = []
+      const roundTrip = vi.fn(() => new Promise<void>((resolve) => releases.push(resolve)))
+      const settle = createGuestInputSettler(roundTrip)
+
+      let first = false
+      const waiting = settle().then(() => (first = true))
       await vi.advanceTimersByTimeAsync(GUEST_INPUT_SETTLE_TIMEOUT_MS - 1)
-      expect(answered).toBe(false)
+      expect(first).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
-      await dispatched
-      expect(answered).toBe(true)
+      await waiting
+
+      // The guest is hung: later keys answer at once and start no new round trip.
+      await settle()
+      await settle()
+      expect(roundTrip).toHaveBeenCalledTimes(1)
+
+      // The stalled round trip comes back: the next key waits again.
+      releases[0]?.()
+      await vi.advanceTimersByTimeAsync(0)
+      let next = false
+      const again = settle().then(() => (next = true))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(roundTrip).toHaveBeenCalledTimes(2)
+      expect(next).toBe(false)
+      releases[1]?.()
+      await again
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('answers when settling fails, since the input was delivered', async () => {
-    const target = fakeTarget()
-    await expect(
-      dispatchGuestKeyboard(
-        target,
-        'Input.insertText',
-        { text: 'x' },
-        { settle: () => Promise.reject(new Error('Execution context was destroyed.')) }
-      )
-    ).resolves.toEqual({})
+  it('never rejects, and a failed round trip does not stall the next one', async () => {
+    const roundTrip = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Execution context was destroyed.'))
+      .mockResolvedValue(undefined)
+    const settle = createGuestInputSettler(roundTrip)
+    await expect(settle()).resolves.toBeUndefined()
+    await expect(settle()).resolves.toBeUndefined()
+    expect(roundTrip).toHaveBeenCalledTimes(2)
   })
 })
