@@ -12,6 +12,7 @@ import {
   type ProjectCloneSnapshot,
   type TerminalEvent
 } from '@shared/contracts'
+import type { PreviewPickEvent } from '@shared/contracts/pick'
 
 // Main pushes the projects an agent drives on every change and once each
 // page load finishes. The preload listens before any page script runs and
@@ -131,6 +132,19 @@ const bridge: DesktopBridge = {
   resetPreviewZoom: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewResetZoom, input),
   openPreviewDevTools: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewOpenDevTools, input),
   copyPreviewScreenshot: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewCopyScreenshot, input),
+  startPreviewPick: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewPickStart, input),
+  cancelPreviewPick: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewPickCancel, input),
+  // Passed on as received: the renderer decodes it (this preload must not
+  // import the pick contract, which the guest preload bundles).
+  onPreviewPick: (listener) => {
+    const handler = (_event: IpcRendererEvent, pickEvent: PreviewPickEvent): void => {
+      listener(pickEvent)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewPickEvent, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewPickEvent, handler)
+    }
+  },
   onPreviewState: (listener) => {
     const handler = (_event: IpcRendererEvent, state: PreviewState): void => {
       listener(state)

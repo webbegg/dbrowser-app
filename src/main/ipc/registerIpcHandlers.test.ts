@@ -75,6 +75,10 @@ let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
 let localServers: IpcHandlerDependencies['localServers']
 let mcp: IpcHandlerDependencies['mcp']
 let copyPreviewScreenshot: ReturnType<typeof vi.fn<IpcHandlerDependencies['copyPreviewScreenshot']>>
+let previewPick: {
+  start: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['start']>>
+  cancel: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['cancel']>>
+}
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -256,6 +260,7 @@ beforeEach(() => {
     setActiveProject: vi.fn()
   }
   copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
+  previewPick = { start: vi.fn(async () => undefined), cancel: vi.fn(() => true) }
   // The sender check is `trustedIpc`'s (tested there); these tests call the handlers directly.
   const ipc: IpcHandlerDependencies['ipc'] = {
     handle: (channel, handler) => {
@@ -271,6 +276,7 @@ beforeEach(() => {
   deps = {
     ipc,
     copyPreviewScreenshot,
+    previewPick,
     mcp,
     localServers,
     terminals,
@@ -762,6 +768,22 @@ describe('registerIpcHandlers', () => {
       'Invalid preview input'
     )
     expect(copyPreviewScreenshot).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts and cancels an element pick for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewPickStart, { projectId: PROJECT.id, script: 'alert(1)' })
+    ).resolves.toBeUndefined()
+    expect(previewPick.start).toHaveBeenCalledWith(PROJECT.id)
+    await expect(invoke(IPC_CHANNELS.previewPickCancel, { projectId: PROJECT.id })).resolves.toBe(
+      true
+    )
+    expect(previewPick.cancel).toHaveBeenCalledWith(PROJECT.id)
+    for (const channel of [IPC_CHANNELS.previewPickStart, IPC_CHANNELS.previewPickCancel]) {
+      await expect(invoke(channel, { projectId: '' })).rejects.toThrow('Invalid preview input')
+    }
+    expect(previewPick.start).toHaveBeenCalledTimes(1)
+    expect(previewPick.cancel).toHaveBeenCalledTimes(1)
   })
 
   it('runs project env actions on decoded input only, never a path', async () => {

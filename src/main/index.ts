@@ -11,6 +11,7 @@ import {
   ipcMain,
   nativeTheme
 } from 'electron'
+import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -34,6 +35,7 @@ import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore
 import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
 import { registerCaptureTools } from './mcp/captureTools'
+import { registerPickTools } from './mcp/pickTools'
 import { createMcpHttpServer } from './mcp/mcpHttpServer'
 import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -41,6 +43,7 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createElementPicks } from './preview/elementPick'
 import { createGuestConsoles } from './preview/guestConsoles'
 import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
@@ -103,6 +106,7 @@ const projectService = createProjectService({
     await terminalService.closeProject(projectId)
     await projectEnvService.removeProject(projectId)
     previewService.removeProject(projectId)
+    elementPicks.removeProject(projectId)
     await webviewSecurity.clearProject(projectId)
   }
 })
@@ -179,6 +183,24 @@ const copyPreviewScreenshot = createScreenshotCopier({
     clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())]) })])
 })
 
+// Element pick from the browser toolbar: main starts the guest preload's
+// picker, decodes what the page sends back, keeps the latest pick per
+// project for `preview_picked_element`, copies a description to the
+// clipboard, and tells the windows (toolbar state and toast).
+const elementPicks = createElementPicks({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  available: guestPreload !== null,
+  copyText: (text) => clipboard.writeText(text),
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewPickEvent, event)
+    }
+  },
+  newActivationId: () => randomBytes(16).toString('hex')
+})
+previewService.onGuestChange((projectId) => elementPicks.guestChanged(projectId))
+
 // The MCP automation tools drive a project's page with Playwright over that
 // endpoint: one session per project, connected on the first tool call,
 // closed after a minute without calls. Windows hear which projects are
@@ -222,6 +244,10 @@ const mcpServer = createMcpHttpServer({
       projectRoot: async (projectId) =>
         (await projectService.getProject(projectId))?.workspaceRoot ?? null,
       consoles: guestConsoles
+    })
+    registerPickTools(server, {
+      latest: (projectId) => elementPicks.latest(projectId),
+      activeProjectId: () => activeProjectId
     })
   }
 })
@@ -461,6 +487,7 @@ app.whenReady().then(async () => {
     devServers: devServerService,
     preview: previewService,
     copyPreviewScreenshot,
+    previewPick: elementPicks,
     projectEnv: projectEnvService,
     localServers: localServerDiscovery,
     mcp: {

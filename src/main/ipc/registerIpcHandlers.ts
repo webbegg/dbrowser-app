@@ -52,6 +52,7 @@ import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { ElementPicks } from '../preview/elementPick'
 import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
@@ -98,6 +99,8 @@ export interface IpcHandlerDependencies {
   >
   /** Copies the project's page to the clipboard (the browser menu's "Copy screenshot"). */
   readonly copyPreviewScreenshot: (projectId: string) => Promise<PreviewScreenshotCopyResult>
+  /** Element pick in a project's page (the browser toolbar's toggle). */
+  readonly previewPick: Pick<ElementPicks, 'start' | 'cancel'>
   readonly projectEnv: Pick<
     ProjectEnvService,
     'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
@@ -465,6 +468,19 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       deps.copyPreviewScreenshot(
         requireInput(input, decodePreviewProjectInput, 'preview input').projectId
       )
+  )
+
+  // Element pick: the renderer names a project; main talks to its guest.
+  ipc.handle(IPC_CHANNELS.previewPickStart, (_event, input: unknown): Promise<void> =>
+    deps.previewPick.start(
+      requireInput(input, decodePreviewProjectInput, 'preview input').projectId
+    )
+  )
+
+  ipc.handle(IPC_CHANNELS.previewPickCancel, (_event, input: unknown): boolean =>
+    deps.previewPick.cancel(
+      requireInput(input, decodePreviewProjectInput, 'preview input').projectId
+    )
   )
 
   for (const [channel, action] of previewActions) {
