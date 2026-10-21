@@ -9,7 +9,7 @@
  * page can act on. The token goes into the Authorization header only; no
  * message ever carries it.
  */
-import { classifyGitHubAnswer } from './gitHubApi'
+import { classifyGitHubAnswer, graphQlErrorTypes } from './gitHubApi'
 import type { GitHubCredential } from './gitHubCredentials'
 import { retryAtFromHeaders, type GitHubRateLimit } from './gitHubRateLimit'
 
@@ -22,13 +22,22 @@ export class GitHubApiError extends Error {
   readonly retryAt: number | undefined
   /** The HTTP status GitHub answered with, when it answered. */
   readonly status: number | undefined
+  /** The GraphQL error types GitHub named (`FORBIDDEN`, …); empty otherwise. */
+  readonly types: ReadonlyArray<string>
 
-  constructor(kind: GitHubApiErrorKind, message: string, retryAt?: number, status?: number) {
+  constructor(
+    kind: GitHubApiErrorKind,
+    message: string,
+    retryAt?: number,
+    status?: number,
+    types: ReadonlyArray<string> = []
+  ) {
     super(message)
     this.name = 'GitHubApiError'
     this.kind = kind
     this.retryAt = retryAt
     this.status = status
+    this.types = types
   }
 }
 
@@ -285,7 +294,8 @@ export async function sendGitHubRequest(
           ? `GitHub could not answer: ${answer.messages.join('; ')}`
           : `GitHub could not answer (HTTP ${response.status}).`,
         undefined,
-        response.status
+        response.status,
+        request.graphql ? graphQlErrorTypes(read.text) : []
       )
   }
   options.rateLimit.recordSuccess(scope)
