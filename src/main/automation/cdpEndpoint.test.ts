@@ -1,8 +1,10 @@
-import { request } from 'node:http'
+import { createServer, request } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { connect as connectSocket } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 
-import { createCdpEndpoint, type CdpEndpoint } from './cdpEndpoint'
+import { createCdpEndpoint, truncateUtf8, type CdpEndpoint } from './cdpEndpoint'
 import {
   CdpLeaseError,
   type CdpClient,
@@ -72,11 +74,41 @@ afterEach(async () => {
   endpoint = null
 })
 
-function setup(): { endpoint: CdpEndpoint; leases: FakeLeases } {
+function setup(port?: number): { endpoint: CdpEndpoint; leases: FakeLeases } {
   const leases = fakeLeases()
   let sequence = 0
-  endpoint = createCdpEndpoint({ leases, randomToken: () => `token-${++sequence}` })
+  endpoint = createCdpEndpoint({ leases, randomToken: () => `token-${++sequence}`, port })
   return { endpoint, leases }
+}
+
+/** Sends a raw upgrade request for `target` and resolves with the status line. */
+function rawUpgrade(port: number, target: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connectSocket(port, '127.0.0.1', () => {
+      socket.write(
+        `GET ${target} HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${port}\r\n` +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+          'Sec-WebSocket-Version: 13\r\n\r\n'
+      )
+    })
+    let data = ''
+    socket.on('data', (chunk) => (data += chunk.toString()))
+    socket.on('close', () => resolve(data.split('\r\n')[0] ?? ''))
+    socket.on('error', reject)
+  })
+}
+
+/** Holds a loopback port until the returned release is called. */
+async function occupyPort(): Promise<{ port: number; release: () => Promise<void> }> {
+  const blocker = createServer()
+  await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+  return {
+    port: (blocker.address() as AddressInfo).port,
+    release: () => new Promise((resolve) => blocker.close(() => resolve()))
+  }
 }
 
 /** Opens a socket and resolves once it is open, or rejects with the refusal's status. */
@@ -153,6 +185,12 @@ describe('createCdpEndpoint', () => {
     await expect(connect(url.replace('/cdp/token-1', '/'))).rejects.toThrow('status 404')
   })
 
+  it('refuses a malformed upgrade target with 404', async () => {
+    const { endpoint } = setup()
+    const url = new URL(await endpoint.url('project-1'))
+    expect(await rawUpgrade(Number(url.port), '//[')).toBe('HTTP/1.1 404 Not Found')
+  })
+
   it('refuses a foreign Host header', async () => {
     const { endpoint, leases } = setup()
     const url = await endpoint.url('project-1')
@@ -191,6 +229,29 @@ describe('createCdpEndpoint', () => {
     await expect(connect(url)).rejects.toThrow('status 404')
   })
 
+  it('truncates a long close reason to 123 UTF-8 bytes', async () => {
+    const { endpoint, leases } = setup()
+    const socket = await connect(await endpoint.url('project-1'))
+    const done = closed(socket)
+    const reason = 'é'.repeat(100)
+    leases.end('project-1', reason)
+    const { code, reason: received } = await done
+    expect(code).toBe(1001)
+    expect(Buffer.byteLength(received)).toBeLessThanOrEqual(123)
+    expect(received.length).toBeGreaterThan(0)
+    expect(reason.startsWith(received)).toBe(true)
+  })
+
+  it('retries listening after a failed start', async () => {
+    const blocked = await occupyPort()
+    const { endpoint } = setup(blocked.port)
+    await expect(endpoint.url('project-1')).rejects.toThrow()
+    await blocked.release()
+    expect(await endpoint.url('project-1')).toMatch(
+      new RegExp(`^ws://127\\.0\\.0\\.1:${blocked.port}/cdp/`)
+    )
+  })
+
   it('rotates the path and ends the lease when the guest changes', async () => {
     const { endpoint, leases } = setup()
     const url = await endpoint.url('project-1')
@@ -222,5 +283,18 @@ describe('createCdpEndpoint', () => {
     await endpoint.close()
     expect(leases.dispose).toHaveBeenCalled()
     await expect(connect(url)).rejects.toThrow()
+  })
+})
+
+describe('truncateUtf8', () => {
+  it('keeps text within the limit unchanged', () => {
+    expect(truncateUtf8('The page was closed.', 123)).toBe('The page was closed.')
+  })
+
+  it('cuts by bytes without splitting a code point', () => {
+    expect(truncateUtf8('aé', 2)).toBe('a')
+    expect(truncateUtf8('a😀b', 4)).toBe('a')
+    expect(truncateUtf8('a😀b', 5)).toBe('a😀')
+    expect(Buffer.byteLength(truncateUtf8('😀'.repeat(40), 123))).toBe(120)
   })
 })
