@@ -21,7 +21,8 @@
     "test": "vitest run",
     "smoke:cdp": "node scripts/smoke/run.mjs cdp-relay",
     "smoke:mcp": "node scripts/smoke/run.mjs mcp",
-    "smoke:automation": "node scripts/smoke/run.mjs automation"
+    "smoke:automation": "node scripts/smoke/run.mjs automation",
+    "smoke:capture": "node scripts/smoke/run.mjs capture"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
