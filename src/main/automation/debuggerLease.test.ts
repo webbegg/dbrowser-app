@@ -62,6 +62,16 @@ class FakeGuest extends EventEmitter {
     this.destroyed = true
     this.emit('destroyed')
   }
+  readonly insertText = vi.fn(async (text: string) => {
+    void text
+  })
+  readonly sendInputEvent = vi.fn()
+  readonly selectAll = vi.fn()
+  readonly copy = vi.fn()
+  readonly cut = vi.fn()
+  readonly paste = vi.fn()
+  readonly undo = vi.fn()
+  readonly redo = vi.fn()
 }
 
 interface FakeSink extends CdpClientSink {
@@ -201,6 +211,50 @@ describe('createDebuggerLeases', () => {
     }
     expect(a.sent).toEqual([event])
     expect(b.sent).toEqual([event])
+  })
+
+  it('delivers page keyboard input through the guest, not the debugger', async () => {
+    const { leases, guests } = setup()
+    const guest = guests.get('project-1')!
+    const a = sink()
+    const client = leases.connect('project-1', a)
+    client.receive(
+      JSON.stringify({
+        id: 4,
+        method: 'Input.insertText',
+        params: { text: 'Ada' },
+        sessionId: CDP_PAGE_SESSION_ID
+      })
+    )
+    client.receive(
+      JSON.stringify({
+        id: 5,
+        method: 'Input.dispatchKeyEvent',
+        params: { type: 'keyDown', key: 'Enter', text: '\r' },
+        sessionId: CDP_PAGE_SESSION_ID
+      })
+    )
+    client.receive(
+      JSON.stringify({
+        id: 6,
+        method: 'Input.dispatchKeyEvent',
+        params: { type: 'keyDown', key: 'Hyper' },
+        sessionId: CDP_PAGE_SESSION_ID
+      })
+    )
+    await settle()
+    expect(guest.insertText).toHaveBeenCalledWith('Ada')
+    expect(guest.sendInputEvent.mock.calls).toEqual([
+      [{ type: 'rawKeyDown', keyCode: 'Enter', modifiers: [] }],
+      [{ type: 'char', keyCode: '\r', modifiers: [] }]
+    ])
+    expect(guest.debugger.sendCommand).not.toHaveBeenCalledWith(
+      expect.stringMatching(/^Input\./),
+      expect.anything()
+    )
+    expect(a.sent).toContainEqual({ id: 4, result: {}, sessionId: CDP_PAGE_SESSION_ID })
+    expect(a.sent).toContainEqual({ id: 5, result: {}, sessionId: CDP_PAGE_SESSION_ID })
+    expect(a.sent.find((message) => message['id'] === 6)).toHaveProperty('error')
   })
 
   it('forwards child-session commands with their session id', async () => {
