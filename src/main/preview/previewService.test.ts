@@ -548,3 +548,50 @@ describe('createPreviewService shortcuts', () => {
     expect(guest.ignoreMenuShortcuts).toBe(true)
   })
 })
+
+describe('createPreviewService guest accessor', () => {
+  it('answers the registered guest, and null otherwise', async () => {
+    const { service, guest, known } = await registered()
+    expect(service.guestFor('project-1')).toBe(guest)
+    expect(service.guestFor('project-2')).toBeNull()
+    expect(service.guestFor('missing')).toBeNull()
+    guest.destroyed = true
+    expect(service.guestFor('project-1')).toBeNull()
+    guest.destroyed = false
+    known.delete('project-1')
+    expect(service.guestFor('project-1')).toBeNull()
+  })
+
+  it('tells listeners when a guest is replaced, destroyed or removed', async () => {
+    const { service, host, addGuest, guest } = await registered()
+    const changes: string[] = []
+    const unsubscribe = service.onGuestChange((projectId) => changes.push(projectId))
+
+    await service.register({ projectId: 'project-1', webContentsId: 7 }, host)
+    expect(changes).toEqual([])
+
+    addGuest(8, 'project-1')
+    await service.register({ projectId: 'project-1', webContentsId: 8 }, host)
+    expect(changes).toEqual(['project-1'])
+
+    guest.destroy()
+    expect(changes).toEqual(['project-1'])
+
+    addGuest(9, 'project-2')
+    await service.register({ projectId: 'project-2', webContentsId: 9 }, host)
+    service.removeProject('project-2')
+    expect(changes).toEqual(['project-1', 'project-2', 'project-2'])
+
+    unsubscribe()
+    service.removeProject('project-1')
+    expect(changes).toHaveLength(3)
+  })
+
+  it('tells listeners when the current guest is destroyed', async () => {
+    const { service, guest } = await registered()
+    const changes: string[] = []
+    service.onGuestChange((projectId) => changes.push(projectId))
+    guest.destroy()
+    expect(changes).toEqual(['project-1'])
+  })
+})
