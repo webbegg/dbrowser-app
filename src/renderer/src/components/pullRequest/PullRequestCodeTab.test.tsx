@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PullRequestDiff, PullRequestDiffError, PullRequestDiffFile } from '@shared/contracts'
 import { PullRequestCodeTab, PullRequestCodeTabView } from './PullRequestCodeTab'
+import type { PullRequestFilesViewedView } from './usePullRequestFilesViewed'
 
 // The real viewer is a virtualized custom element; this stand-in draws each
 // item's header prefix and metadata, which is where the Code tab puts its
@@ -110,6 +111,7 @@ async function render(state: {
   error?: PullRequestDiffError | null
   loading?: boolean
   number?: number
+  viewed?: PullRequestFilesViewedView
 }): Promise<Handlers> {
   const handlers: Handlers = {
     onRetry: vi.fn<() => void>(),
@@ -124,6 +126,7 @@ async function render(state: {
         loading={state.loading ?? false}
         refreshing={false}
         number={state.number ?? 7}
+        {...(state.viewed ? { viewed: state.viewed } : {})}
         pullRequestUrl={URL}
         {...handlers}
       />
@@ -287,6 +290,89 @@ describe('PullRequestCodeTabView', () => {
       'false'
     )
     expect(treeButton('b.ts')?.getAttribute('aria-current')).toBeNull()
+  })
+})
+
+/** A viewed-files state as the hook would hand it over. */
+function viewedState(
+  viewed: ReadonlyArray<string>,
+  patch: Partial<PullRequestFilesViewedView> = {}
+): PullRequestFilesViewedView & { setViewed: ReturnType<typeof vi.fn> } {
+  const marks = new Set(viewed)
+  return {
+    isViewed: (path) => marks.has(path),
+    isStale: () => false,
+    setViewed: vi.fn(),
+    viewedCount: marks.size,
+    disabledReason: null,
+    error: null,
+    refresh: () => undefined,
+    ...patch
+  } as PullRequestFilesViewedView & { setViewed: ReturnType<typeof vi.fn> }
+}
+
+describe('PullRequestCodeTabView viewed files', () => {
+  const collapsed = (path: string): string | null | undefined =>
+    container.querySelector(`[data-file="${path}"]`)?.getAttribute('data-collapsed')
+  const checkbox = (path: string): HTMLElement | null =>
+    container.querySelector(`[data-file="${path}"] [role="checkbox"]`)
+
+  it('folds viewed files by default, ticks them, and counts them in the toolbar', async () => {
+    await render({
+      diff: diff([file({ path: 'a.ts' }), file({ path: 'b.ts' })]),
+      viewed: viewedState(['a.ts'])
+    })
+    expect(collapsed('a.ts')).toBe('true')
+    expect(collapsed('b.ts')).toBe('false')
+    expect(checkbox('a.ts')?.getAttribute('aria-checked')).toBe('true')
+    expect(checkbox('b.ts')?.getAttribute('aria-checked')).toBe('false')
+    expect(container.textContent).toContain('1 of 2 viewed')
+  })
+
+  it('marks a file viewed from its header', async () => {
+    const viewed = viewedState([])
+    await render({ diff: diff([file({ path: 'a.ts' })]), viewed })
+    await click(checkbox('a.ts'))
+    expect(viewed.setViewed).toHaveBeenCalledWith('a.ts', true)
+  })
+
+  it('keeps a viewed file open once the reader opens it', async () => {
+    await render({ diff: diff([file({ path: 'a.ts' })]), viewed: viewedState(['a.ts']) })
+    await click(container.querySelector('[data-file="a.ts"] [aria-label="Expand diff"]'))
+    expect(collapsed('a.ts')).toBe('false')
+  })
+
+  it('says when a viewed file changed since', async () => {
+    await render({
+      diff: diff([file({ path: 'a.ts' })]),
+      viewed: viewedState([], { isStale: (path) => path === 'a.ts' })
+    })
+    expect(container.querySelector('[data-file="a.ts"] [data-viewed-stale]')?.textContent).toBe(
+      'Changed since viewed'
+    )
+    expect(collapsed('a.ts')).toBe('false')
+  })
+
+  it('turns the tick off with the reason when files cannot be marked', async () => {
+    const viewed = viewedState([], { disabledReason: 'Read-only access.' })
+    await render({ diff: diff([file({ path: 'a.ts' })]), viewed })
+    const box = checkbox('a.ts')
+    expect(box?.getAttribute('aria-disabled') ?? box?.getAttribute('data-disabled')).not.toBeNull()
+    await click(box)
+    expect(viewed.setViewed).not.toHaveBeenCalled()
+    expect(
+      container
+        .querySelector('[data-file="a.ts"] [data-viewed-disabled]')
+        ?.getAttribute('aria-label')
+    ).toContain('Read-only access.')
+  })
+
+  it('says when the marks could not be read', async () => {
+    await render({
+      diff: diff([file({ path: 'a.ts' })]),
+      viewed: viewedState([], { error: 'Offline.' })
+    })
+    expect(container.textContent).toContain('Offline. Viewed marks may be out of date.')
   })
 })
 

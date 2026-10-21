@@ -270,6 +270,7 @@ function DetailTabContent({
             }}
             pullRequestUrl={detail.url}
             refreshToken={refreshToken}
+            readOnly={isPullRequestReadOnly(detail.viewerPermission)}
             onOpenGitHub={onOpenGitHub}
             onConnectGitHub={onConnectGitHub}
           />

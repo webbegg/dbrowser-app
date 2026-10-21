@@ -1,0 +1,271 @@
+// @vitest-environment jsdom
+import { act, useEffect } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type {
+  PullRequestFileViewed,
+  PullRequestSetFilesViewedInput,
+  PullRequestSetFilesViewedResponse,
+  PullRequestViewedFilesInput,
+  PullRequestViewedFilesResponse
+} from '@shared/contracts'
+
+const toast = vi.hoisted(() => ({ add: vi.fn() }))
+vi.mock('../ui/toast', () => ({ toastManager: toast }))
+
+const { createPullRequestViewedStore, usePullRequestFilesViewed, VIEWED_READ_ONLY_REASON } =
+  await import('./usePullRequestFilesViewed')
+type View = ReturnType<typeof usePullRequestFilesViewed>
+
+const REF = { projectId: 'p1', repository: 'owner/repo', number: 7 }
+const HEAD = 'a'.repeat(40)
+const PATHS = ['a.ts', 'b.ts', 'c.ts']
+
+function answer(files: PullRequestFileViewed[], headSha = HEAD): PullRequestViewedFilesResponse {
+  return {
+    ok: true,
+    viewed: { ...REF, nodeId: 'PR_1', headSha, files, truncated: false },
+    fetchedAt: '2026-10-21T10:00:00Z'
+  }
+}
+
+interface Write {
+  readonly input: PullRequestSetFilesViewedInput
+  resolve(response: PullRequestSetFilesViewedResponse): void
+}
+
+function bridge(initial: PullRequestFileViewed[]): {
+  reads: PullRequestViewedFilesInput[]
+  writes: Write[]
+  marks: PullRequestFileViewed[]
+  api: {
+    getPullRequestViewedFiles: (
+      input: PullRequestViewedFilesInput
+    ) => Promise<PullRequestViewedFilesResponse>
+    setPullRequestFilesViewed: (
+      input: PullRequestSetFilesViewedInput
+    ) => Promise<PullRequestSetFilesViewedResponse>
+  }
+} {
+  const state = {
+    reads: [] as PullRequestViewedFilesInput[],
+    writes: [] as Write[],
+    marks: initial
+  }
+  return {
+    ...state,
+    get marks() {
+      return state.marks
+    },
+    set marks(next) {
+      state.marks = next
+    },
+    api: {
+      getPullRequestViewedFiles: async (input) => {
+        state.reads.push(input)
+        return answer(state.marks)
+      },
+      setPullRequestFilesViewed: (input) =>
+        new Promise((resolve) => state.writes.push({ input, resolve }))
+    }
+  }
+}
+
+let root: Root
+let container: HTMLDivElement
+let latest: View | undefined
+
+function Harness(props: {
+  store: ReturnType<typeof createPullRequestViewedStore>
+  send: ReturnType<typeof bridge>['api']['setPullRequestFilesViewed']
+  readOnly?: boolean
+  headSha?: string | null
+}): null {
+  const view = usePullRequestFilesViewed({
+    ref: REF,
+    headSha: props.headSha === undefined ? HEAD : props.headSha,
+    paths: PATHS,
+    readOnly: props.readOnly ?? false,
+    store: props.store,
+    send: props.send
+  })
+  useEffect(() => {
+    latest = view
+  })
+  return null
+}
+
+async function mount(
+  host: ReturnType<typeof bridge>,
+  props: { readOnly?: boolean; headSha?: string | null } = {}
+): Promise<void> {
+  const store = createPullRequestViewedStore(() => host.api)
+  await act(async () =>
+    root.render(<Harness store={store} send={host.api.setPullRequestFilesViewed} {...props} />)
+  )
+}
+
+const view = (): View => {
+  if (!latest) throw new Error('not rendered')
+  return latest
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  latest = undefined
+  toast.add.mockClear()
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('usePullRequestFilesViewed', () => {
+  it('follows GitHub’s marks, counts the files on screen, and reads a moved file as stale', async () => {
+    const host = bridge([
+      { path: 'a.ts', state: 'viewed' },
+      { path: 'c.ts', state: 'dismissed' },
+      { path: 'elsewhere.ts', state: 'viewed' }
+    ])
+    await mount(host)
+    expect(host.reads).toEqual([REF])
+    expect(view().isViewed('a.ts')).toBe(true)
+    expect(view().isViewed('c.ts')).toBe(false)
+    expect(view().isStale('c.ts')).toBe(true)
+    expect(view().viewedCount).toBe(1)
+    expect(view().disabledReason).toBeNull()
+  })
+
+  it('shows a press at once, sends a burst as one request per direction at the head on screen, then reads again', async () => {
+    const host = bridge([{ path: 'c.ts', state: 'viewed' }])
+    await mount(host)
+    await act(async () => {
+      view().setViewed('a.ts', true)
+      view().setViewed('b.ts', true)
+      view().setViewed('c.ts', false)
+    })
+    expect(view().isViewed('a.ts')).toBe(true)
+    expect(view().isViewed('c.ts')).toBe(false)
+    expect(view().viewedCount).toBe(2)
+    expect(host.writes).toHaveLength(0)
+
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    expect(host.writes.map((write) => write.input)).toEqual([
+      { ...REF, paths: ['a.ts', 'b.ts'], viewed: true, headSha: HEAD },
+      { ...REF, paths: ['c.ts'], viewed: false, headSha: HEAD }
+    ])
+
+    host.marks = [
+      { path: 'a.ts', state: 'viewed' },
+      { path: 'b.ts', state: 'viewed' }
+    ]
+    await act(async () => {
+      for (const write of host.writes) write.resolve({ ok: true })
+    })
+    expect(host.reads.at(-1)).toEqual({ ...REF, refresh: true })
+    expect(view().viewedCount).toBe(2)
+    expect(view().isViewed('c.ts')).toBe(false)
+    expect(toast.add).not.toHaveBeenCalled()
+  })
+
+  it('takes a failed press back and says why', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    await act(async () =>
+      host.writes[0]!.resolve({ ok: false, error: { kind: 'network', message: 'Offline.' } })
+    )
+    expect(view().isViewed('a.ts')).toBe(false)
+    expect(toast.add).toHaveBeenCalledWith({
+      type: 'error',
+      title: 'Could not update viewed files',
+      description: 'Offline.'
+    })
+  })
+
+  it('takes a press back when the pull request moved, and reads the marks again', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    const reads = host.reads.length
+    await act(async () =>
+      host.writes[0]!.resolve({
+        ok: false,
+        error: {
+          kind: 'stale',
+          message: 'This pull request changed since its changes were loaded.'
+        }
+      })
+    )
+    expect(view().isViewed('a.ts')).toBe(false)
+    expect(host.reads.length).toBe(reads + 1)
+    expect(toast.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: 'This pull request changed since its changes were loaded.'
+      })
+    )
+  })
+
+  it('turns read-only once GitHub refuses the token, with GitHub’s reason', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    await act(async () =>
+      host.writes[0]!.resolve({
+        ok: false,
+        error: { kind: 'forbidden', message: 'This token cannot mark files.' }
+      })
+    )
+    expect(view().isViewed('a.ts')).toBe(false)
+    expect(view().disabledReason).toBe('This token cannot mark files.')
+    expect(toast.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Cannot mark files as viewed',
+        description: 'This token cannot mark files.'
+      })
+    )
+    // Presses go nowhere from then on.
+    await act(async () => view().setViewed('b.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    expect(host.writes).toHaveLength(1)
+    expect(view().isViewed('b.ts')).toBe(false)
+  })
+
+  it('is disabled for read-only access or a diff without a head, and sends nothing', async () => {
+    const readOnly = bridge([])
+    await mount(readOnly, { readOnly: true })
+    expect(view().disabledReason).toBe(VIEWED_READ_ONLY_REASON)
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    expect(readOnly.writes).toHaveLength(0)
+    expect(view().isViewed('a.ts')).toBe(false)
+
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    const headless = bridge([])
+    await mount(headless, { headSha: null })
+    expect(view().disabledReason).toMatch(/commit/)
+  })
+
+  it('reads the marks again when the diff on screen is at another head than they were read at', async () => {
+    const host = bridge([])
+    host.api.getPullRequestViewedFiles = async (input) => {
+      host.reads.push(input)
+      return answer([], host.reads.length === 1 ? 'c'.repeat(40) : HEAD)
+    }
+    await mount(host)
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(host.reads).toEqual([REF, { ...REF, refresh: true }])
+  })
+})

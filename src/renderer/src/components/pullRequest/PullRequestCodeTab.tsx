@@ -6,10 +6,12 @@
  * beside it. A file with no lines to show says why in its header; a list
  * GitHub cut short, or a diff too large to read, points to GitHub.
  *
+ * Each file header carries a "Viewed" tick kept on GitHub
+ * (`usePullRequestFilesViewed`); a viewed file starts folded, as on GitHub,
+ * until the reader opens it, and one changed since it was viewed says so.
  * Upstream's tab also pages slices, scopes by commit and carries review
- * threads, viewed ticks and pending comments. Those land with T5–T7: they
- * attach to `items` (annotations) and to `renderHeaderMetadata` (the viewed
- * tick), which are kept in one place each for that.
+ * threads and pending comments. Those land with T6–T7 and attach to `items`
+ * (annotations).
  *
  * `PullRequestCodeTabView` draws a state it is handed; `PullRequestCodeTab`
  * connects it to the diff read.
@@ -38,6 +40,7 @@ import { DiffFileTree } from '../diffs/DiffFileTree'
 import { DiffPanelLoadingState } from '../diffs/DiffPanelLoadingState'
 import { StyledDiffCodeView } from '../diffs/StyledDiffCodeView'
 import { Button } from '../ui/button'
+import { Checkbox } from '../ui/checkbox'
 import { toastManager } from '../ui/toast'
 import { Toggle, ToggleGroup } from '../ui/toggle-group'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip'
@@ -52,6 +55,10 @@ import {
 } from './pullRequestCodeTab.logic'
 import { pullRequestErrorPresentation, type PullRequestSelection } from './pullRequestDetail.logic'
 import { PullRequestDiffStat } from './pullRequestPresentation'
+import {
+  usePullRequestFilesViewed,
+  type PullRequestFilesViewedView
+} from './usePullRequestFilesViewed'
 
 type DiffLayout = 'unified' | 'split'
 
@@ -89,10 +96,70 @@ function OpenOnGitHubButton({
   )
 }
 
-function FileHeaderMetadata({ file }: { file: CodeTabFile }): React.JSX.Element {
+/** One file's "Viewed" tick; when it cannot be pressed, the reason shows on hover and focus. */
+function ViewedToggle({
+  path,
+  checked,
+  disabledReason,
+  onChange
+}: {
+  path: string
+  checked: boolean
+  disabledReason: string | null
+  onChange: (viewed: boolean) => void
+}): React.JSX.Element {
+  const toggle = (
+    <label
+      className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground"
+      // The header around it reacts to clicks of its own.
+      onClick={(event) => event.stopPropagation()}
+    >
+      <Checkbox
+        checked={checked}
+        disabled={disabledReason !== null}
+        aria-label={`Viewed ${path}`}
+        onCheckedChange={(next) => onChange(next === true)}
+      />
+      Viewed
+    </label>
+  )
+  if (disabledReason === null) return toggle
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-viewed-disabled
+            tabIndex={0}
+            aria-label={disabledReason}
+            className="inline-flex"
+          />
+        }
+      >
+        {toggle}
+      </TooltipTrigger>
+      <TooltipPopup className="max-w-64">{disabledReason}</TooltipPopup>
+    </Tooltip>
+  )
+}
+
+function FileHeaderMetadata({
+  file,
+  viewed,
+  onViewedChange
+}: {
+  file: CodeTabFile
+  viewed: PullRequestFilesViewedView | null
+  onViewedChange: (file: CodeTabFile, viewed: boolean) => void
+}): React.JSX.Element {
   const status = codeTabStatusLabel(file.status)
   return (
     <span className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+      {viewed?.isStale(file.path) ? (
+        <span data-viewed-stale className="shrink-0 text-warning-foreground">
+          Changed since viewed
+        </span>
+      ) : null}
       {file.notice ? (
         <span data-file-notice={file.notice} className="min-w-0 truncate">
           {codeTabFileNoticeText(file.notice)}
@@ -104,18 +171,29 @@ function FileHeaderMetadata({ file }: { file: CodeTabFile }): React.JSX.Element 
         deletions={file.deletions}
         className="shrink-0 font-mono"
       />
+      {viewed ? (
+        <ViewedToggle
+          path={file.path}
+          checked={viewed.isViewed(file.path)}
+          disabledReason={viewed.disabledReason}
+          onChange={(next) => onViewedChange(file, next)}
+        />
+      ) : null}
     </span>
   )
 }
 
 function CodeTabToolbar({
   diff,
+  viewedCount,
   layout,
   onLayoutChange,
   treeOpen,
   onTreeOpenChange
 }: {
   diff: PullRequestDiff
+  /** Files marked viewed among those listed; absent when viewed marks are not shown. */
+  viewedCount: number | null
   layout: DiffLayout
   onLayoutChange: (layout: DiffLayout) => void
   treeOpen: boolean
@@ -131,6 +209,11 @@ function CodeTabToolbar({
         deletions={diff.deletions}
         className="font-mono"
       />
+      {viewedCount === null ? null : (
+        <span data-viewed-count className="tabular-nums">
+          {viewedCount} of {diff.files.length} viewed
+        </span>
+      )}
       <div className="ml-auto flex items-center gap-1">
         <ToggleGroup
           size="sm"
@@ -193,12 +276,14 @@ function DiffBody({
   diff,
   layout,
   treeOpen,
-  number
+  number,
+  viewed
 }: {
   diff: PullRequestDiff
   layout: DiffLayout
   treeOpen: boolean
   number: number
+  viewed: PullRequestFilesViewedView | null
 }): React.JSX.Element {
   const { resolvedTheme } = useTheme()
   // The viewer caches parses and highlighting by key: the head and the theme are part of it.
@@ -206,7 +291,12 @@ function DiffBody({
   const files = useMemo(() => buildCodeTabFiles(diff, scope), [diff, scope])
   const filesById = useMemo(() => new Map(files.map((file) => [file.id, file])), [files])
   const treeEntries = useMemo(() => codeTabTreeEntries(files), [files])
-  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set())
+  /** Folds the reader chose; any other file is folded exactly when it is marked viewed. */
+  const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const isFolded = useCallback(
+    (file: CodeTabFile) => folds.get(file.id) ?? viewed?.isViewed(file.path) ?? false,
+    [folds, viewed]
+  )
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [viewer, setViewer] = useState<CodeViewHandle<undefined, undefined> | null>(null)
   /** A file picked before the viewer could scroll; it is scrolled to once the viewer is there. */
@@ -225,21 +315,29 @@ function DiffBody({
         id: file.id,
         type: 'diff' as const,
         fileDiff: file.fileDiff,
-        collapsed: collapsedIds.has(file.id)
+        collapsed: isFolded(file)
       })),
-    [collapsedIds, files]
+    [files, isFolded]
   )
 
   // Stable: the viewer memoizes each header's portal on these callbacks.
-  const toggleFile = useCallback(
-    (id: string) =>
-      setCollapsedIds((current) => {
-        const next = new Set(current)
-        if (next.has(id)) next.delete(id)
-        else next.add(id)
-        return next
-      }),
+  const setFold = useCallback(
+    (id: string, folded: boolean) => setFolds((current) => new Map(current).set(id, folded)),
     []
+  )
+
+  // A tick folds the file, an untick opens it, as on GitHub: the reader's own fold gives way.
+  const changeViewed = useCallback(
+    (file: CodeTabFile, next: boolean) => {
+      setFolds((current) => {
+        if (!current.has(file.id)) return current
+        const rest = new Map(current)
+        rest.delete(file.id)
+        return rest
+      })
+      viewed?.setViewed(file.path, next)
+    },
+    [viewed]
   )
 
   const renderHeaderPrefix = useCallback(
@@ -255,30 +353,32 @@ function DiffBody({
           className="mr-1"
           onClick={(event) => {
             event.stopPropagation()
-            toggleFile(item.id)
+            setFold(item.id, !collapsed)
           }}
         >
           <Chevron aria-hidden className="size-4" />
         </Button>
       )
     },
-    [toggleFile]
+    [setFold]
   )
 
-  // The viewed tick joins GitHub's counts here.
+  // The viewed tick sits beside GitHub's counts.
   const renderHeaderMetadata = useCallback(
     (item: CodeViewItem<undefined>) => {
       const file = filesById.get(item.id)
-      return file ? <FileHeaderMetadata file={file} /> : null
+      return file ? (
+        <FileHeaderMetadata file={file} viewed={viewed} onViewedChange={changeViewed} />
+      ) : null
     },
-    [filesById]
+    [changeViewed, filesById, viewed]
   )
 
   const revealFile = (path: string): void => {
     const file = files.find((candidate) => candidate.path === path)
     if (file === undefined) return
     setSelectedPath(path)
-    if (collapsedIds.has(file.id)) toggleFile(file.id)
+    if (isFolded(file)) setFold(file.id, false)
     if (viewer === null) pendingReveal.current = file.id
     else viewer.scrollTo({ type: 'item', id: file.id, align: 'start' })
   }
@@ -340,7 +440,8 @@ export function PullRequestCodeTabView({
   pullRequestUrl,
   onRetry,
   onOpenGitHub,
-  onConnectGitHub
+  onConnectGitHub,
+  viewed = null
 }: {
   diff: PullRequestDiff | null
   error: PullRequestDiffError | null
@@ -352,6 +453,8 @@ export function PullRequestCodeTabView({
   onRetry: () => void
   onOpenGitHub: (url: string) => Promise<void>
   onConnectGitHub: () => void
+  /** The viewed ticks; without them the headers show none. */
+  viewed?: PullRequestFilesViewedView | null
 }): React.JSX.Element {
   const [treeOpen, setTreeOpen] = useLocalStorage(FILE_TREE_STORAGE_KEY, false, isBoolean)
   const [layout, setLayout] = useLocalStorage<DiffLayout>(
@@ -409,6 +512,7 @@ export function PullRequestCodeTabView({
     <div className="flex h-full min-h-0 flex-col">
       <CodeTabToolbar
         diff={diff}
+        viewedCount={viewed?.viewedCount ?? null}
         layout={layout}
         onLayoutChange={setLayout}
         treeOpen={treeOpen}
@@ -420,6 +524,7 @@ export function PullRequestCodeTabView({
         </Notice>
       ) : null}
       {error ? <Notice>{error.message} Showing the last changes loaded.</Notice> : null}
+      {viewed?.error ? <Notice>{viewed.error} Viewed marks may be out of date.</Notice> : null}
       {/* Folds, the selected file and the tree's folders belong to one pull request. */}
       <DiffBody
         key={JSON.stringify([diff.projectId, diff.repository, diff.number])}
@@ -427,6 +532,7 @@ export function PullRequestCodeTabView({
         layout={layout}
         treeOpen={treeOpen}
         number={number}
+        viewed={viewed}
       />
     </div>
   )
@@ -437,24 +543,36 @@ export function PullRequestCodeTab({
   selection,
   pullRequestUrl,
   refreshToken,
+  readOnly = false,
   onOpenGitHub,
   onConnectGitHub
 }: {
   selection: PullRequestSelection
   pullRequestUrl: string
-  /** Bumped by the panel's refresh: the diff is read again too. */
+  /** Bumped by the panel's refresh: the diff and the viewed marks are read again too. */
   refreshToken: number
+  /** The viewer's access to the repository is read-only, so files cannot be marked viewed. */
+  readOnly?: boolean
   onOpenGitHub: (url: string) => Promise<void>
   onConnectGitHub: () => void
 }): React.JSX.Element {
   const view = usePullRequestDiff(selection)
+  const paths = useMemo(() => view.diff?.files.map((file) => file.path) ?? [], [view.diff])
+  const viewed = usePullRequestFilesViewed({
+    ref: selection,
+    headSha: view.diff?.headSha ?? null,
+    paths,
+    readOnly
+  })
   const { refresh } = view
+  const refreshViewed = viewed.refresh
   const answeredToken = useRef(refreshToken)
   useEffect(() => {
     if (answeredToken.current === refreshToken) return
     answeredToken.current = refreshToken
     void refresh()
-  }, [refresh, refreshToken])
+    refreshViewed()
+  }, [refresh, refreshToken, refreshViewed])
 
   return (
     <PullRequestCodeTabView
@@ -467,6 +585,7 @@ export function PullRequestCodeTab({
       onRetry={() => void view.refresh()}
       onOpenGitHub={onOpenGitHub}
       onConnectGitHub={onConnectGitHub}
+      viewed={viewed}
     />
   )
 }
