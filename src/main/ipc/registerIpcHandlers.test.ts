@@ -19,6 +19,7 @@ import {
   type ClientSettings,
   type GitHubAuthStatus,
   type Project,
+  type PullRequestDetailResponse,
   type PullRequestListResponse,
   type ServerProvider,
   type TerminalSnapshot
@@ -142,6 +143,11 @@ const PROVIDER: ServerProvider = {
 }
 
 const AUTH_STATUS: GitHubAuthStatus = { source: 'settings', login: 'bilal', canStoreToken: true }
+const DETAIL_RESPONSE: PullRequestDetailResponse = {
+  ok: false,
+  error: { kind: 'not_found', message: 'This pull request does not belong to the project.' }
+}
+
 const LIST_RESPONSE: PullRequestListResponse = {
   ok: true,
   result: {
@@ -222,7 +228,10 @@ beforeEach(() => {
     setToken: vi.fn(async () => AUTH_STATUS),
     clearToken: vi.fn(async () => ({ source: 'none', canStoreToken: true }) as const)
   }
-  pullRequests = { list: vi.fn(async () => LIST_RESPONSE) }
+  pullRequests = {
+    list: vi.fn(async () => LIST_RESPONSE),
+    detail: vi.fn(async () => DETAIL_RESPONSE)
+  }
   openExternal = vi.fn(async () => undefined)
   terminals = {
     open: vi.fn(async () => TERMINAL),
@@ -619,6 +628,30 @@ describe('registerIpcHandlers', () => {
       'Invalid pull request state'
     )
     await expect(invoke(IPC_CHANNELS.refreshPullRequests, null)).rejects.toThrow(TypeError)
+  })
+
+  it('reads a pull request detail from a checked input only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getPullRequestDetail, {
+        projectId: PROJECT.id,
+        repository: 'acme/web',
+        number: 7,
+        token: 'ignored'
+      })
+    ).resolves.toEqual(DETAIL_RESPONSE)
+    expect(pullRequests.detail).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7
+    })
+    await expect(
+      invoke(IPC_CHANNELS.getPullRequestDetail, {
+        projectId: PROJECT.id,
+        repository: 'x',
+        number: 7
+      })
+    ).rejects.toThrow('Invalid pull request repository')
+    await expect(invoke(IPC_CHANNELS.getPullRequestDetail, null)).rejects.toThrow(TypeError)
   })
 
   it('opens, closes and lists terminals from checked input only', async () => {
