@@ -9,7 +9,13 @@
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { LocalServersSnapshot } from './localServers'
-import type { McpDrivingSnapshot, McpServerStatus } from './mcp'
+import type {
+  McpAgentActionInput,
+  McpAgentActionResult,
+  McpAgentRegistration,
+  McpDrivingSnapshot,
+  McpServerStatus
+} from './mcp'
 import type {
   AddProjectResult,
   CreateNewProjectInput,
@@ -123,7 +129,9 @@ export const IPC_CHANNELS = {
   mcpGetStatus: 'desktop:mcp-get-status',
   mcpRegenerateToken: 'desktop:mcp-regenerate-token',
   mcpReportActiveProject: 'desktop:mcp-report-active-project',
-  mcpDrivingChanged: 'desktop:mcp-driving-changed'
+  mcpDrivingChanged: 'desktop:mcp-driving-changed',
+  mcpAgentStatus: 'desktop:mcp-agent-status',
+  mcpAgentAction: 'desktop:mcp-agent-action'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -405,4 +413,15 @@ export interface DesktopBridge {
    * Returns the unsubscribe function.
    */
   onAgentDriving: (listener: (snapshot: McpDrivingSnapshot) => void) => () => void
+  /**
+   * Whether Claude Code and Codex have dbrowser's MCP server registered, read
+   * from their CLIs by main (detected, registered, stale). Never the token.
+   */
+  getMcpAgentRegistrations: () => Promise<McpAgentRegistration[]>
+  /**
+   * Registers, re-registers or removes dbrowser in one agent's CLI (main
+   * runs it; the renderer names only the agent and the action). Resolves
+   * with the agent's status after it and the error when it failed.
+   */
+  applyMcpAgentAction: (input: McpAgentActionInput) => Promise<McpAgentActionResult>
 }

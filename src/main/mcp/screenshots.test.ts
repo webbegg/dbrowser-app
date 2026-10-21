@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   MAX_SCREENSHOT_SIDE,
   ScreenshotSaveError,
+  checkScreenshotPath,
   fullPageClip,
   pngSize,
   saveScreenshot
@@ -142,6 +143,29 @@ describe('saveScreenshot', () => {
     )
     expect(await codeOf(saveScreenshot({ root, savePath: 'x.png', bytes }))).toBe('EXISTS')
     expect(await readFile(join(outside, 'target.png'), 'utf8')).toBe('outside')
+  })
+
+  it('checks a path before anything is captured, without creating anything', async () => {
+    const ok = await checkScreenshotPath({ root, savePath: 'shots/new/page.png' })
+    expect(ok).toBe(join(root, 'shots/new/page.png'))
+    await expect(stat(join(root, 'shots'))).rejects.toThrow()
+    expect(await codeOf(checkScreenshotPath({ root, savePath: '../escape.png' }))).toBe(
+      'OUTSIDE_PROJECT'
+    )
+    expect(await codeOf(checkScreenshotPath({ root, savePath: 'notes.txt' }))).toBe('INVALID_PATH')
+    await symlink(outside, join(root, 'link'))
+    expect(await codeOf(checkScreenshotPath({ root, savePath: 'link/deep/x.png' }))).toBe(
+      'OUTSIDE_PROJECT'
+    )
+    await writeFile(join(root, 'taken.png'), 'old')
+    expect(await codeOf(checkScreenshotPath({ root, savePath: 'taken.png' }))).toBe('EXISTS')
+    expect(
+      await codeOf(checkScreenshotPath({ root, savePath: 'taken.png', overwrite: true }))
+    ).toBe('saved')
+    await mkdir(join(root, 'folder.png'))
+    expect(
+      await codeOf(checkScreenshotPath({ root, savePath: 'folder.png', overwrite: true }))
+    ).toBe('INVALID_PATH')
   })
 
   it('reports a missing project folder', async () => {

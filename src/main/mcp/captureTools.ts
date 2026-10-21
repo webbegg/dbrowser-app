@@ -8,7 +8,16 @@
  *   rules). It runs through the project's automation session like the
  *   other Playwright tools, so it never interleaves with them.
  * - `preview_console`: the project's console log (`guestConsoles.ts`),
- *   read with a cursor; it never touches the page or the debugger.
+ *   read with a cursor; it never touches the page or the debugger, and it
+ *   never changes the log (read-only, safe to repeat).
+ * - `preview_console_clear`: forgets messages up to a sequence number
+ *   (`through`, the `#seq` of the last message handled or the read's
+ *   cursor), optionally only at or above a level. Messages logged after
+ *   `through`, and messages below `level` that a filtered read skipped,
+ *   always stay; `through` past the newest message is refused. Clearing is
+ *   its own tool, annotated destructive, so the frequent read keeps a
+ *   read-only annotation clients can rely on (annotations are per tool, not
+ *   per call).
  *
  * Both resolve `projectId` like the other preview tools (default: the
  * project dbrowser shows; its browser must be open).
@@ -22,6 +31,8 @@ import { MAX_MCP_PROJECT_ID_LENGTH } from '@shared/contracts/mcp'
 import type { AutomationSessions } from '../automation/automationSessions'
 import {
   CONSOLE_LEVELS,
+  DEFAULT_CONSOLE_CAPACITY,
+  type ConsoleClearOptions,
   type ConsoleEntry,
   type ConsoleRead,
   type ConsoleReadOptions
@@ -38,6 +49,7 @@ import {
   MAX_INLINE_SCREENSHOT_BYTES,
   MAX_SCREENSHOT_SIDE,
   ScreenshotSaveError,
+  checkScreenshotPath,
   fullPageClip,
   pngSize,
   saveScreenshot
@@ -55,7 +67,8 @@ export interface CaptureToolDependencies {
   /** The projects' console logs. */
   readonly consoles: {
     readonly read: (projectId: string, options: ConsoleReadOptions) => ConsoleRead
-    readonly clear: (projectId: string) => void
+    readonly clear: (projectId: string, options: ConsoleClearOptions) => number
+    readonly newestSeq: (projectId: string) => number
   }
 }
 
@@ -63,7 +76,10 @@ export interface CaptureToolDependencies {
 const SCREENSHOT_TIMEOUT_MS = 20_000
 const RUN_GRACE_MS = 5_000
 export const DEFAULT_CONSOLE_LIMIT = 100
-export const MAX_CONSOLE_LIMIT = 500
+/** A read can return the whole log. */
+export const MAX_CONSOLE_LIMIT = DEFAULT_CONSOLE_CAPACITY
+/** The characters one formatted entry adds besides its text and source. */
+const CONSOLE_ENTRY_OVERHEAD = 64
 
 const projectId = z
   .string()
@@ -127,7 +143,7 @@ export function fitConsoleRead(read: ConsoleRead, budget = MAX_TOOL_TEXT_LENGTH)
   let used = 0
   let kept = 0
   for (const entry of read.entries) {
-    used += entry.text.length + entry.source.length + 64
+    used += entry.text.length + entry.source.length + CONSOLE_ENTRY_OVERHEAD
     if (used > budget && kept > 0) break
     kept += 1
   }
@@ -142,9 +158,11 @@ function formatEntry(entry: ConsoleEntry): string {
   return `#${entry.seq} ${time} [${entry.level}] ${entry.text}${where}`
 }
 
+const consoleLevel = z.enum(CONSOLE_LEVELS)
+
 const consoleEntryOutput = z.object({
   seq: z.number(),
-  level: z.enum(CONSOLE_LEVELS as [string, ...string[]]),
+  level: consoleLevel,
   text: z.string(),
   source: z.string(),
   line: z.number(),
@@ -192,6 +210,24 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       )
       if (!project.ok) return toolError(project.error)
 
+      // A path the save would refuse fails before the capture.
+      let root: string | null = null
+      if (input.savePath !== undefined) {
+        root = await deps.projectRoot(project.value)
+        if (root === null)
+          return toolError("The project's folder is unknown; savePath cannot be used.")
+        try {
+          await checkScreenshotPath({
+            root,
+            savePath: input.savePath,
+            overwrite: input.overwrite === true
+          })
+        } catch (cause) {
+          if (cause instanceof ScreenshotSaveError) return toolError(cause.message)
+          return toolError(`Could not use savePath: ${automationErrorMessage(cause)}`)
+        }
+      }
+
       let shot: Capture
       try {
         shot = await deps.sessions.run(
@@ -209,10 +245,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       if (shot.cut)
         lines.push(`The page is larger; it was cut to ${MAX_SCREENSHOT_SIDE} px per side.`)
 
-      if (input.savePath !== undefined) {
-        const root = await deps.projectRoot(project.value)
-        if (root === null)
-          return toolError("The project's folder is unknown; savePath cannot be used.")
+      if (input.savePath !== undefined && root !== null) {
         try {
           const saved = await saveScreenshot({
             root,
@@ -249,12 +282,12 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       description:
         "Reads the console messages of the project's page, oldest first, including uncaught " +
         'errors. Pass the returned cursor as since to read only newer ones. dbrowser keeps the ' +
-        'last 500 messages per project (since the browser opened, across navigations); dropped ' +
-        'reports older ones that did not fit. clear forgets the messages after reading them.',
+        `last ${DEFAULT_CONSOLE_CAPACITY} messages per project (since the browser opened, ` +
+        'across navigations); dropped reports older ones that did not fit. Reading never ' +
+        'changes the log; use preview_console_clear to forget messages you handled.',
       inputSchema: {
         projectId,
-        level: z
-          .enum(CONSOLE_LEVELS as [string, ...string[]])
+        level: consoleLevel
           .optional()
           .describe('Only messages at or above this level (debug < info < warning < error).'),
         since: z.number().int().min(0).optional().describe('A cursor from an earlier call.'),
@@ -264,8 +297,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
           .min(1)
           .max(MAX_CONSOLE_LIMIT)
           .optional()
-          .describe(`At most this many messages (default ${DEFAULT_CONSOLE_LIMIT}).`),
-        clear: z.boolean().optional().describe('Forget the messages after reading them.')
+          .describe(`At most this many messages (default ${DEFAULT_CONSOLE_LIMIT}).`)
       },
       outputSchema: {
         projectId: z.string(),
@@ -274,7 +306,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
         more: z.boolean().describe('Whether more messages after cursor are waiting.'),
         dropped: z.number().describe('Messages after since that the full buffer dropped.')
       },
-      annotations: { readOnlyHint: true, openWorldHint: false }
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
     },
     async (input) => {
       const project = resolveProjectId(
@@ -286,11 +318,10 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       const read = fitConsoleRead(
         deps.consoles.read(project.value, {
           since: input.since,
-          level: input.level as ConsoleReadOptions['level'],
+          level: input.level,
           limit: input.limit ?? DEFAULT_CONSOLE_LIMIT
         })
       )
-      if (input.clear) deps.consoles.clear(project.value)
       const lines = read.entries.map(formatEntry)
       if (lines.length === 0) lines.push('No console messages.')
       if (read.dropped > 0) {
@@ -304,6 +335,67 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       return {
         content: [{ type: 'text', text: truncateText(lines.join('\n')) }],
         structuredContent: { projectId: project.value, ...read, entries: [...read.entries] }
+      }
+    }
+  )
+
+  server.registerTool(
+    'preview_console_clear',
+    {
+      title: 'Clear console messages',
+      description:
+        "Forgets console messages of the project's page up to and including the sequence " +
+        'number through (the #seq of the last message you handled, or the cursor of your last ' +
+        'preview_console call). With level, only messages at or above it are forgotten, so ' +
+        'messages a level-filtered read skipped stay. Newer messages always stay.',
+      inputSchema: {
+        projectId,
+        through: z
+          .number()
+          .int()
+          .min(0)
+          .describe('Forget messages numbered up to and including this one.'),
+        level: consoleLevel
+          .optional()
+          .describe('Only forget messages at or above this level; pass the level you read with.')
+      },
+      outputSchema: {
+        projectId: z.string(),
+        cleared: z.number().describe('How many messages were forgotten.')
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (input) => {
+      const project = resolveProjectId(
+        input.projectId,
+        deps.activeProjectId(),
+        deps.openProjectIds()
+      )
+      if (!project.ok) return toolError(project.error)
+      const newest = deps.consoles.newestSeq(project.value)
+      if (input.through > newest) {
+        return toolError(
+          `through ${input.through} is past the newest message (#${newest}); pass a sequence ` +
+            'number or cursor that preview_console returned.'
+        )
+      }
+      const cleared = deps.consoles.clear(project.value, {
+        through: input.through,
+        level: input.level
+      })
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Forgot ${cleared} console ${cleared === 1 ? 'message' : 'messages'} up to #${input.through}.`
+          }
+        ],
+        structuredContent: { projectId: project.value, cleared }
       }
     }
   )

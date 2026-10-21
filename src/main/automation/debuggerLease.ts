@@ -21,7 +21,8 @@
  * it can never reach the app's own page while that has focus. Those
  * commands are answered after a round trip through the guest's main thread
  * (`Runtime.evaluate` of `GUEST_INPUT_SETTLE_EXPRESSION`), so later commands
- * see their effect.
+ * see their effect; one settler per lease bounds that wait and skips it
+ * while the page is hung (`createGuestInputSettler`).
  *
  * Guests come from the preview service (`guestFor`); Electron is reached
  * only through the guest's own objects so tests use fakes.
@@ -31,6 +32,7 @@ import type { WebContents } from 'electron'
 import { createCdpRelayConnection, type CdpRelayConnection } from './cdpRelay'
 import {
   GUEST_INPUT_SETTLE_EXPRESSION,
+  createGuestInputSettler,
   dispatchGuestKeyboard,
   isGuestKeyboardMethod
 } from './guestKeyboard'
@@ -106,6 +108,8 @@ interface Lease {
   readonly clients: Set<ClientEntry>
   /** Removes the listeners and detaches the debugger when still attached. */
   readonly release: () => void
+  /** Waits for the guest to handle keyboard input, shared by the lease's clients. */
+  readonly settleInput: () => Promise<void>
 }
 
 export function createDebuggerLeases(options: DebuggerLeasesOptions): DebuggerLeases {
@@ -187,7 +191,15 @@ export function createDebuggerLeases(options: DebuggerLeasesOptions): DebuggerLe
         } catch (cause) {
           warn('Could not detach the debugger.', cause)
         }
-      }
+      },
+      settleInput: createGuestInputSettler(() =>
+        dbg.sendCommand('Runtime.evaluate', {
+          expression: GUEST_INPUT_SETTLE_EXPRESSION,
+          awaitPromise: true,
+          returnByValue: true,
+          silent: true
+        })
+      )
     }
 
     dbg.on('message', onMessage)
@@ -230,13 +242,7 @@ export function createDebuggerLeases(options: DebuggerLeasesOptions): DebuggerLe
             // debugger would route it to whatever has focus in the window.
             if (isGuestKeyboardMethod(method)) {
               return dispatchGuestKeyboard(contents, method, params, {
-                settle: () =>
-                  dbg.sendCommand('Runtime.evaluate', {
-                    expression: GUEST_INPUT_SETTLE_EXPRESSION,
-                    awaitPromise: true,
-                    returnByValue: true,
-                    silent: true
-                  })
+                settle: lease.settleInput
               })
             }
             return dbg.sendCommand(method, params)

@@ -189,6 +189,22 @@ describe('createTerminalService', () => {
       })
     })
 
+    it("gives a project's shell dbrowser's agent variables, over the project's own", async () => {
+      const agentEnv = vi.fn((projectId: string) => ({
+        DBROWSER_MCP_URL: 'http://127.0.0.1:47123/mcp',
+        DBROWSER_PROJECT_ID: projectId
+      }))
+      const service = setup({ extraEnv: () => ({ DBROWSER_MCP_URL: 'mine' }), agentEnv })
+
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+
+      expect(agentEnv).toHaveBeenCalledWith('project-1')
+      expect(host.requests[0]?.env).toMatchObject({
+        DBROWSER_MCP_URL: 'http://127.0.0.1:47123/mcp',
+        DBROWSER_PROJECT_ID: 'project-1'
+      })
+    })
+
     it('rejects an unknown project without spawning', async () => {
       const service = setup()
 
@@ -578,6 +594,15 @@ describe('createTerminalService', () => {
       expect(() =>
         service.prepareCommandSession({ projectId: 'project-1', terminalId: 'term-1' })
       ).toThrow('Command sessions need a reserved id.')
+    })
+
+    it("keeps dbrowser's agent variables out of command sessions", async () => {
+      const service = setup({ agentEnv: () => ({ DBROWSER_MCP_URL: 'http://127.0.0.1:1/mcp' }) })
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: DEV })
+
+      await service.runCommand({ terminalId: DEV, command: 'pnpm run dev' })
+
+      expect(host.requests[0]?.env).not.toHaveProperty('DBROWSER_MCP_URL')
     })
 
     it('runs a command through a login shell in the project folder, after an announcement', async () => {

@@ -83,6 +83,43 @@ describe('createConsoleBuffer', () => {
     expect(buffer.read({}).dropped).toBe(1)
   })
 
+  it('clears only up to a sequence number, keeping newer entries', () => {
+    const buffer = createConsoleBuffer({ capacity: 10 })
+    for (const text of ['1', '2', '3', '4']) buffer.push(message(text))
+    expect(buffer.clear({ through: 2 })).toBe(2)
+    expect(buffer.read({}).entries.map((entry) => entry.seq)).toEqual([3, 4])
+    expect(buffer.read({}).dropped).toBe(0)
+    expect(buffer.clear({ through: 2 })).toBe(0)
+  })
+
+  it('clears only entries at or above a level, keeping the ones a filtered read skipped', () => {
+    const buffer = createConsoleBuffer({ capacity: 10 })
+    buffer.push(message('noise', 'debug'))
+    buffer.push(message('bad', 'error'))
+    buffer.push(message('careful', 'warning'))
+    buffer.push(message('worse', 'error'))
+    const errors = buffer.read({ level: 'error' })
+    expect(buffer.clear({ through: errors.cursor, level: 'error' })).toBe(2)
+    expect(buffer.read({}).entries.map((entry) => entry.text)).toEqual(['noise', 'careful'])
+  })
+
+  it('counts drops exactly around partial clears', () => {
+    const buffer = createConsoleBuffer({ capacity: 2 })
+    buffer.push(message('1', 'debug'))
+    buffer.push(message('2', 'error'))
+    buffer.clear({ through: 2, level: 'error' })
+    for (const text of ['3', '4']) buffer.push(message(text))
+    // 1 was dropped (it was kept by the clear), 2 was cleared.
+    expect(buffer.read({}).entries.map((entry) => entry.seq)).toEqual([3, 4])
+    expect(buffer.read({}).dropped).toBe(1)
+    // Clearing every level through 4 also forgets that 1 was dropped.
+    buffer.clear({ through: 4 })
+    for (const text of ['5', '6', '7']) buffer.push(message(text))
+    expect(buffer.read({}).dropped).toBe(1)
+    expect(buffer.read({ since: 1 }).dropped).toBe(1)
+    expect(buffer.read({ since: 5 }).dropped).toBe(0)
+  })
+
   it('caps long text and sources', () => {
     const buffer = createConsoleBuffer({ capacity: 3, maxTextLength: 10 })
     buffer.push({ ...message('x'.repeat(50)), source: 's'.repeat(5_000) })

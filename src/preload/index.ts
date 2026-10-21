@@ -185,7 +185,9 @@ const bridge: DesktopBridge = {
     return () => {
       agentDrivingListeners.delete(listener)
     }
-  }
+  },
+  getMcpAgentRegistrations: () => ipcRenderer.invoke(IPC_CHANNELS.mcpAgentStatus),
+  applyMcpAgentAction: (input) => ipcRenderer.invoke(IPC_CHANNELS.mcpAgentAction, input)
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

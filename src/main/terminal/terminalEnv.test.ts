@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildTerminalEnv, commandShellArgs, resolveTerminalShell } from './terminalEnv'
+import {
+  DBROWSER_MCP_TOKEN_ENV,
+  buildTerminalEnv,
+  commandShellArgs,
+  dbrowserAgentEnv,
+  resolveTerminalShell
+} from './terminalEnv'
 
 describe('buildTerminalEnv', () => {
   it('keeps the user environment and drops undefined values', () => {
@@ -153,5 +159,22 @@ describe('commandShellArgs', () => {
       '-Command',
       'npm run dev'
     ])
+  })
+})
+
+describe('dbrowserAgentEnv', () => {
+  it("gives the MCP URL, the token and the terminal's project while the server runs", () => {
+    expect(
+      dbrowserAgentEnv({ url: 'http://127.0.0.1:47123/mcp', token: 'secret' }, 'project-1')
+    ).toEqual({
+      DBROWSER_MCP_URL: 'http://127.0.0.1:47123/mcp',
+      [DBROWSER_MCP_TOKEN_ENV]: 'secret',
+      DBROWSER_PROJECT_ID: 'project-1'
+    })
+    expect(DBROWSER_MCP_TOKEN_ENV).toBe('DBROWSER_MCP_TOKEN')
+  })
+
+  it('gives nothing while the server is not running', () => {
+    expect(dbrowserAgentEnv(null, 'project-1')).toEqual({})
   })
 })

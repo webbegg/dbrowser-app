@@ -115,8 +115,10 @@ describe('createGuestConsoles', () => {
     guests.set('project-1', guest)
     consoles.guestChanged('project-1')
     guest.log('warning', 'once')
-    consoles.clear('project-1')
-    expect(consoles.read('project-1', {})).toMatchObject({ entries: [], cursor: 1 })
+    guest.log('warning', 'twice')
+    expect(consoles.clear('project-1', { through: 1 })).toBe(1)
+    expect(texts(consoles.read('project-1', {}))).toEqual(['twice'])
+    expect(consoles.clear('unknown', { through: 9 })).toBe(0)
   })
 
   it('detaches from every guest on dispose', () => {

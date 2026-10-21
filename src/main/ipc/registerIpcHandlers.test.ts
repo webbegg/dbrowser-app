@@ -25,7 +25,7 @@ import {
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
-import type { McpServerStatus } from '@shared/contracts/mcp'
+import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
 import { detachedPreviewState } from '@shared/contracts/preview'
 import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
@@ -103,6 +103,13 @@ const MCP_STATUS: McpServerStatus = {
   url: 'http://127.0.0.1:48123/mcp',
   port: 48123
 }
+
+const AGENT_REGISTRATION: McpAgentRegistration = {
+  agent: 'claude',
+  state: 'registered',
+  registeredUrl: 'http://127.0.0.1:48123/mcp'
+}
+
 const PREVIEW_PARTITION = 'persist:dbrowser-preview-0123456789abcdef'
 
 const TERMINAL: TerminalSnapshot = {
@@ -257,7 +264,11 @@ beforeEach(() => {
   mcp = {
     status: vi.fn(() => MCP_STATUS),
     regenerateToken: vi.fn(async () => MCP_STATUS),
-    setActiveProject: vi.fn()
+    setActiveProject: vi.fn(),
+    agents: {
+      status: vi.fn(async () => [AGENT_REGISTRATION]),
+      apply: vi.fn(async () => ({ ok: true, registration: AGENT_REGISTRATION }))
+    }
   }
   copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
   previewPick = { start: vi.fn(async () => undefined), cancel: vi.fn(() => true) }
@@ -881,6 +892,20 @@ describe('registerIpcHandlers', () => {
     await expect(invoke(IPC_CHANNELS.mcpGetStatus)).resolves.toEqual(MCP_STATUS)
     await expect(invoke(IPC_CHANNELS.mcpRegenerateToken)).resolves.toEqual(MCP_STATUS)
     expect(mcp.regenerateToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads and changes agent registrations through decoded input only', async () => {
+    await expect(invoke(IPC_CHANNELS.mcpAgentStatus)).resolves.toEqual([AGENT_REGISTRATION])
+    await expect(
+      invoke(IPC_CHANNELS.mcpAgentAction, { agent: 'claude', action: 'register', token: 'x' })
+    ).resolves.toEqual({ ok: true, registration: AGENT_REGISTRATION })
+    expect(mcp.agents.apply).toHaveBeenCalledWith({ agent: 'claude', action: 'register' })
+    for (const input of [{ agent: 'claude', action: 'exec' }, { agent: 'sh' }, 'claude', null]) {
+      await expect(invoke(IPC_CHANNELS.mcpAgentAction, input)).rejects.toThrow(
+        'Invalid agent action'
+      )
+    }
+    expect(mcp.agents.apply).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the active project reported by the renderer and drops malformed reports', () => {

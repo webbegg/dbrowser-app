@@ -101,6 +101,31 @@ export function buildTerminalEnv(
   return env
 }
 
+/** The variable dbrowser's terminals carry the MCP bearer token in (Codex reads it by name). */
+export const DBROWSER_MCP_TOKEN_ENV = 'DBROWSER_MCP_TOKEN'
+
+/**
+ * What a project's terminal gets so an agent started there finds dbrowser:
+ * the MCP URL, the terminal's project id (tools default to the project on
+ * screen, which may be another one) and the bearer token. The token is
+ * there because Codex can only take a bearer token from an environment
+ * variable (`codex mcp add --bearer-token-env-var`), so a Codex started in
+ * a dbrowser terminal connects without the token on disk. It lives only in
+ * main and the pty host's spawn request; the renderer never sees it.
+ * Nothing while the server is not running.
+ */
+export function dbrowserAgentEnv(
+  connection: { readonly url: string; readonly token: string } | null,
+  projectId: string
+): Record<string, string> {
+  if (connection === null) return {}
+  return {
+    DBROWSER_MCP_URL: connection.url,
+    [DBROWSER_MCP_TOKEN_ENV]: connection.token,
+    DBROWSER_PROJECT_ID: projectId
+  }
+}
+
 export interface ResolveTerminalShellInput {
   readonly env: NodeJS.ProcessEnv
   readonly platform: NodeJS.Platform

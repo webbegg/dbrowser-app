@@ -36,6 +36,7 @@ import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
 import { registerCaptureTools } from './mcp/captureTools'
 import { registerPickTools } from './mcp/pickTools'
+import { createAgentRegistrations } from './mcp/agentRegistration'
 import { createMcpHttpServer } from './mcp/mcpHttpServer'
 import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -79,6 +80,7 @@ import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRep
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
 import { createQuitGuard } from './terminal/quitGuard'
+import { dbrowserAgentEnv } from './terminal/terminalEnv'
 import { createTerminalService } from './terminal/terminalService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
@@ -252,6 +254,17 @@ const mcpServer = createMcpHttpServer({
   }
 })
 
+// Registering that server with Claude Code and Codex, only when the user
+// clicks in Settings → Agent tools: main runs their CLIs (found through the
+// login-shell PATH, from the home folder) with the token it keeps.
+const agentRegistrations = createAgentRegistrations({
+  run: runCommand,
+  ready: shellEnvironmentReady,
+  connection: () => mcpServer.connection(),
+  env: () => process.env,
+  cwd: () => app.getPath('home')
+})
+
 // Local servers: loopback HTTP servers the user started elsewhere (their own
 // terminal or agent), scanned only while a window offers them. Ports held by
 // dbrowser's own processes (main, renderers, GPU, utilities; not the shells
@@ -338,6 +351,9 @@ const terminalService = createTerminalService({
   // dev server alike) and applied over everything else. Vite never
   // overwrites a variable already set, so they win over `.env*` files.
   extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
+  // An agent started in a project's shell finds dbrowser's MCP server (URL,
+  // the terminal's project, and the token Codex reads by variable name).
+  agentEnv: (projectId) => dbrowserAgentEnv(mcpServer.connection(), projectId),
   // Every window follows every terminal, like the other pushes.
   emit: (event) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -495,7 +511,8 @@ app.whenReady().then(async () => {
       regenerateToken: () => mcpServer.regenerateToken(),
       setActiveProject: (projectId) => {
         activeProjectId = projectId
-      }
+      },
+      agents: agentRegistrations
     }
   })
 

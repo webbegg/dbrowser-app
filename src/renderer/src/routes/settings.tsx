@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, type ReactNode } from 'react'
 
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
+import { AgentToolsSettings } from '@renderer/components/settings/AgentToolsSettings'
 import { AgentsSettings } from '@renderer/components/settings/AgentsSettings'
 import { AppearanceSettings } from '@renderer/components/settings/AppearanceSettings'
 import { OpenSourceLicenses } from '@renderer/components/settings/OpenSourceLicenses'
@@ -60,6 +61,13 @@ function SettingsRoute(): React.JSX.Element {
         description="Coding agents dbrowser can work with."
       >
         <AgentsSettings />
+      </SettingsSection>
+      <SettingsSection
+        id="agent-tools"
+        title="Agent tools"
+        description="Let Claude Code and Codex drive your projects' browsers through dbrowser's MCP server."
+      >
+        <AgentToolsSettings />
       </SettingsSection>
       <SettingsSection
         id="source-control"

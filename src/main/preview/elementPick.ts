@@ -17,6 +17,9 @@
  *   and pushed to the windows (`PreviewPickEvent`) for the toolbar and toast.
  * - The toolbar's cancel, Escape in the page, a navigation, a replaced or
  *   destroyed guest, or a removed project ends the activation.
+ * - A failure is reported once: while `start` waits for the picker it
+ *   rejects (`NO_PICKER`) and the cancelled event carries no reason (the
+ *   toolbar toasts the rejection); after that the event's reason says why.
  *
  * Electron is reached through the guest `WebContents` and injected
  * functions, so tests use fakes.
@@ -87,7 +90,12 @@ interface Activation {
   readonly projectId: string
   readonly activationId: string
   readonly guest: WebContents
-  readonly ready: { resolve: () => void; reject: (error: Error) => void }
+  /**
+   * Settles `start`. `reject` returns whether it did (false once the picker
+   * was up), so a failure is reported once: by the rejected `start` while
+   * it waits, by the cancelled event's reason after.
+   */
+  readonly ready: { resolve: () => void; reject: (error: Error) => boolean }
   readonly detach: () => void
 }
 
@@ -220,11 +228,11 @@ export function createElementPicks(options: ElementPicksOptions): ElementPicks {
         case 'cancelled':
           cancelled(current, null, false)
           return
-        case 'failed':
-          current.ready.reject(
-            new ElementPickError('NO_PICKER', 'The picker could not run on this page.')
-          )
-          cancelled(current, 'The picker could not run on this page.', false)
+        case 'failed': {
+          const reason = 'The picker could not run on this page.'
+          const rejected = current.ready.reject(new ElementPickError('NO_PICKER', reason))
+          cancelled(current, rejected ? null : reason, false)
+        }
       }
     }
     const onNavigation = (
@@ -268,6 +276,7 @@ export function createElementPicks(options: ElementPicksOptions): ElementPicks {
 
       let resolveReady: () => void = () => undefined
       let rejectReady: (error: Error) => void = () => undefined
+      let readySettled = false
       const ready = new Promise<void>((resolve, reject) => {
         resolveReady = resolve
         rejectReady = reject
@@ -276,7 +285,18 @@ export function createElementPicks(options: ElementPicksOptions): ElementPicks {
         projectId,
         activationId: options.newActivationId(),
         guest,
-        ready: { resolve: () => resolveReady(), reject: (error: Error) => rejectReady(error) }
+        ready: {
+          resolve: () => {
+            readySettled = true
+            resolveReady()
+          },
+          reject: (error: Error) => {
+            if (readySettled) return false
+            readySettled = true
+            rejectReady(error)
+            return true
+          }
+        }
       }
       const activation: Activation = { ...base, detach: listen(base) }
       active.set(projectId, activation)
@@ -291,13 +311,13 @@ export function createElementPicks(options: ElementPicksOptions): ElementPicks {
 
       const timer = setTimeout(() => {
         if (active.get(projectId) !== activation) return
-        activation.ready.reject(
+        const rejected = activation.ready.reject(
           new ElementPickError(
             'NO_PICKER',
             'The page did not start the picker. Reload the page and try again.'
           )
         )
-        cancelled(activation, 'The page did not respond.', true)
+        cancelled(activation, rejected ? null : 'The page did not respond.', true)
       }, readyTimeoutMs)
       return ready.finally(() => clearTimeout(timer))
     },

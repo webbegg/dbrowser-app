@@ -4,6 +4,7 @@ import {
   MAX_MCP_DRIVING_PROJECTS,
   MAX_MCP_PROJECT_ID_LENGTH,
   decodeMcpActiveProjectInput,
+  decodeMcpAgentActionInput,
   decodeMcpDrivingSnapshot
 } from './mcp'
 
@@ -68,5 +69,34 @@ describe('decodeMcpDrivingSnapshot', () => {
     ]
   ])('rejects %s', (_label, value) => {
     expect(decodeMcpDrivingSnapshot(value)).toBeNull()
+  })
+})
+
+describe('decodeMcpAgentActionInput', () => {
+  it('accepts a known agent and action, and only those fields', () => {
+    expect(decodeMcpAgentActionInput({ agent: 'claude', action: 'register', extra: 1 })).toEqual({
+      agent: 'claude',
+      action: 'register'
+    })
+    expect(decodeMcpAgentActionInput({ agent: 'codex', action: 'remove' })).toEqual({
+      agent: 'codex',
+      action: 'remove'
+    })
+  })
+
+  it.each([
+    ['undefined', undefined],
+    ['an array', ['claude', 'register']],
+    ['an unknown agent', { agent: 'cursor', action: 'register' }],
+    ['an unknown action', { agent: 'claude', action: 'add --scope project' }],
+    ['a token-like field only', { token: 'x' }]
+  ])('refuses %s', (_label, value) => {
+    expect(decodeMcpAgentActionInput(value)).toBeNull()
+  })
+
+  it('drops anything the renderer adds, such as a command', () => {
+    expect(
+      decodeMcpAgentActionInput({ agent: 'claude', action: 'register', command: 'rm -rf /' })
+    ).toEqual({ agent: 'claude', action: 'register' })
   })
 })

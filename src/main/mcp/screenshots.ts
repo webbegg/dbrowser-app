@@ -14,9 +14,13 @@
  * (so a link to elsewhere is refused before any folder is made through it),
  * and the missing folders are created below it. Only `.png` files are
  * written, and an existing file is replaced only with `overwrite` (never
- * through a symbolic link that leads out of the project). The checks run
- * just before the write; a concurrent change to the folders in between is
- * not guarded against.
+ * through a symbolic link that leads out of the project).
+ *
+ * `checkScreenshotPath` runs the same checks without creating or writing
+ * anything, so the tool refuses a bad path before it captures; then
+ * `saveScreenshot` checks again just before the write. A concurrent change
+ * to the folders between that last check and the write is not guarded
+ * against (the final open still refuses to follow a link).
  */
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises'
@@ -72,13 +76,16 @@ export class ScreenshotSaveError extends Error {
   }
 }
 
-export interface SaveScreenshotOptions {
+export interface ScreenshotPathOptions {
   /** The project's folder. */
   readonly root: string
   /** Relative to the folder, or absolute inside it; must end in `.png`. */
   readonly savePath: string
-  readonly bytes: Uint8Array
   readonly overwrite?: boolean
+}
+
+export interface SaveScreenshotOptions extends ScreenshotPathOptions {
+  readonly bytes: Uint8Array
 }
 
 const outsideProject = (): ScreenshotSaveError =>
@@ -113,9 +120,22 @@ async function existingAncestor(
   return { existing: current, missing }
 }
 
-/** Writes the screenshot inside the project's folder; resolves with the file's real path. */
-export async function saveScreenshot(options: SaveScreenshotOptions): Promise<string> {
-  const { savePath, bytes } = options
+interface ResolvedScreenshotPath {
+  /** The project's real folder. */
+  readonly root: string
+  /** The deepest existing folder of the file, links resolved, inside `root`. */
+  readonly existing: string
+  /** The folders to create below `existing`, outermost first. */
+  readonly missing: string[]
+  /** The file's name. */
+  readonly name: string
+}
+
+/** Every check that needs no write: the path's form, its place, its existing folders. */
+async function resolveScreenshotPath(
+  options: ScreenshotPathOptions
+): Promise<ResolvedScreenshotPath> {
+  const { savePath } = options
   if (savePath.trim() === '' || savePath.includes('\0')) {
     throw new ScreenshotSaveError('INVALID_PATH', 'savePath is empty or not a valid path.')
   }
@@ -140,17 +160,62 @@ export async function saveScreenshot(options: SaveScreenshotOptions): Promise<st
     if (!isInside(root, target)) throw outsideProject()
   }
 
-  // Resolve links in the folders that exist, then create the rest below them.
+  // Resolve links in the folders that exist; the rest will be created below them.
   const { existing, missing } = await existingAncestor(root, dirname(target))
   const realExisting = await realpath(existing)
   if (realExisting !== root && !isInside(root, realExisting)) throw outsideProject()
+  return { root, existing: realExisting, missing, name: basename(target) }
+}
+
+/** The file at `file` when it exists: its real path to write, after the overwrite rules. */
+async function existingFileTarget(
+  root: string,
+  file: string,
+  overwrite: boolean
+): Promise<string | null> {
+  const found = await lstat(file).catch((cause: unknown) => {
+    if (isMissing(cause)) return null
+    throw cause
+  })
+  if (found === null) return null
+  if (!overwrite) {
+    throw new ScreenshotSaveError(
+      'EXISTS',
+      'A file already exists at savePath. Pass overwrite: true to replace it.'
+    )
+  }
+  if (found.isDirectory()) throw new ScreenshotSaveError('INVALID_PATH', 'savePath names a folder.')
+  if (!found.isSymbolicLink()) return file
+  const linked = await realpath(file).catch(() => null)
+  if (linked === null || !isInside(root, linked)) throw outsideProject()
+  return linked
+}
+
+/**
+ * Checks `savePath` as `saveScreenshot` would, creating and writing nothing;
+ * resolves with the path the file would get. Rejects with a
+ * `ScreenshotSaveError` for a path the save would refuse.
+ */
+export async function checkScreenshotPath(options: ScreenshotPathOptions): Promise<string> {
+  const resolved = await resolveScreenshotPath(options)
+  const file = join(resolved.existing, ...resolved.missing, resolved.name)
+  if (resolved.missing.length > 0) return file
+  return (await existingFileTarget(resolved.root, file, options.overwrite === true)) ?? file
+}
+
+/** Writes the screenshot inside the project's folder; resolves with the file's real path. */
+export async function saveScreenshot(options: SaveScreenshotOptions): Promise<string> {
+  const { bytes } = options
+  const { root, existing: realExisting, missing, name } = await resolveScreenshotPath(options)
+
+  // Create the missing folders below the existing (link-resolved) one.
   const folder = join(realExisting, ...missing)
   for (let index = 1; index <= missing.length; index++) {
     await mkdir(join(realExisting, ...missing.slice(0, index))).catch((cause: unknown) => {
       if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause
     })
   }
-  let file = join(folder, basename(target))
+  const file = join(folder, name)
 
   if (!options.overwrite) {
     try {
@@ -167,20 +232,10 @@ export async function saveScreenshot(options: SaveScreenshotOptions): Promise<st
     return file
   }
 
-  const existingFile = await lstat(file).catch((cause: unknown) => {
-    if (isMissing(cause)) return null
-    throw cause
-  })
-  if (existingFile?.isSymbolicLink()) {
-    const linked = await realpath(file).catch(() => null)
-    if (linked === null || !isInside(root, linked)) throw outsideProject()
-    file = linked
-  } else if (existingFile?.isDirectory()) {
-    throw new ScreenshotSaveError('INVALID_PATH', 'savePath names a folder.')
-  }
+  const writeTo = (await existingFileTarget(root, file, true)) ?? file
   // O_NOFOLLOW: never write through a link that appeared after the check.
   const handle = await open(
-    file,
+    writeTo,
     constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
     0o644
   )
@@ -189,5 +244,5 @@ export async function saveScreenshot(options: SaveScreenshotOptions): Promise<st
   } finally {
     await handle.close()
   }
-  return file
+  return writeTo
 }

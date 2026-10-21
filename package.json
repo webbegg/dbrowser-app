@@ -13,7 +13,8 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
+    "build": "npm run typecheck && electron-vite build && npm run check:guest-preload",
+    "check:guest-preload": "node scripts/smoke/built-guest-preload.mjs",
     "build:unpack": "npm run build && electron-builder --dir",
     "build:win": "npm run build && electron-builder --win",
     "build:mac": "electron-vite build && electron-builder --mac",
@@ -23,7 +24,8 @@
     "smoke:mcp": "node scripts/smoke/run.mjs mcp",
     "smoke:automation": "node scripts/smoke/run.mjs automation",
     "smoke:capture": "node scripts/smoke/run.mjs capture",
-    "smoke:pick": "node scripts/smoke/run.mjs pick"
+    "smoke:pick": "node scripts/smoke/run.mjs pick",
+    "smoke:registration": "node scripts/smoke/run.mjs registration"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

@@ -16,7 +16,7 @@
  *    click (`sendInputEvent`) picks the button without the page's own
  *    handlers firing, and the payload's selector resolves to it, with the
  *    React component chain and source; the description reaches the
- *    clipboard (restored afterwards);
+ *    clipboard (its text, HTML and PNG content restored afterwards);
  * 3. a forged `postMessage` from the page is ignored, Escape and the
  *    toolbar's cancel end a pick and remove the picker;
  * 4. `preview_picked_element` over the MCP HTTP endpoint returns the pick;
@@ -62,6 +62,7 @@ import { createElementPicks } from '../../src/main/preview/elementPick'
 import { resolveGuestPreload } from '../../src/main/preview/guestPreload'
 import { createPreviewService } from '../../src/main/preview/previewService'
 import { createWebviewSecurity, previewPartitionFor } from '../../src/main/preview/webviewSecurity'
+import { saveClipboard } from './clipboardSnapshot'
 
 const PROJECT_ID = 'smoke-project'
 const PARTITION = previewPartitionFor(PROJECT_ID)
@@ -171,7 +172,7 @@ async function run(): Promise<void> {
   const roguePreload = join(directory, 'rogue-preload.js')
   await writeFile(hostPreload, HOST_PRELOAD)
   await writeFile(roguePreload, ROGUE_PRELOAD)
-  const savedClipboard = await clipboard.read()
+  const savedClipboard = await saveClipboard()
 
   // The wiring of `src/main/index.ts`.
   const guestPreload = resolveGuestPreload(__dirname, existsSync)
@@ -457,7 +458,10 @@ async function run(): Promise<void> {
   } finally {
     await client.close().catch(() => undefined)
     await mcpServer.close()
-    await clipboard.write(savedClipboard).catch(() => undefined)
+    await savedClipboard.restore()
+    if (savedClipboard.text !== null) {
+      check('the clipboard was restored', (await clipboard.readText()) === savedClipboard.text)
+    }
     await rm(directory, { recursive: true, force: true })
     window.destroy()
     server.close()
