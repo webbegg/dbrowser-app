@@ -10,15 +10,7 @@ const electron = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: { getName: () => 'dbrowser', getVersion: () => '1.0.0' },
   BrowserWindow: { fromWebContents: () => null, getAllWindows: () => electron.windows },
-  nativeTheme: electron.nativeTheme,
-  ipcMain: {
-    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
-      electron.handlers.set(channel, handler)
-    },
-    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
-      electron.listeners.set(channel, listener)
-    }
-  }
+  nativeTheme: electron.nativeTheme
 }))
 
 import {
@@ -264,7 +256,20 @@ beforeEach(() => {
     setActiveProject: vi.fn()
   }
   copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
+  // The sender check is `trustedIpc`'s (tested there); these tests call the handlers directly.
+  const ipc: IpcHandlerDependencies['ipc'] = {
+    handle: (channel, handler) => {
+      electron.handlers.set(channel, handler as (event: unknown, ...args: unknown[]) => unknown)
+    },
+    on: (channel, listener) => {
+      electron.listeners.set(channel, listener as (event: unknown, ...args: unknown[]) => void)
+    },
+    onSync: (channel, listener) => {
+      electron.listeners.set(channel, listener as (event: unknown, ...args: unknown[]) => void)
+    }
+  }
   deps = {
+    ipc,
     copyPreviewScreenshot,
     mcp,
     localServers,

@@ -152,27 +152,30 @@ export function isAllowedPreviewPermission(permission: string): boolean {
 }
 
 /**
- * The main window's `will-navigate` decision. `appUrl` is the URL the window
- * loaded: the Vite dev server in development (same origin allowed) or the
- * bundled `index.html` in production (the same file allowed, any query or
- * hash). Anything else is prevented; http(s) targets open in the system
- * browser. Hash routing does not fire `will-navigate` at all.
+ * Whether `url` is the app's own renderer. `appUrl` is the URL the window
+ * loaded: the Vite dev server in development (any page of that origin) or
+ * the bundled `index.html` in production (that file, any query or hash).
+ */
+export function isAppUrl(url: string, appUrl: string): boolean {
+  const target = parseUrl(url)
+  const app = parseUrl(appUrl)
+  if (!target || !app) return false
+  return app.protocol === 'file:'
+    ? target.protocol === 'file:' && target.host === app.host && target.pathname === app.pathname
+    : target.origin === app.origin
+}
+
+/**
+ * The main window's `will-navigate` decision: the app's own renderer
+ * (`isAppUrl`) is allowed; anything else is prevented, and http(s) targets
+ * open in the system browser. Hash routing does not fire `will-navigate` at
+ * all.
  */
 export function hostNavigationAction(
   url: string,
   appUrl: string
 ): 'allow' | 'open-external' | 'deny' {
-  const target = parseUrl(url)
-  const app = parseUrl(appUrl)
-  if (target && app) {
-    const sameApp =
-      app.protocol === 'file:'
-        ? target.protocol === 'file:' &&
-          target.host === app.host &&
-          target.pathname === app.pathname
-        : target.origin === app.origin
-    if (sameApp) return 'allow'
-  }
+  if (isAppUrl(url, appUrl)) return 'allow'
   return isHttpUrl(url) ? 'open-external' : 'deny'
 }
 

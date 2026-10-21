@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   ClipboardItem,
   clipboard,
+  ipcMain,
   nativeTheme
 } from 'electron'
 import { homedir } from 'os'
@@ -27,6 +28,7 @@ import { inspectProject } from './devServer/project'
 import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trustStore'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createAppSenders, createTrustedIpc } from './ipc/trustedIpc'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
 import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
@@ -101,6 +103,14 @@ const projectService = createProjectService({
     previewService.removeProject(projectId)
     await webviewSecurity.clearProject(projectId)
   }
+})
+
+// IPC: every handler runs only for dbrowser's own windows (their main frame,
+// on the app's renderer); each window registers here when it is created.
+const appSenders = createAppSenders()
+const trustedIpc = createTrustedIpc({
+  ipcMain,
+  isTrusted: (event) => appSenders.isTrusted(event)
 })
 
 // The embedded browser: only the current projects' preview partitions may
@@ -391,9 +401,11 @@ function createWindow(): void {
   const rendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
   const rendererFile = join(__dirname, '../renderer/index.html')
 
-  // The window never leaves the app, and its `<webview>` guests are gated
-  // and hardened.
-  webviewSecurity.attach(mainWindow.webContents, rendererUrl ?? pathToFileURL(rendererFile).href)
+  // The window never leaves the app, its `<webview>` guests are gated and
+  // hardened, and only it (on that URL) reaches the IPC handlers.
+  const appUrl = rendererUrl ?? pathToFileURL(rendererFile).href
+  webviewSecurity.attach(mainWindow.webContents, appUrl)
+  appSenders.register(mainWindow.webContents, appUrl)
 
   if (rendererUrl) {
     mainWindow.loadURL(rendererUrl)
@@ -422,6 +434,7 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = settings.appearanceMode
 
   registerIpcHandlers({
+    ipc: trustedIpc,
     settingsStore,
     providerRegistry,
     projectService,
