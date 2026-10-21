@@ -16,7 +16,11 @@
  *    off when DevTools end the lease, on again, and off after the idle close;
  * 4. keyboard input reaches the guest, never the app's own page, even with
  *    the window unfocused and an input of the app's page focused;
- * 5. DevTools open turn a call into a tool error; after they close, the next
+ * 5. keyboard commands are answered only after the guest handled them (a
+ *    slow key handler delays the answer; reads right after each key see it);
+ * 6. `preview_evaluate` works on a page whose CSP forbids `eval` (strict
+ *    `script-src` and Trusted Types), where the page's own `eval` throws;
+ * 7. DevTools open turn a call into a tool error; after they close, the next
  *    call reconnects on a fresh endpoint URL.
  *
  * Prints one `ok`/`FAIL` line per check and exits non-zero on a failure.
@@ -50,6 +54,7 @@ const PROJECT_ID = 'smoke-project'
 const PARTITION = previewPartitionFor(PROJECT_ID)
 const IDLE_MS = 1_500
 const ECHO_CHANNEL = 'smoke:driving-echo'
+const CSP = "default-src 'none'; script-src 'self'; require-trusted-types-for 'script'"
 
 const TOOLS = [
   'preview_status',
@@ -119,12 +124,27 @@ async function run(): Promise<void> {
       res.end(TEST_PAGE)
       return
     }
+    if (req.url === '/csp.js') {
+      res.setHeader('Content-Type', 'text/javascript')
+      res.end(
+        "try { eval('1'); document.title = 'eval allowed' } catch (e) { document.title = 'eval ' + e.name }"
+      )
+      return
+    }
+    if (req.url === '/csp') {
+      res.setHeader('Content-Security-Policy', CSP)
+      res.end(
+        '<!doctype html><title>CSP</title><p id="strict">strict</p><script src="/csp.js"></script>'
+      )
+      return
+    }
     res.end('<!doctype html><title>Start</title><p>start</p>')
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const pagePort = (server.address() as AddressInfo).port
   const hostUrl = `http://127.0.0.1:${pagePort}/host`
   const appUrl = `http://127.0.0.1:${pagePort}/app`
+  const cspUrl = `http://127.0.0.1:${pagePort}/csp`
 
   const directory = await mkdtemp(join(tmpdir(), 'dbrowser-automation-smoke-'))
   const preloadPath = join(directory, 'echo-preload.js')
@@ -345,6 +365,65 @@ async function run(): Promise<void> {
     check('wait_for', !waited.isError, waited.text)
     const timedOut = await call('preview_wait_for', { selector: '#never', timeoutMs: 300 })
     check('wait_for times out as a tool error', timedOut.isError, timedOut.text)
+
+    // Keyboard commands are answered after the guest handled the input.
+    const keyboard = await sessions.run(PROJECT_ID, async (page) => {
+      await page.fill('#name', '')
+      let mismatches = 0
+      for (let count = 1; count <= 20; count++) {
+        await page.keyboard.press('x')
+        const length = await page.evaluate(
+          () => (document.getElementById('name') as HTMLInputElement).value.length
+        )
+        if (length !== count) mismatches++
+      }
+      await page.evaluate(() =>
+        document.getElementById('name')?.addEventListener('keydown', () => {
+          const start = performance.now()
+          while (performance.now() - start < 50) {
+            // A slow handler.
+          }
+        })
+      )
+      const started = Date.now()
+      await page.keyboard.down('y')
+      const downMs = Date.now() - started
+      await page.keyboard.up('y')
+      return { mismatches, downMs }
+    })
+    check('reads after each key see it', keyboard.mismatches === 0, `${keyboard.mismatches} of 20`)
+    check(
+      'a key is answered after the guest handled it',
+      keyboard.downMs >= 45,
+      `${keyboard.downMs} ms for a 50 ms handler`
+    )
+    check(
+      'no keystroke reached the app page (again)',
+      (await hostInput()) === '',
+      await hostInput()
+    )
+
+    // A strict CSP blocks the page's own eval, not the agent's evaluate.
+    const csp = await call('preview_navigate', { url: cspUrl })
+    check('navigate to a strict-CSP page', !csp.isError, csp.text)
+    const cspTitle = await call('preview_evaluate', { expression: 'document.title' })
+    check('the page itself cannot eval', cspTitle.text === '"eval EvalError"', cspTitle.text)
+    const cspFunction = await call('preview_evaluate', {
+      expression: '() => document.getElementById("strict").textContent'
+    })
+    check(
+      'evaluate a function under a strict CSP',
+      cspFunction.text === '"strict"',
+      cspFunction.text
+    )
+    const cspNested = await call('preview_evaluate', {
+      expression: '() => [1, 2].map((n) => n * 2)'
+    })
+    check(
+      'evaluate an expression under a strict CSP',
+      !cspNested.isError && cspNested.text.replace(/\s/g, '') === '[2,4]',
+      cspNested.text
+    )
 
     const twoTargets = await call('preview_click', { ref: goRef, selector: '#go' })
     check('ref and selector together refused', twoTargets.isError, twoTargets.text)

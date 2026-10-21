@@ -29,6 +29,7 @@ import type {
   PreviewNavigateInput,
   PreviewProjectInput,
   PreviewRegisterInput,
+  PreviewScreenshotCopyResult,
   PreviewShortcutEvent,
   PreviewState
 } from './preview'
@@ -109,6 +110,7 @@ export const IPC_CHANNELS = {
   previewZoomOut: 'desktop:preview-zoom-out',
   previewResetZoom: 'desktop:preview-reset-zoom',
   previewOpenDevTools: 'desktop:preview-open-devtools',
+  previewCopyScreenshot: 'desktop:preview-copy-screenshot',
   previewStateChange: 'desktop:preview-state-change',
   previewShortcut: 'desktop:preview-shortcut',
   localServersRetain: 'desktop:local-servers-retain',
@@ -334,6 +336,13 @@ export interface DesktopBridge {
   resetPreviewZoom: (input: PreviewProjectInput) => Promise<PreviewState>
   /** Opens the guest's DevTools in their own window, or focuses them. */
   openPreviewDevTools: (input: PreviewProjectInput) => Promise<PreviewState>
+  /**
+   * Captures the project's page (without the debugger, so it works while
+   * DevTools are open) and writes the image to the clipboard. Resolves with
+   * the image size, or why nothing was copied; rejects only for malformed
+   * input.
+   */
+  copyPreviewScreenshot: (input: PreviewProjectInput) => Promise<PreviewScreenshotCopyResult>
   /** Every project's browser state changes; returns the unsubscribe function. */
   onPreviewState: (listener: (state: PreviewState) => void) => () => void
   /**

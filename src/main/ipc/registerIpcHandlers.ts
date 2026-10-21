@@ -31,6 +31,7 @@ import {
   type GitHubAuthStatus,
   type McpServerStatus,
   type PickFolderOptions,
+  type PreviewScreenshotCopyResult,
   type PreviewState,
   type Project,
   type ProjectCloneSnapshot,
@@ -92,6 +93,8 @@ export interface IpcHandlerDependencies {
     | 'resetZoom'
     | 'openDevTools'
   >
+  /** Copies the project's page to the clipboard (the browser menu's "Copy screenshot"). */
+  readonly copyPreviewScreenshot: (projectId: string) => Promise<PreviewScreenshotCopyResult>
   readonly projectEnv: Pick<
     ProjectEnvService,
     'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
@@ -452,6 +455,14 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     [IPC_CHANNELS.previewResetZoom, deps.preview.resetZoom],
     [IPC_CHANNELS.previewOpenDevTools, deps.preview.openDevTools]
   ] as const
+  ipcMain.handle(
+    IPC_CHANNELS.previewCopyScreenshot,
+    (_event, input: unknown): Promise<PreviewScreenshotCopyResult> =>
+      deps.copyPreviewScreenshot(
+        requireInput(input, decodePreviewProjectInput, 'preview input').projectId
+      )
+  )
+
   for (const [channel, action] of previewActions) {
     ipcMain.handle(channel, (_event, input: unknown): Promise<PreviewState> =>
       action(requireInput(input, decodePreviewProjectInput, 'preview input'))

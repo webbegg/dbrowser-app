@@ -257,6 +257,43 @@ describe('createDebuggerLeases', () => {
     expect(a.sent.find((message) => message['id'] === 6)).toHaveProperty('error')
   })
 
+  it('answers keyboard input only after a round trip through the guest', async () => {
+    const { leases, guests } = setup()
+    const guest = guests.get('project-1')!
+    const order: string[] = []
+    let release: () => void = () => undefined
+    guest.sendInputEvent.mockImplementation(() => order.push('sendInputEvent'))
+    guest.debugger.sendCommand.mockImplementation(async (method: string) => {
+      order.push(method)
+      if (method === 'Runtime.evaluate') {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
+      return {}
+    })
+    const a = sink()
+    const client = leases.connect('project-1', a)
+    client.receive(
+      JSON.stringify({
+        id: 7,
+        method: 'Input.dispatchKeyEvent',
+        params: { type: 'keyUp', key: 'a' },
+        sessionId: CDP_PAGE_SESSION_ID
+      })
+    )
+    await settle()
+    expect(order).toEqual(['sendInputEvent', 'Runtime.evaluate'])
+    expect(guest.debugger.sendCommand).toHaveBeenCalledWith(
+      'Runtime.evaluate',
+      expect.objectContaining({ awaitPromise: true })
+    )
+    expect(a.sent.find((message) => message['id'] === 7)).toBeUndefined()
+    release()
+    await settle()
+    expect(a.sent).toContainEqual({ id: 7, result: {}, sessionId: CDP_PAGE_SESSION_ID })
+  })
+
   it('forwards child-session commands with their session id', async () => {
     const { leases, guests } = setup()
     const client = leases.connect('project-1', sink())

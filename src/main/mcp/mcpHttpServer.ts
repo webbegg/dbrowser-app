@@ -14,7 +14,8 @@
  *   `GET` (server-initiated stream) and `DELETE` (session end) answer 405.
  *   JSON responses instead of SSE: tools answer once.
  *
- * `start` never rejects: a failure is logged and reported as `failed`.
+ * `start` never rejects: a failure is logged and reported as `failed`. Once
+ * closed, even while starting, the status is `stopped` and stays so.
  * No Electron imports; the config store and the tools are injected.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -27,6 +28,7 @@ import { generateMcpToken, type McpConfigStore } from './mcpConfigStore'
 import { checkMcpRequest } from './requestGuard'
 
 const LOOPBACK_HOST = '127.0.0.1'
+const STOPPED: McpServerStatus = { state: 'stopped' }
 export const MCP_PATH = '/mcp'
 
 export interface McpHttpServerOptions {
@@ -47,14 +49,14 @@ export interface McpConnection {
 }
 
 export interface McpHttpServer {
-  /** Loads the port and token and listens. Idempotent; never rejects. */
+  /** Loads the port and token and listens. Idempotent; never rejects; `stopped` once closed. */
   start(): Promise<McpServerStatus>
   status(): McpServerStatus
   /** Main only: the URL and token while running, else `null`. */
   connection(): McpConnection | null
   /** Replaces and persists the token; requests with the old one get 401. */
   regenerateToken(): Promise<McpServerStatus>
-  /** Stops listening and drops open connections. Idempotent. */
+  /** Stops listening and drops open connections; the status turns `stopped`. Idempotent. */
   close(): Promise<void>
 }
 
@@ -168,7 +170,11 @@ export function createMcpHttpServer(options: McpHttpServerOptions): McpHttpServe
       target.closeAllConnections()
     })
 
+  /** The status callers see: `stopped` from the moment `close` was called. */
+  const current = (): McpServerStatus => (closed ? STOPPED : status)
+
   const run = async (): Promise<McpServerStatus> => {
+    if (closed) return STOPPED
     try {
       const config = await options.config.load()
       token = config.token
@@ -185,7 +191,7 @@ export function createMcpHttpServer(options: McpHttpServerOptions): McpHttpServe
       }
       if (closed) {
         await stop(listening)
-        return status
+        return STOPPED
       }
       server = listening
       port = (listening.address() as AddressInfo).port
@@ -201,16 +207,16 @@ export function createMcpHttpServer(options: McpHttpServerOptions): McpHttpServe
       token = null
       status = { state: 'failed', error: messageOf(cause) }
     }
-    return status
+    return current()
   }
 
   return {
     start: () => {
       starting ??= run()
-      return starting
+      return closed ? starting.then(current) : starting
     },
 
-    status: () => status,
+    status: current,
 
     connection: () =>
       server !== null && port !== null && token !== null ? { url: urlFor(port), token } : null,
@@ -223,7 +229,7 @@ export function createMcpHttpServer(options: McpHttpServerOptions): McpHttpServe
         await options.config.save({ port: savedPort, token: next })
         // A failed or stopped server keeps refusing requests (no token).
         if (server !== null) token = next
-        return status
+        return current()
       }
       const result = tokenWrites.then(write, write)
       tokenWrites = result.catch(() => undefined)

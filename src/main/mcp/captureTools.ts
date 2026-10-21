@@ -1,0 +1,310 @@
+/**
+ * The MCP tools that read a project's browser without driving it:
+ *
+ * - `preview_screenshot`: a PNG of the viewport, the full page or one
+ *   element (`ref` or `selector`, as in the automation tools), returned
+ *   inline as MCP image content with its size, and optionally saved inside
+ *   the project's folder (`screenshots.ts` has the size caps and the path
+ *   rules). It runs through the project's automation session like the
+ *   other Playwright tools, so it never interleaves with them.
+ * - `preview_console`: the project's console log (`guestConsoles.ts`),
+ *   read with a cursor; it never touches the page or the debugger.
+ *
+ * Both resolve `projectId` like the other preview tools (default: the
+ * project dbrowser shows; its browser must be open).
+ */
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { Page } from 'playwright-core'
+import * as z from 'zod'
+
+import { MAX_MCP_PROJECT_ID_LENGTH } from '@shared/contracts/mcp'
+import type { AutomationSessions } from '../automation/automationSessions'
+import {
+  CONSOLE_LEVELS,
+  type ConsoleEntry,
+  type ConsoleRead,
+  type ConsoleReadOptions
+} from '../preview/consoleBuffer'
+import {
+  MAX_TOOL_TEXT_LENGTH,
+  automationErrorMessage,
+  decodeOptionalTarget,
+  resolveProjectId,
+  truncateText
+} from './automationToolInputs'
+import { describeTarget, locate } from './automationTools'
+import {
+  MAX_INLINE_SCREENSHOT_BYTES,
+  MAX_SCREENSHOT_SIDE,
+  ScreenshotSaveError,
+  fullPageClip,
+  pngSize,
+  saveScreenshot
+} from './screenshots'
+
+export interface CaptureToolDependencies {
+  /** The projects with an open browser. */
+  readonly openProjectIds: () => ReadonlyArray<string>
+  /** The project dbrowser shows, or `null`. */
+  readonly activeProjectId: () => string | null
+  /** The automation sessions main keeps for the whole app run. */
+  readonly sessions: Pick<AutomationSessions<Page>, 'run'>
+  /** The project's folder, or `null` for an unknown project. */
+  readonly projectRoot: (projectId: string) => Promise<string | null>
+  /** The projects' console logs. */
+  readonly consoles: {
+    readonly read: (projectId: string, options: ConsoleReadOptions) => ConsoleRead
+    readonly clear: (projectId: string) => void
+  }
+}
+
+/** A screenshot's own bound (full pages take longer than actions). */
+const SCREENSHOT_TIMEOUT_MS = 20_000
+const RUN_GRACE_MS = 5_000
+export const DEFAULT_CONSOLE_LIMIT = 100
+export const MAX_CONSOLE_LIMIT = 500
+
+const projectId = z
+  .string()
+  .min(1)
+  .max(MAX_MCP_PROJECT_ID_LENGTH)
+  .optional()
+  .describe('A dbrowser project id. Omit it for the project dbrowser currently shows.')
+
+function toolError(message: string): CallToolResult {
+  return { isError: true, content: [{ type: 'text', text: message }] }
+}
+
+interface Capture {
+  readonly bytes: Buffer
+  readonly label: string
+  /** Set when a full page was cut to the size cap. */
+  readonly cut: boolean
+}
+
+async function capture(
+  page: Page,
+  target: Parameters<typeof locate>[1] | null,
+  fullPage: boolean
+): Promise<Capture> {
+  const options = { type: 'png', scale: 'css', timeout: SCREENSHOT_TIMEOUT_MS } as const
+  if (target !== null) {
+    const bytes = await locate(page, target).screenshot(options)
+    return { bytes, label: describeTarget(target), cut: false }
+  }
+  if (!fullPage) {
+    return {
+      bytes: await page.screenshot({ ...options, fullPage: false }),
+      label: 'the viewport',
+      cut: false
+    }
+  }
+  // The size Playwright computes for a full page.
+  const size = await page.evaluate(() => {
+    const { body, documentElement: root } = document
+    const of = (
+      key:
+        | 'scrollWidth'
+        | 'offsetWidth'
+        | 'clientWidth'
+        | 'scrollHeight'
+        | 'offsetHeight'
+        | 'clientHeight'
+    ): number => Math.max(body?.[key] ?? 0, root[key])
+    return {
+      width: Math.max(of('scrollWidth'), of('offsetWidth'), of('clientWidth')),
+      height: Math.max(of('scrollHeight'), of('offsetHeight'), of('clientHeight'))
+    }
+  })
+  const clip = fullPageClip(size) ?? undefined
+  const bytes = await page.screenshot({ ...options, fullPage: true, clip })
+  return { bytes, label: 'the full page', cut: clip !== undefined }
+}
+
+/** Keeps the first entries whose text fits the tool's text budget. */
+export function fitConsoleRead(read: ConsoleRead, budget = MAX_TOOL_TEXT_LENGTH): ConsoleRead {
+  let used = 0
+  let kept = 0
+  for (const entry of read.entries) {
+    used += entry.text.length + entry.source.length + 64
+    if (used > budget && kept > 0) break
+    kept += 1
+  }
+  if (kept === read.entries.length) return read
+  const entries = read.entries.slice(0, kept)
+  return { ...read, entries, more: true, cursor: entries.at(-1)?.seq ?? read.cursor }
+}
+
+function formatEntry(entry: ConsoleEntry): string {
+  const time = new Date(entry.timestamp).toISOString()
+  const where = entry.source === '' ? '' : ` (${entry.source}:${entry.line})`
+  return `#${entry.seq} ${time} [${entry.level}] ${entry.text}${where}`
+}
+
+const consoleEntryOutput = z.object({
+  seq: z.number(),
+  level: z.enum(CONSOLE_LEVELS as [string, ...string[]]),
+  text: z.string(),
+  source: z.string(),
+  line: z.number(),
+  timestamp: z.number().describe('Milliseconds since the epoch.')
+})
+
+export function registerCaptureTools(server: McpServer, deps: CaptureToolDependencies): void {
+  server.registerTool(
+    'preview_screenshot',
+    {
+      title: 'Take a screenshot',
+      description:
+        "Takes a PNG of the project's page: the viewport, the full page (fullPage), or one " +
+        'element (ref from preview_snapshot, or selector). Returns the image with its size in ' +
+        `CSS pixels; a full page is cut to ${MAX_SCREENSHOT_SIDE} px per side, and an image ` +
+        `over ${MAX_INLINE_SCREENSHOT_BYTES / (1024 * 1024)} MB is only saved. savePath ` +
+        "(a .png path relative to the project's folder) also writes it there; an existing " +
+        'file is replaced only with overwrite.',
+      inputSchema: {
+        projectId,
+        fullPage: z.boolean().optional().describe('The whole scrollable page, not the viewport.'),
+        ref: z.string().min(1).max(64).optional().describe('An element ref from preview_snapshot.'),
+        selector: z.string().min(1).max(2_000).optional().describe('A Playwright selector.'),
+        savePath: z
+          .string()
+          .min(1)
+          .max(1_024)
+          .optional()
+          .describe("A .png path inside the project's folder, such as screenshots/home.png."),
+        overwrite: z.boolean().optional().describe('Replace an existing file at savePath.')
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    },
+    async (input) => {
+      const target = decodeOptionalTarget(input)
+      if (!target.ok) return toolError(target.error)
+      const fullPage = input.fullPage === true
+      if (fullPage && target.value !== null) {
+        return toolError('fullPage takes the whole page; leave it out for an element screenshot.')
+      }
+      const project = resolveProjectId(
+        input.projectId,
+        deps.activeProjectId(),
+        deps.openProjectIds()
+      )
+      if (!project.ok) return toolError(project.error)
+
+      let shot: Capture
+      try {
+        shot = await deps.sessions.run(
+          project.value,
+          (page) => capture(page, target.value, fullPage),
+          { timeoutMs: SCREENSHOT_TIMEOUT_MS + RUN_GRACE_MS }
+        )
+      } catch (cause) {
+        return toolError(automationErrorMessage(cause))
+      }
+      const size = pngSize(shot.bytes)
+      const lines = [
+        `Screenshot of ${shot.label}: ${size ? `${size.width}×${size.height}` : 'unknown size'} CSS pixels, ${shot.bytes.length} bytes.`
+      ]
+      if (shot.cut)
+        lines.push(`The page is larger; it was cut to ${MAX_SCREENSHOT_SIDE} px per side.`)
+
+      if (input.savePath !== undefined) {
+        const root = await deps.projectRoot(project.value)
+        if (root === null)
+          return toolError("The project's folder is unknown; savePath cannot be used.")
+        try {
+          const saved = await saveScreenshot({
+            root,
+            savePath: input.savePath,
+            bytes: shot.bytes,
+            overwrite: input.overwrite === true
+          })
+          lines.push(`Saved to ${saved}.`)
+        } catch (cause) {
+          if (cause instanceof ScreenshotSaveError) return toolError(cause.message)
+          return toolError(`Could not save the screenshot: ${automationErrorMessage(cause)}`)
+        }
+      }
+
+      if (shot.bytes.length > MAX_INLINE_SCREENSHOT_BYTES) {
+        lines.push(
+          'The image is too large to return inline; take the viewport or one element, or pass savePath.'
+        )
+        return { content: [{ type: 'text', text: lines.join('\n') }] }
+      }
+      return {
+        content: [
+          { type: 'text', text: lines.join('\n') },
+          { type: 'image', data: shot.bytes.toString('base64'), mimeType: 'image/png' }
+        ]
+      }
+    }
+  )
+
+  server.registerTool(
+    'preview_console',
+    {
+      title: 'Read the console',
+      description:
+        "Reads the console messages of the project's page, oldest first, including uncaught " +
+        'errors. Pass the returned cursor as since to read only newer ones. dbrowser keeps the ' +
+        'last 500 messages per project (since the browser opened, across navigations); dropped ' +
+        'reports older ones that did not fit. clear forgets the messages after reading them.',
+      inputSchema: {
+        projectId,
+        level: z
+          .enum(CONSOLE_LEVELS as [string, ...string[]])
+          .optional()
+          .describe('Only messages at or above this level (debug < info < warning < error).'),
+        since: z.number().int().min(0).optional().describe('A cursor from an earlier call.'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_CONSOLE_LIMIT)
+          .optional()
+          .describe(`At most this many messages (default ${DEFAULT_CONSOLE_LIMIT}).`),
+        clear: z.boolean().optional().describe('Forget the messages after reading them.')
+      },
+      outputSchema: {
+        projectId: z.string(),
+        entries: z.array(consoleEntryOutput),
+        cursor: z.number().describe('Pass as since to read newer messages.'),
+        more: z.boolean().describe('Whether more messages after cursor are waiting.'),
+        dropped: z.number().describe('Messages after since that the full buffer dropped.')
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    async (input) => {
+      const project = resolveProjectId(
+        input.projectId,
+        deps.activeProjectId(),
+        deps.openProjectIds()
+      )
+      if (!project.ok) return toolError(project.error)
+      const read = fitConsoleRead(
+        deps.consoles.read(project.value, {
+          since: input.since,
+          level: input.level as ConsoleReadOptions['level'],
+          limit: input.limit ?? DEFAULT_CONSOLE_LIMIT
+        })
+      )
+      if (input.clear) deps.consoles.clear(project.value)
+      const lines = read.entries.map(formatEntry)
+      if (lines.length === 0) lines.push('No console messages.')
+      if (read.dropped > 0) {
+        lines.unshift(`${read.dropped} earlier entries were dropped (the buffer was full).`)
+      }
+      lines.push(
+        read.more
+          ? `More messages wait: call again with since: ${read.cursor}.`
+          : `Cursor: ${read.cursor} (pass as since for newer messages).`
+      )
+      return {
+        content: [{ type: 'text', text: truncateText(lines.join('\n')) }],
+        structuredContent: { projectId: project.value, ...read, entries: [...read.entries] }
+      }
+    }
+  )
+}

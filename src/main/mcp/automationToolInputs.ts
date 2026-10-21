@@ -69,7 +69,7 @@ const ok = <T>(value: T): Decoded<T> => ({ ok: true, value })
 const fail = <T>(error: string): Decoded<T> => ({ ok: false, error })
 
 /** An optional element target: at most one of `ref` and `selector`. */
-function decodeOptionalTarget(input: TargetInput): Decoded<ElementTarget | null> {
+export function decodeOptionalTarget(input: TargetInput): Decoded<ElementTarget | null> {
   const { ref, selector } = input
   if (ref !== undefined && selector !== undefined) {
     return fail('Pass either ref or selector, not both.')
