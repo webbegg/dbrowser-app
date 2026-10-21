@@ -209,6 +209,8 @@ function DiffBody({
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [viewer, setViewer] = useState<CodeViewHandle<undefined, undefined> | null>(null)
+  /** A file picked before the viewer could scroll; it is scrolled to once the viewer is there. */
+  const [pendingReveal, setPendingReveal] = useState<string | null>(null)
 
   // One item per file; review threads and pending comments attach here as annotations.
   const items = useMemo<CodeViewDiffItem<undefined>[]>(
@@ -271,8 +273,15 @@ function DiffBody({
     if (file === undefined) return
     setSelectedPath(path)
     if (collapsedIds.has(file.id)) toggleFile(file.id)
-    viewer?.scrollTo({ type: 'item', id: file.id, align: 'start' })
+    if (viewer === null) setPendingReveal(file.id)
+    else viewer.scrollTo({ type: 'item', id: file.id, align: 'start' })
   }
+
+  useEffect(() => {
+    if (viewer === null || pendingReveal === null) return
+    viewer.scrollTo({ type: 'item', id: pendingReveal, align: 'start' })
+    setPendingReveal(null)
+  }, [pendingReveal, viewer])
 
   const options = useMemo(
     () => ({
@@ -411,7 +420,14 @@ export function PullRequestCodeTabView({
         </Notice>
       ) : null}
       {error ? <Notice>{error.message} Showing the last changes loaded.</Notice> : null}
-      <DiffBody diff={diff} layout={layout} treeOpen={treeOpen} number={number} />
+      {/* Folds, the selected file and the tree's folders belong to one pull request. */}
+      <DiffBody
+        key={JSON.stringify([diff.projectId, diff.repository, diff.number])}
+        diff={diff}
+        layout={layout}
+        treeOpen={treeOpen}
+        number={number}
+      />
     </div>
   )
 }
