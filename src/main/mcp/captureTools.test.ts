@@ -74,7 +74,8 @@ function setup(options: { projectRoot?: string | null } = {}): Setup {
     projectRoot: async () => (options.projectRoot === undefined ? root : options.projectRoot),
     consoles: {
       read: (_projectId, readOptions) => buffer.read(readOptions),
-      clear: () => buffer.clear()
+      clear: (_projectId, clearOptions) => buffer.clear(clearOptions),
+      newestSeq: () => buffer.newestSeq()
     }
   })
   return { harness, page, buffer }
@@ -196,7 +197,7 @@ describe('preview_console', () => {
     ).toEqual(['three'])
   })
 
-  it('filters by level, reports dropped entries and clears on request', async () => {
+  it('filters by level and reports dropped entries, without clearing', async () => {
     const { harness, buffer } = setup()
     for (const text of ['1', '2', '3', '4', '5', '6', '7']) log(buffer, text, 'error')
     log(buffer, 'quiet')
@@ -206,12 +207,52 @@ describe('preview_console', () => {
       (errors.structuredContent as { entries: Array<{ text: string }> }).entries.map((e) => e.text)
     ).toEqual(['4', '5', '6', '7'])
     expect(resultText(errors)).toMatch(/3 earlier entries were dropped/)
-    const after = await harness.call('preview_console')
-    expect(after.structuredContent).toMatchObject({ entries: [], cursor: 8 })
+    // Reading never deletes, whatever the input says.
+    const again = await harness.call('preview_console', { level: 'error' })
+    expect((again.structuredContent as { entries: unknown[] }).entries).toHaveLength(4)
+  })
+
+  it('is read-only, and clearing is its own destructive tool', () => {
+    const { harness } = setup()
+    expect(harness.config('preview_console')?.annotations).toMatchObject({ readOnlyHint: true })
+    expect(harness.config('preview_console')?.inputSchema).not.toHaveProperty('clear')
+    expect(harness.config('preview_console_clear')?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true
+    })
+  })
+
+  it('clears only up to the given sequence, at or above the given level', async () => {
+    const { harness, buffer } = setup()
+    log(buffer, 'read error', 'error')
+    log(buffer, 'skipped info')
+    log(buffer, 'unread error', 'error')
+    const read = await harness.call('preview_console', { level: 'error', limit: 1 })
+    expect(read.structuredContent).toMatchObject({ cursor: 1, more: true })
+    const cleared = await harness.call('preview_console_clear', { through: 1, level: 'error' })
+    expect(cleared.isError).toBeUndefined()
+    expect(cleared.structuredContent).toMatchObject({ projectId: 'project-1', cleared: 1 })
+    const rest = await harness.call('preview_console')
+    expect(
+      (rest.structuredContent as { entries: Array<{ text: string }> }).entries.map((e) => e.text)
+    ).toEqual(['skipped info', 'unread error'])
+  })
+
+  it('refuses to clear past the newest message', async () => {
+    const { harness, buffer } = setup()
+    log(buffer, 'one')
+    const result = await harness.call('preview_console_clear', { through: 5 })
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toMatch(/newest message \(#1\)/)
+    expect(buffer.read({}).entries).toHaveLength(1)
   })
 
   it('refuses an unknown project', async () => {
     const { harness } = setup()
     expect((await harness.call('preview_console', { projectId: 'other' })).isError).toBe(true)
+    expect(
+      (await harness.call('preview_console_clear', { projectId: 'other', through: 1 })).isError
+    ).toBe(true)
   })
 })

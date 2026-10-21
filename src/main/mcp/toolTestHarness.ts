@@ -15,13 +15,22 @@ export interface ToolHarness {
   call(name: string, input?: Record<string, unknown>): Promise<CallToolResult>
   /** The registered tool names, in registration order. */
   names(): string[]
+  /** The config a tool was registered with (title, schemas, annotations). */
+  config(name: string): ToolConfig | undefined
+}
+
+export interface ToolConfig {
+  readonly annotations?: Record<string, unknown>
+  readonly inputSchema?: Record<string, unknown>
 }
 
 export function createToolHarness(): ToolHarness {
   const handlers = new Map<string, Handler>()
+  const configs = new Map<string, ToolConfig>()
   const server = {
-    registerTool: (name: string, _config: unknown, handler: Handler) => {
+    registerTool: (name: string, config: ToolConfig, handler: Handler) => {
       handlers.set(name, handler)
+      configs.set(name, config)
     }
   } as unknown as McpServer
   return {
@@ -31,7 +40,8 @@ export function createToolHarness(): ToolHarness {
       if (!handler) throw new Error(`No tool ${name} was registered.`)
       return handler(input)
     },
-    names: () => [...handlers.keys()]
+    names: () => [...handlers.keys()],
+    config: (name) => configs.get(name)
   }
 }
 

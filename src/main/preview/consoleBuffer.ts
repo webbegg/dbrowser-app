@@ -8,6 +8,13 @@
  * and a read reports how many entries after its cursor were dropped that
  * way (cleared entries are not counted). Text and source are cut to a
  * bounded length so one huge message cannot hold much memory.
+ *
+ * Clearing is explicit and bounded: `clear({ through, level })` forgets only
+ * the entries numbered up to `through` at or above `level`, so entries
+ * logged after a reader's last read and entries its level filter skipped
+ * stay. A clear of every level also forgets the drops up to `through` (the
+ * reader handled that range). `clear()` without a bound forgets everything,
+ * drops included (a replaced guest).
  */
 
 export type ConsoleLevel = 'debug' | 'info' | 'warning' | 'error'
@@ -20,6 +27,18 @@ export const DEFAULT_CONSOLE_CAPACITY = 500
 /** The longest message text kept, in characters. */
 export const DEFAULT_CONSOLE_TEXT_LENGTH = 4_000
 const MAX_SOURCE_LENGTH = 2_000
+/**
+ * How many separate runs of dropped sequence numbers are remembered. Runs
+ * split only where entries were cleared in between; past the cap the two
+ * oldest runs merge, so only a cursor older than that many clears can see
+ * cleared entries counted as dropped.
+ */
+const MAX_DROPPED_RUNS = 64
+
+/** The severity rank of `level` (0 for `debug`). */
+export function consoleLevelRank(level: ConsoleLevel): number {
+  return CONSOLE_LEVELS.indexOf(level)
+}
 
 export interface ConsoleMessageInput {
   readonly level: ConsoleLevel
@@ -54,11 +73,23 @@ export interface ConsoleRead {
   readonly dropped: number
 }
 
+export interface ConsoleClearOptions {
+  /** Only entries numbered up to and including this one. */
+  readonly through: number
+  /** Only entries at or above this level; all levels by default. */
+  readonly level?: ConsoleLevel
+}
+
 export interface ConsoleBuffer {
   push(message: ConsoleMessageInput): void
   read(options: ConsoleReadOptions): ConsoleRead
-  /** Forgets every entry; numbering continues. */
-  clear(): void
+  /**
+   * Forgets the entries `options` names, or every entry without options;
+   * numbering continues. Resolves with how many entries were forgotten.
+   */
+  clear(options?: ConsoleClearOptions): number
+  /** The newest sequence number handed out (0 before the first entry). */
+  newestSeq(): number
 }
 
 export interface ConsoleBufferOptions {
@@ -76,8 +107,35 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
   const maxTextLength = options.maxTextLength ?? DEFAULT_CONSOLE_TEXT_LENGTH
   let entries: ConsoleEntry[] = []
   let lastSeq = 0
-  /** Every entry up to here was cleared, not dropped. */
-  let clearedThrough = 0
+  /** Runs of sequence numbers dropped for capacity, oldest first, as `[from, to]`. */
+  const droppedRuns: Array<[number, number]> = []
+
+  const recordDropped = (seq: number): void => {
+    const last = droppedRuns.at(-1)
+    // Contiguous unless something between them was cleared.
+    if (last && last[1] === seq - 1) {
+      last[1] = seq
+      return
+    }
+    droppedRuns.push([seq, seq])
+    if (droppedRuns.length > MAX_DROPPED_RUNS) {
+      const [first, second] = droppedRuns.splice(0, 2) as [[number, number], [number, number]]
+      droppedRuns.unshift([first[0], second[1]])
+    }
+  }
+
+  /** A clear of every level up to `through` also settles the drops before it. */
+  const forgetDroppedThrough = (through: number): void => {
+    while (droppedRuns[0] !== undefined && droppedRuns[0][1] <= through) droppedRuns.shift()
+    const first = droppedRuns[0]
+    if (first !== undefined && first[0] <= through) first[0] = through + 1
+  }
+
+  const droppedAfter = (since: number): number =>
+    droppedRuns.reduce(
+      (count, [from, to]) => count + Math.max(0, to - Math.max(from - 1, since)),
+      0
+    )
 
   return {
     push: (message) => {
@@ -90,27 +148,39 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
         line: message.line,
         timestamp: message.timestamp
       })
-      if (entries.length > capacity) entries = entries.slice(entries.length - capacity)
+      while (entries.length > capacity) {
+        const oldest = entries.shift()
+        if (oldest) recordDropped(oldest.seq)
+      }
     },
 
     read: ({ since = 0, level, limit }) => {
-      const minimum = level === undefined ? 0 : CONSOLE_LEVELS.indexOf(level)
+      const minimum = level === undefined ? 0 : consoleLevelRank(level)
       const after = entries.filter((entry) => entry.seq > since)
-      const matching = after.filter((entry) => CONSOLE_LEVELS.indexOf(entry.level) >= minimum)
+      const matching = after.filter((entry) => consoleLevelRank(entry.level) >= minimum)
       const max = limit === undefined ? matching.length : Math.max(0, limit)
       const returned = matching.slice(0, max)
       const more = matching.length > returned.length
       // Without `more`, every entry up to the newest was returned, skipped or cleared.
       const cursor = more ? (returned.at(-1)?.seq ?? since) : Math.max(since, lastSeq)
-      const oldest = entries[0]?.seq
-      const dropped =
-        oldest === undefined ? 0 : Math.max(0, oldest - 1 - Math.max(since, clearedThrough))
-      return { entries: returned, cursor, more, dropped }
+      return { entries: returned, cursor, more, dropped: droppedAfter(since) }
     },
 
-    clear: () => {
-      entries = []
-      clearedThrough = lastSeq
-    }
+    clear: (clearOptions) => {
+      const before = entries.length
+      if (clearOptions === undefined) {
+        entries = []
+        droppedRuns.length = 0
+        return before
+      }
+      if (clearOptions.level === undefined) forgetDroppedThrough(clearOptions.through)
+      const minimum = clearOptions.level === undefined ? 0 : consoleLevelRank(clearOptions.level)
+      entries = entries.filter(
+        (entry) => entry.seq > clearOptions.through || consoleLevelRank(entry.level) < minimum
+      )
+      return before - entries.length
+    },
+
+    newestSeq: () => lastSeq
   }
 }

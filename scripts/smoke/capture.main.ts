@@ -16,7 +16,8 @@
  *    path elsewhere, a symlinked folder that leads out, an existing file);
  * 3. `preview_console`: messages of every level and uncaught errors, a
  *    level filter, cursor paging, the dropped count once the 500-entry log
- *    overflows, `clear`, and a log emptied when the guest is replaced.
+ *    overflows, `preview_console_clear` bounded by sequence and level, and
+ *    a log emptied when the guest is replaced.
  *
  * Prints one `ok`/`FAIL` line per check and exits non-zero on a failure.
  */
@@ -244,7 +245,14 @@ async function run(): Promise<void> {
     const names = new Set(tools.map((tool) => tool.name))
     check(
       'capture tools are listed',
-      names.has('preview_screenshot') && names.has('preview_console')
+      names.has('preview_screenshot') &&
+        names.has('preview_console') &&
+        names.has('preview_console_clear')
+    )
+    check(
+      'preview_console_clear is marked destructive',
+      tools.find((tool) => tool.name === 'preview_console_clear')?.annotations?.destructiveHint ===
+        true
     )
     check(
       'preview_console is read-only',
@@ -371,11 +379,43 @@ async function run(): Promise<void> {
       flood.text.split('\n')[1]
     )
 
-    const cleared = await call('preview_console', { clear: true, limit: 1 })
+    const firstPage = await call('preview_console', { limit: 1 })
+    const firstCursor = firstPage.structured?.['cursor'] as number
+    const partial = await call('preview_console_clear', { through: firstCursor })
+    const afterPartial = (await call('preview_console')).structured?.['entries'] as ConsoleEntry[]
+    check(
+      'clear forgets only what was read',
+      !partial.isError &&
+        partial.structured?.['cleared'] === 1 &&
+        afterPartial.length > 0 &&
+        afterPartial.every((entry) => entry.seq > firstCursor),
+      partial.text
+    )
+    await call('preview_evaluate', {
+      expression: "() => { console.warn('skipped warning'); console.error('handled error') }"
+    })
+    await until(() => false, 200)
+    const errorsRead = await call('preview_console', { level: 'error', since: firstCursor })
+    await call('preview_console_clear', {
+      through: errorsRead.structured?.['cursor'] as number,
+      level: 'error'
+    })
+    const afterLevelClear = (await call('preview_console')).structured?.[
+      'entries'
+    ] as ConsoleEntry[]
+    check(
+      'a level-filtered clear keeps the messages the read skipped',
+      afterLevelClear.some((entry) => entry.text === 'skipped warning') &&
+        !afterLevelClear.some((entry) => entry.text === 'handled error'),
+      afterLevelClear.map((entry) => entry.text).join(' | ')
+    )
+    const newest = (await call('preview_console')).structured?.['cursor'] as number
+    const refused = await call('preview_console_clear', { through: newest + 10 })
+    await call('preview_console_clear', { through: newest })
     const afterClear = await call('preview_console')
     check(
-      'clear empties the log',
-      !cleared.isError &&
+      'clear through the cursor empties the log; past the newest is refused',
+      refused.isError === true &&
         ((afterClear.structured?.['entries'] ?? []) as ConsoleEntry[]).length === 0,
       afterClear.text
     )

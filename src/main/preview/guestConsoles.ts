@@ -19,6 +19,7 @@ import type { WebContents } from 'electron'
 import {
   createConsoleBuffer,
   type ConsoleBuffer,
+  type ConsoleClearOptions,
   type ConsoleLevel,
   type ConsoleRead,
   type ConsoleReadOptions
@@ -36,7 +37,10 @@ export interface GuestConsoles {
   /** Follows the project's current guest; call on every guest change. */
   guestChanged(projectId: string): void
   read(projectId: string, options: ConsoleReadOptions): ConsoleRead
-  clear(projectId: string): void
+  /** Forgets the project's entries `options` names (`ConsoleBuffer.clear`); how many. */
+  clear(projectId: string, options: ConsoleClearOptions): number
+  /** The newest sequence number of the project's log (0 when empty or unknown). */
+  newestSeq(projectId: string): number
   /** Stops listening to every guest. */
   dispose(): void
 }
@@ -108,7 +112,9 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
     read: (projectId, readOptions) =>
       projects.get(projectId)?.buffer.read(readOptions) ?? EMPTY_READ,
 
-    clear: (projectId) => projects.get(projectId)?.buffer.clear(),
+    clear: (projectId, clearOptions) => projects.get(projectId)?.buffer.clear(clearOptions) ?? 0,
+
+    newestSeq: (projectId) => projects.get(projectId)?.buffer.newestSeq() ?? 0,
 
     dispose: () => {
       for (const project of projects.values()) project.detach()
