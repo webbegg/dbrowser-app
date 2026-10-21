@@ -122,12 +122,42 @@ describe('createElementPicks', () => {
     )
   })
 
-  it('fails clearly when the page never starts the picker', async () => {
+  it('fails clearly when the page never starts the picker, reporting it once', async () => {
     const { picks, guest, events } = setup()
     await expect(picks.start(PROJECT)).rejects.toMatchObject({ code: 'NO_PICKER' })
     expect(picks.isPicking(PROJECT)).toBe(false)
     expect(guest.sent.at(-1)?.[0]).toBe(GUEST_PICK_CHANNELS.cancel)
-    expect(events.at(-1)).toMatchObject({ status: 'cancelled' })
+    // The rejected start carries the message; the event only clears the toggle.
+    expect(events).toEqual([
+      { projectId: PROJECT, status: 'picking' },
+      { projectId: PROJECT, status: 'cancelled', reason: null }
+    ])
+  })
+
+  it('fails with NO_PICKER when the picker cannot run, reporting it once', async () => {
+    const { picks, guest, events } = setup()
+    const start = picks.start(PROJECT)
+    guest.reply({ activationId: guest.activationId(), kind: 'failed' })
+    await expect(start).rejects.toMatchObject({
+      code: 'NO_PICKER',
+      message: 'The picker could not run on this page.'
+    })
+    expect(picks.isPicking(PROJECT)).toBe(false)
+    expect(events).toEqual([
+      { projectId: PROJECT, status: 'picking' },
+      { projectId: PROJECT, status: 'cancelled', reason: null }
+    ])
+  })
+
+  it('gives the reason when the picker fails after it was up', async () => {
+    const { picks, guest, events } = await started()
+    guest.reply({ activationId: guest.activationId(), kind: 'failed' })
+    expect(picks.isPicking(PROJECT)).toBe(false)
+    expect(events.at(-1)).toEqual({
+      projectId: PROJECT,
+      status: 'cancelled',
+      reason: 'The picker could not run on this page.'
+    })
   })
 
   it('stores a pick with the guest URL, copies it and reports it', async () => {
