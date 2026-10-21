@@ -11,6 +11,7 @@ import {
   ipcMain,
   nativeTheme
 } from 'electron'
+import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
@@ -43,6 +44,7 @@ import { createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createGuestConsoles } from './preview/guestConsoles'
 import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
+import { resolveGuestPreload } from './preview/guestPreload'
 import { createLocalServerDiscovery } from './preview/localServerDiscovery'
 import {
   createPortScanner,
@@ -122,8 +124,12 @@ syncPreviewPartitions({
   subscribe: (listener) => projectService.subscribe(listener),
   partitions: previewPartitions
 })
+// Every guest gets main's own sandboxed preload (element pick), whatever
+// the renderer asked for.
+const guestPreload = resolveGuestPreload(__dirname, existsSync)
 const webviewSecurity = createWebviewSecurity({
   isKnownPartition: (partition) => previewPartitions.has(partition),
+  guestPreload,
   openExternal: (url) => shell.openExternal(url),
   sessionFor: (partition) => session.fromPartition(partition)
 })

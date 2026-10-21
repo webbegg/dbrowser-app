@@ -142,6 +142,20 @@ describe('hardenGuestWebPreferences', () => {
     expect('preload' in webPreferences).toBe(false)
     expect('preloadURL' in webPreferences).toBe(false)
   })
+
+  it("replaces any renderer-supplied preload with main's guest preload", () => {
+    const webPreferences: GuestWebPreferences = {
+      contextIsolation: false,
+      sandbox: false,
+      preload: '/evil/preload.js',
+      preloadURL: 'file:///evil/preload.js'
+    }
+    hardenGuestWebPreferences(webPreferences, '/app/out/preload/guest.js')
+    expect(webPreferences.preload).toBe('/app/out/preload/guest.js')
+    expect('preloadURL' in webPreferences).toBe(false)
+    expect(webPreferences.sandbox).toBe(true)
+    expect(webPreferences.contextIsolation).toBe(true)
+  })
 })
 
 describe('guestWindowOpenAction', () => {
@@ -305,6 +319,7 @@ function setup(): {
   const warn = vi.fn()
   const security = createWebviewSecurity({
     isKnownPartition: (partition) => partitions.has(partition),
+    guestPreload: '/app/out/preload/guest.js',
     openExternal,
     sessionFor,
     warn
@@ -325,7 +340,7 @@ describe('createWebviewSecurity', () => {
       expect(event.defaultPrevented).toBe(false)
       expect(webPreferences.nodeIntegration).toBe(false)
       expect(webPreferences.sandbox).toBe(true)
-      expect('preload' in webPreferences).toBe(false)
+      expect(webPreferences.preload).toBe('/app/out/preload/guest.js')
     }
     const session = sessions.get(partition)
     expect(sessions.size).toBe(1)
