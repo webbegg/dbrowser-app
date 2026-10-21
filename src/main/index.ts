@@ -79,6 +79,7 @@ import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRep
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
 import { createQuitGuard } from './terminal/quitGuard'
+import { dbrowserAgentEnv } from './terminal/terminalEnv'
 import { createTerminalService } from './terminal/terminalService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
@@ -338,6 +339,9 @@ const terminalService = createTerminalService({
   // dev server alike) and applied over everything else. Vite never
   // overwrites a variable already set, so they win over `.env*` files.
   extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
+  // An agent started in a project's shell finds dbrowser's MCP server (URL,
+  // the terminal's project, and the token Codex reads by variable name).
+  agentEnv: (projectId) => dbrowserAgentEnv(mcpServer.connection(), projectId),
   // Every window follows every terminal, like the other pushes.
   emit: (event) => {
     for (const window of BrowserWindow.getAllWindows()) {

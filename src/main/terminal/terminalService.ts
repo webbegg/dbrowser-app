@@ -75,6 +75,13 @@ export interface TerminalServiceOptions {
   readonly extraEnv?: (
     projectId: string
   ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>
+  /**
+   * dbrowser's own variables for an agent started in a project's shell
+   * (`dbrowserAgentEnv`), read at each spawn and applied last. Only
+   * interactive project shells get them, not command sessions (dev servers)
+   * or setup shells.
+   */
+  readonly agentEnv?: (projectId: string) => Readonly<Record<string, string>>
   readonly now?: () => Date
   readonly createId?: () => string
   /** How long a signalled shell gets before the next step (SIGKILL, then giving up). */
@@ -378,7 +385,10 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     const project = await resolveProject(input.projectId)
     if (!project) throw new Error('Project not found')
     await ready
-    const extraEnv = (await options.extraEnv?.(input.projectId)) ?? {}
+    const extraEnv = {
+      ...((await options.extraEnv?.(input.projectId)) ?? {}),
+      ...options.agentEnv?.(input.projectId)
+    }
     if (disposed) throw new Error('Terminals are shutting down.')
     const env = baseEnv()
     const shell = resolveTerminalShell({
