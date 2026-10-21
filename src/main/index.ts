@@ -15,6 +15,8 @@ import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
+import { createCdpEndpoint } from './automation/cdpEndpoint'
+import { createDebuggerLeases } from './automation/debuggerLease'
 import { createDevServerService } from './devServer/devServerService'
 import { httpProbe } from './devServer/probe'
 import { inspectProject } from './devServer/project'
@@ -123,6 +125,15 @@ const previewService = createPreviewService({
   platform: process.platform,
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS
 })
+
+// Agent automation: a project's guest is driven over CDP through a loopback
+// WebSocket (`cdpEndpoint.url(projectId)`, main only). The debugger attaches
+// for the first CDP client and detaches after the last; a replaced, closed
+// or removed guest ends its lease.
+const cdpEndpoint = createCdpEndpoint({
+  leases: createDebuggerLeases({ guestFor: (projectId) => previewService.guestFor(projectId) })
+})
+previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
 
 // Local servers: loopback HTTP servers the user started elsewhere (their own
 // terminal or agent), scanned only while a window offers them. Ports held by
@@ -374,10 +385,11 @@ app.on('window-all-closed', () => {
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
-// Local server polling stops too.
+// Local server polling stops too, and agent CDP clients are disconnected.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
+  void cdpEndpoint.close()
 })
 
 // Shells and dev servers would outlive the app too. Quitting waits for them:
