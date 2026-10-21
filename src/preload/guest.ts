@@ -11,26 +11,13 @@
  * keys are visible, listens for the picker's `postMessage`s tagged with a
  * fresh nonce, decodes them as untrusted page data, and sends main one
  * result for the activation main named. A cancel from main removes the
- * picker; a new start replaces the current one.
+ * picker; a new start replaces the current one. The state machine is
+ * `guestPickController.ts`; this file wires it to Electron and the window.
  */
 import { ipcRenderer, webFrame } from 'electron'
 
-import {
-  GUEST_PICK_CHANNELS,
-  PICKER_STOP_SOURCE,
-  decodeGuestPickStart,
-  decodePickerMessage,
-  type GuestPickMessage
-} from '@shared/contracts/pick'
-import { pickerScript } from './guestPicker'
-
-interface Activation {
-  readonly activationId: string
-  readonly nonce: string
-  readonly onMessage: (event: MessageEvent) => void
-}
-
-let active: Activation | null = null
+import { GUEST_PICK_CHANNELS, decodeGuestPickStart } from '@shared/contracts/pick'
+import { createGuestPickController } from './guestPickController'
 
 function randomNonce(): string {
   const bytes = new Uint8Array(16)
@@ -38,55 +25,19 @@ function randomNonce(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function send(message: GuestPickMessage): void {
-  ipcRenderer.send(GUEST_PICK_CHANNELS.result, message)
-}
-
-/** Stops listening for the activation; asks the page's picker to go when `removePicker`. */
-function finish(activation: Activation, removePicker: boolean): void {
-  window.removeEventListener('message', activation.onMessage)
-  if (active === activation) active = null
-  if (removePicker) {
-    window.postMessage({ source: PICKER_STOP_SOURCE, nonce: activation.nonce }, '*')
-  }
-}
-
-function start(activationId: string): void {
-  if (active) finish(active, true)
-  const nonce = randomNonce()
-  const activation: Activation = {
-    activationId,
-    nonce,
-    onMessage: (event) => {
-      if (event.source !== window || active !== activation) return
-      const message = decodePickerMessage(event.data, nonce)
-      if (!message) return
-      if (message.kind === 'ready') {
-        send({ activationId, kind: 'ready' })
-        return
-      }
-      finish(activation, false)
-      send(
-        message.kind === 'picked'
-          ? { activationId, kind: 'picked', element: message.element }
-          : { activationId, kind: 'cancelled' }
-      )
-    }
-  }
-  active = activation
-  window.addEventListener('message', activation.onMessage)
-  webFrame.executeJavaScript(pickerScript(nonce)).catch(() => {
-    if (active !== activation) return
-    finish(activation, true)
-    send({ activationId, kind: 'failed' })
-  })
-}
+const picks = createGuestPickController({
+  send: (message) => ipcRenderer.send(GUEST_PICK_CHANNELS.result, message),
+  runInPage: (script) => webFrame.executeJavaScript(script),
+  addMessageListener: (listener) => window.addEventListener('message', listener),
+  removeMessageListener: (listener) => window.removeEventListener('message', listener),
+  postToPage: (message) => window.postMessage(message, '*'),
+  isFromPage: (event) => event.source === window,
+  randomNonce
+})
 
 ipcRenderer.on(GUEST_PICK_CHANNELS.start, (_event, input: unknown) => {
   const decoded = decodeGuestPickStart(input)
-  if (decoded) start(decoded.activationId)
+  if (decoded) picks.start(decoded.activationId)
 })
 
-ipcRenderer.on(GUEST_PICK_CHANNELS.cancel, () => {
-  if (active) finish(active, true)
-})
+ipcRenderer.on(GUEST_PICK_CHANNELS.cancel, () => picks.cancel())
