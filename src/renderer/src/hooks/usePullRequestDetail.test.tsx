@@ -263,4 +263,41 @@ describe('usePullRequestDetail', () => {
     })
     expect(bridge.calls[1]?.input).toEqual({ ...A, refresh: true })
   })
+
+  it('keeps the pull request on screen when older reads answer after it', async () => {
+    const held = new Map<number, (response: PullRequestDetailResponse) => void>()
+    const calls: PullRequestDetailInput[] = []
+    const store = createPullRequestDetailStore(() => ({
+      getPullRequestDetail: (input) =>
+        new Promise((resolve) => {
+          calls.push(input)
+          if (input.number === 21) resolve(ok(input))
+          else held.set(input.number, resolve)
+        })
+    }))
+    for (let number = 1; number <= 21; number++) await renderWith(store, { ...A, number })
+    await settle()
+    expect(latest?.detail?.number).toBe(21)
+    for (let number = 1; number < 21; number++) {
+      await act(async () => held.get(number)?.(ok({ ...A, number })))
+    }
+    await settle()
+    expect(latest).toMatchObject({ loading: false, error: null })
+    expect(latest?.detail?.number).toBe(21)
+    expect(calls).toHaveLength(21)
+  })
+
+  it('reads the pull request on screen again when its entry goes missing', async () => {
+    const bridge = deferredBridge()
+    const store = createPullRequestDetailStore(() => bridge)
+    await renderWith(store, A)
+    await act(async () => bridge.calls[0]?.resolve(ok(A)))
+    await settle()
+    await act(async () => store.setState({ entries: {} }))
+    expect(latest).toMatchObject({ loading: true, detail: null })
+    expect(bridge.calls).toHaveLength(2)
+    await act(async () => bridge.calls[1]?.resolve(ok(A)))
+    await settle()
+    expect(latest?.detail?.number).toBe(1)
+  })
 })

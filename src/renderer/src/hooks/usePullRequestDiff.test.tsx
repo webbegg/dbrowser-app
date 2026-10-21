@@ -256,4 +256,41 @@ describe('usePullRequestDiff', () => {
     })
     expect(bridge.calls[1]?.input).toEqual({ ...A, refresh: true })
   })
+
+  it('keeps the pull request on screen when older reads answer after it', async () => {
+    const held = new Map<number, (response: PullRequestDiffResponse) => void>()
+    const calls: PullRequestDiffInput[] = []
+    const store = createPullRequestDiffStore(() => ({
+      getPullRequestDiff: (input) =>
+        new Promise((resolve) => {
+          calls.push(input)
+          if (input.number === 5) resolve(ok(input))
+          else held.set(input.number, resolve)
+        })
+    }))
+    for (let number = 1; number <= 5; number++) await renderWith(store, { ...A, number })
+    await settle()
+    expect(latest?.diff?.number).toBe(5)
+    for (let number = 1; number < 5; number++) {
+      await act(async () => held.get(number)?.(ok({ ...A, number })))
+    }
+    await settle()
+    expect(latest).toMatchObject({ loading: false, error: null })
+    expect(latest?.diff?.number).toBe(5)
+    expect(calls).toHaveLength(5)
+  })
+
+  it('reads the pull request on screen again when its entry goes missing', async () => {
+    const bridge = deferredBridge()
+    const store = createPullRequestDiffStore(() => bridge)
+    await renderWith(store, A)
+    await act(async () => bridge.calls[0]?.resolve(ok(A)))
+    await settle()
+    await act(async () => store.setState({ entries: {} }))
+    expect(latest).toMatchObject({ loading: true, diff: null })
+    expect(bridge.calls).toHaveLength(2)
+    await act(async () => bridge.calls[1]?.resolve(ok(A)))
+    await settle()
+    expect(latest?.diff?.number).toBe(1)
+  })
 })
