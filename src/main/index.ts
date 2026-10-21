@@ -6,8 +6,13 @@ import {
   shell,
   webContents,
   BrowserWindow,
+  ClipboardItem,
+  clipboard,
+  ipcMain,
   nativeTheme
 } from 'electron'
+import { randomBytes } from 'crypto'
+import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
@@ -15,18 +20,35 @@ import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
+import { createAutomationSessions } from './automation/automationSessions'
+import { createCdpEndpoint } from './automation/cdpEndpoint'
+import { createDebuggerLeases } from './automation/debuggerLease'
+import { createPlaywrightConnector } from './automation/playwrightConnection'
 import { createDevServerService } from './devServer/devServerService'
 import { httpProbe } from './devServer/probe'
 import { inspectProject } from './devServer/project'
 import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trustStore'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createAppSenders, createTrustedIpc } from './ipc/trustedIpc'
+import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
+import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
+import { registerAutomationTools } from './mcp/automationTools'
+import { registerCaptureTools } from './mcp/captureTools'
+import { registerPickTools } from './mcp/pickTools'
+import { createAgentRegistrations } from './mcp/agentRegistration'
+import { createMcpHttpServer } from './mcp/mcpHttpServer'
+import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createElementPicks } from './preview/elementPick'
+import { createGuestConsoles } from './preview/guestConsoles'
+import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
+import { resolveGuestPreload } from './preview/guestPreload'
 import { createLocalServerDiscovery } from './preview/localServerDiscovery'
 import {
   createPortScanner,
@@ -58,6 +80,7 @@ import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRep
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
 import { createQuitGuard } from './terminal/quitGuard'
+import { dbrowserAgentEnv } from './terminal/terminalEnv'
 import { createTerminalService } from './terminal/terminalService'
 import { getMainWindowChromeOptions, getWindowAppearance } from './window/windowChrome'
 import { browseWorkspaceEntries } from './workspace/workspaceEntries'
@@ -85,8 +108,17 @@ const projectService = createProjectService({
     await terminalService.closeProject(projectId)
     await projectEnvService.removeProject(projectId)
     previewService.removeProject(projectId)
+    elementPicks.removeProject(projectId)
     await webviewSecurity.clearProject(projectId)
   }
+})
+
+// IPC: every handler runs only for dbrowser's own windows (their main frame,
+// on the app's renderer); each window registers here when it is created.
+const appSenders = createAppSenders()
+const trustedIpc = createTrustedIpc({
+  ipcMain,
+  isTrusted: (event) => appSenders.isTrusted(event)
 })
 
 // The embedded browser: only the current projects' preview partitions may
@@ -98,8 +130,12 @@ syncPreviewPartitions({
   subscribe: (listener) => projectService.subscribe(listener),
   partitions: previewPartitions
 })
+// Every guest gets main's own sandboxed preload (element pick), whatever
+// the renderer asked for.
+const guestPreload = resolveGuestPreload(__dirname, existsSync)
 const webviewSecurity = createWebviewSecurity({
   isKnownPartition: (partition) => previewPartitions.has(partition),
+  guestPreload,
   openExternal: (url) => shell.openExternal(url),
   sessionFor: (partition) => session.fromPartition(partition)
 })
@@ -122,6 +158,111 @@ const previewService = createPreviewService({
   },
   platform: process.platform,
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS
+})
+
+// Agent automation: a project's guest is driven over CDP through a loopback
+// WebSocket (`cdpEndpoint.url(projectId)`, main only). The debugger attaches
+// for the first CDP client and detaches after the last; a replaced, closed
+// or removed guest ends its lease.
+const cdpEndpoint = createCdpEndpoint({
+  leases: createDebuggerLeases({ guestFor: (projectId) => previewService.guestFor(projectId) })
+})
+previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
+
+// Each project's console log, for `preview_console`: read from the guest's
+// `console-message` events (never the debugger) and cleared when the guest
+// is replaced.
+const guestConsoles = createGuestConsoles({
+  guestFor: (projectId) => previewService.guestFor(projectId)
+})
+previewService.onGuestChange((projectId) => guestConsoles.guestChanged(projectId))
+
+// The browser menu's "Copy screenshot": `capturePage`, not the debugger, so
+// it works while DevTools are open and never starts a lease.
+const copyPreviewScreenshot = createScreenshotCopier({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  writeImage: (image) =>
+    clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())]) })])
+})
+
+// Element pick from the browser toolbar: main starts the guest preload's
+// picker, decodes what the page sends back, keeps the latest pick per
+// project for `preview_picked_element`, copies a description to the
+// clipboard, and tells the windows (toolbar state and toast).
+const elementPicks = createElementPicks({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  available: guestPreload !== null,
+  copyText: (text) => clipboard.writeText(text),
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewPickEvent, event)
+    }
+  },
+  newActivationId: () => randomBytes(16).toString('hex')
+})
+previewService.onGuestChange((projectId) => elementPicks.guestChanged(projectId))
+
+// The MCP automation tools drive a project's page with Playwright over that
+// endpoint: one session per project, connected on the first tool call,
+// closed after a minute without calls. Windows hear which projects are
+// driven (ids only) for the titlebar indicator, on every change and after
+// every page load.
+const automationSessions = createAutomationSessions({
+  connect: createPlaywrightConnector({
+    url: (projectId) => cdpEndpoint.url(projectId),
+    actionTimeoutMs: DEFAULT_ACTION_TIMEOUT_MS
+  }),
+  onDrivingChange: (projectIds) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.mcpDrivingChanged, { projectIds })
+    }
+  }
+})
+
+// dbrowser's MCP server for coding agents (`http://127.0.0.1:<port>/mcp`,
+// bearer token), started once the app is ready. Its port and token persist
+// in userData; tools reach the projects' open browsers and default to the
+// project the window reports on screen.
+let activeProjectId: string | null = null
+const mcpServer = createMcpHttpServer({
+  config: createMcpConfigStore({ filePath: join(app.getPath('userData'), MCP_CONFIG_FILE_NAME) }),
+  serverInfo: { name: 'dbrowser', version: app.getVersion() },
+  registerTools: (server) => {
+    registerPreviewTools(server, {
+      guests: () => previewService.openGuests(),
+      activeProjectId: () => activeProjectId
+    })
+    registerAutomationTools(server, {
+      openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
+      activeProjectId: () => activeProjectId,
+      sessions: automationSessions
+    })
+    registerCaptureTools(server, {
+      openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
+      activeProjectId: () => activeProjectId,
+      sessions: automationSessions,
+      projectRoot: async (projectId) =>
+        (await projectService.getProject(projectId))?.workspaceRoot ?? null,
+      consoles: guestConsoles
+    })
+    registerPickTools(server, {
+      latest: (projectId) => elementPicks.latest(projectId),
+      activeProjectId: () => activeProjectId
+    })
+  }
+})
+
+// Registering that server with Claude Code and Codex, only when the user
+// clicks in Settings → Agent tools: main runs their CLIs (found through the
+// login-shell PATH, from the home folder) with the token it keeps.
+const agentRegistrations = createAgentRegistrations({
+  run: runCommand,
+  ready: shellEnvironmentReady,
+  connection: () => mcpServer.connection(),
+  env: () => process.env,
+  cwd: () => app.getPath('home')
 })
 
 // Local servers: loopback HTTP servers the user started elsewhere (their own
@@ -210,6 +351,9 @@ const terminalService = createTerminalService({
   // dev server alike) and applied over everything else. Vite never
   // overwrites a variable already set, so they win over `.env*` files.
   extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
+  // An agent started in a project's shell finds dbrowser's MCP server (URL,
+  // the terminal's project, and the token Codex reads by variable name).
+  agentEnv: (projectId) => dbrowserAgentEnv(mcpServer.connection(), projectId),
   // Every window follows every terminal, like the other pushes.
   emit: (event) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -285,6 +429,13 @@ function createWindow(): void {
     if (mainWindow.isDestroyed()) return
     mainWindow.webContents.send(IPC_CHANNELS.windowFullscreenStateChanged, fullscreen)
   }
+  // A reloaded page starts from the current agent driving state.
+  mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow.webContents.send(IPC_CHANNELS.mcpDrivingChanged, {
+      projectIds: automationSessions.drivingProjectIds()
+    })
+  })
+
   mainWindow.on('enter-full-screen', () => sendFullscreenState(true))
   mainWindow.on('leave-full-screen', () => sendFullscreenState(false))
 
@@ -298,9 +449,11 @@ function createWindow(): void {
   const rendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
   const rendererFile = join(__dirname, '../renderer/index.html')
 
-  // The window never leaves the app, and its `<webview>` guests are gated
-  // and hardened.
-  webviewSecurity.attach(mainWindow.webContents, rendererUrl ?? pathToFileURL(rendererFile).href)
+  // The window never leaves the app, its `<webview>` guests are gated and
+  // hardened, and only it (on that URL) reaches the IPC handlers.
+  const appUrl = rendererUrl ?? pathToFileURL(rendererFile).href
+  webviewSecurity.attach(mainWindow.webContents, appUrl)
+  appSenders.register(mainWindow.webContents, appUrl)
 
   if (rendererUrl) {
     mainWindow.loadURL(rendererUrl)
@@ -329,6 +482,7 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = settings.appearanceMode
 
   registerIpcHandlers({
+    ipc: trustedIpc,
     settingsStore,
     providerRegistry,
     projectService,
@@ -348,9 +502,22 @@ app.whenReady().then(async () => {
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     devServers: devServerService,
     preview: previewService,
+    copyPreviewScreenshot,
+    previewPick: elementPicks,
     projectEnv: projectEnvService,
-    localServers: localServerDiscovery
+    localServers: localServerDiscovery,
+    mcp: {
+      status: () => mcpServer.status(),
+      regenerateToken: () => mcpServer.regenerateToken(),
+      setActiveProject: (projectId) => {
+        activeProjectId = projectId
+      },
+      agents: agentRegistrations
+    }
   })
+
+  // A failed start is logged and reported as `failed`; it never throws.
+  void mcpServer.start()
 
   nativeTheme.on('updated', () => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -374,10 +541,15 @@ app.on('window-all-closed', () => {
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
-// Local server polling stops too.
+// Local server polling stops too, the agent's Playwright sessions close (so
+// their debuggers detach), then every CDP client is disconnected, and the MCP
+// server stops listening.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
+  guestConsoles.dispose()
+  void automationSessions.closeAll().finally(() => cdpEndpoint.close())
+  void mcpServer.close()
 })
 
 // Shells and dev servers would outlive the app too. Quitting waits for them:

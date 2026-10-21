@@ -70,7 +70,20 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.previewZoomOut).toBe('desktop:preview-zoom-out')
     expect(IPC_CHANNELS.previewResetZoom).toBe('desktop:preview-reset-zoom')
     expect(IPC_CHANNELS.previewOpenDevTools).toBe('desktop:preview-open-devtools')
+    expect(IPC_CHANNELS.previewCopyScreenshot).toBe('desktop:preview-copy-screenshot')
     expect(IPC_CHANNELS.previewStateChange).toBe('desktop:preview-state-change')
     expect(IPC_CHANNELS.previewShortcut).toBe('desktop:preview-shortcut')
+  })
+})
+
+describe('MCP channels', () => {
+  it('exposes the status, token and active project channels', () => {
+    expect(IPC_CHANNELS.mcpGetStatus).toBe('desktop:mcp-get-status')
+    expect(IPC_CHANNELS.mcpRegenerateToken).toBe('desktop:mcp-regenerate-token')
+    expect(IPC_CHANNELS.mcpReportActiveProject).toBe('desktop:mcp-report-active-project')
+  })
+
+  it('exposes the agent driving push channel', () => {
+    expect(IPC_CHANNELS.mcpDrivingChanged).toBe('desktop:mcp-driving-changed')
   })
 })

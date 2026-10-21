@@ -5,7 +5,9 @@
  *
  * - only a known project's preview partition may attach (`will-attach-webview`),
  *   with an empty, `about:blank` or http(s) `src`, and the guest is forced
- *   sandboxed, isolated, without Node and without a preload;
+ *   sandboxed, isolated and without Node, with main's own guest preload
+ *   (`src/preload/guest.ts`, element pick) in place of any preload the
+ *   renderer named;
  * - the main window itself never navigates away from the app; http(s) links
  *   that would take it elsewhere open in the system browser;
  * - a guest's `window.open` opens http(s) URLs in the system browser and
@@ -106,9 +108,14 @@ export type GuestWebPreferences = WebPreferences & { preloadURL?: string }
 /**
  * Forces an attaching guest's preferences, whatever its `webpreferences`
  * attribute said: sandboxed, isolated, no Node anywhere, web security on,
- * no preload, and HTML fullscreen filling the webview instead of the window.
+ * and HTML fullscreen filling the webview instead of the window. Any
+ * preload the renderer named is dropped; `guestPreload` (main's own, an
+ * absolute path) is set instead when given.
  */
-export function hardenGuestWebPreferences(webPreferences: GuestWebPreferences): void {
+export function hardenGuestWebPreferences(
+  webPreferences: GuestWebPreferences,
+  guestPreload: string | null = null
+): void {
   webPreferences.sandbox = true
   webPreferences.nodeIntegration = false
   webPreferences.nodeIntegrationInSubFrames = false
@@ -119,6 +126,7 @@ export function hardenGuestWebPreferences(webPreferences: GuestWebPreferences): 
   webPreferences.disableHtmlFullscreenWindowResize = true
   delete webPreferences.preload
   delete webPreferences.preloadURL
+  if (guestPreload !== null) webPreferences.preload = guestPreload
 }
 
 /**
@@ -152,27 +160,30 @@ export function isAllowedPreviewPermission(permission: string): boolean {
 }
 
 /**
- * The main window's `will-navigate` decision. `appUrl` is the URL the window
- * loaded: the Vite dev server in development (same origin allowed) or the
- * bundled `index.html` in production (the same file allowed, any query or
- * hash). Anything else is prevented; http(s) targets open in the system
- * browser. Hash routing does not fire `will-navigate` at all.
+ * Whether `url` is the app's own renderer. `appUrl` is the URL the window
+ * loaded: the Vite dev server in development (any page of that origin) or
+ * the bundled `index.html` in production (that file, any query or hash).
+ */
+export function isAppUrl(url: string, appUrl: string): boolean {
+  const target = parseUrl(url)
+  const app = parseUrl(appUrl)
+  if (!target || !app) return false
+  return app.protocol === 'file:'
+    ? target.protocol === 'file:' && target.host === app.host && target.pathname === app.pathname
+    : target.origin === app.origin
+}
+
+/**
+ * The main window's `will-navigate` decision: the app's own renderer
+ * (`isAppUrl`) is allowed; anything else is prevented, and http(s) targets
+ * open in the system browser. Hash routing does not fire `will-navigate` at
+ * all.
  */
 export function hostNavigationAction(
   url: string,
   appUrl: string
 ): 'allow' | 'open-external' | 'deny' {
-  const target = parseUrl(url)
-  const app = parseUrl(appUrl)
-  if (target && app) {
-    const sameApp =
-      app.protocol === 'file:'
-        ? target.protocol === 'file:' &&
-          target.host === app.host &&
-          target.pathname === app.pathname
-        : target.origin === app.origin
-    if (sameApp) return 'allow'
-  }
+  if (isAppUrl(url, appUrl)) return 'allow'
   return isHttpUrl(url) ? 'open-external' : 'deny'
 }
 
@@ -185,6 +196,8 @@ export interface WebviewSecurity {
 
 export function createWebviewSecurity(options: {
   readonly isKnownPartition: (partition: string) => boolean
+  /** Main's guest preload (absolute path), or `null` for guests without one. */
+  readonly guestPreload: string | null
   /** `shell.openExternal`; only ever called with http(s) URLs. */
   readonly openExternal: (url: string) => Promise<void> | void
   /** `session.fromPartition`. */
@@ -236,7 +249,7 @@ export function createWebviewSecurity(options: {
           event.preventDefault()
           return
         }
-        hardenGuestWebPreferences(webPreferences)
+        hardenGuestWebPreferences(webPreferences, options.guestPreload)
         installPermissions(params.partition)
       })
       host.on('did-attach-webview', (_event, guest) => hardenGuest(guest))

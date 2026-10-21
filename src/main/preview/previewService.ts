@@ -20,6 +20,11 @@
  *   Reload, zoom, DevTools) are kept off the app while a page has the
  *   keyboard (`isPreviewViewMenuShortcut`).
  *
+ * Main-only consumers (the agent automation's debugger leases, the MCP
+ * server) read a project's live guest with `guestFor`, list the open guests'
+ * URL and title with `openGuests`, and hear about guest changes through
+ * `onGuestChange`; none is reachable from the renderer.
+ *
  * T1's `webviewSecurity` stays the security boundary (attach gate, guest
  * hardening, `window.open`); this service only drives guests that passed it.
  * Electron is reached through injected functions so tests use fakes.
@@ -138,6 +143,25 @@ export interface PreviewService {
   openDevTools(input: PreviewProjectInput): Promise<PreviewState>
   /** Detaches a removed project's guest and forgets the project. */
   removeProject(projectId: string): void
+  /** Main only: the project's live registered guest, or null. */
+  guestFor(projectId: string): WebContents | null
+  /**
+   * Main only: the known projects with a live guest, with its URL and
+   * (truncated) title. Reads the webContents only; never the debugger.
+   */
+  openGuests(): PreviewGuestSummary[]
+  /**
+   * Main only: calls `listener` when a project's guest is registered,
+   * replaced or destroyed, or the project is removed. Returns the unsubscribe.
+   */
+  onGuestChange(listener: (projectId: string) => void): () => void
+}
+
+/** A project's open browser page, read from its guest. */
+export interface PreviewGuestSummary {
+  readonly projectId: string
+  readonly url: string
+  readonly title: string
 }
 
 interface AttachedGuest {
@@ -175,6 +199,17 @@ function sameState(a: PreviewState, b: PreviewState): boolean {
 export function createPreviewService(options: PreviewServiceOptions): PreviewService {
   const warn = options.warn ?? ((message, cause) => console.warn(message, cause))
   const entries = new Map<string, PreviewEntry>()
+  const guestListeners = new Set<(projectId: string) => void>()
+
+  const guestChanged = (projectId: string): void => {
+    for (const listener of guestListeners) {
+      try {
+        listener(projectId)
+      } catch (cause) {
+        warn('A browser guest listener failed.', cause)
+      }
+    }
+  }
 
   const requireKnown = (projectId: string): PreviewEntry => {
     if (!options.isKnownProject(projectId)) {
@@ -299,6 +334,7 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
       entry.crashed = false
       entry.failure = null
       push(projectId)
+      guestChanged(projectId)
     }
     const beforeInput = (event: Event, input: Input): void => {
       if (!current()) return
@@ -384,6 +420,7 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
         entry.guest = attach(projectId, contents, host)
         entry.crashed = false
         entry.failure = null
+        guestChanged(projectId)
       }
       applyZoom(entry)
       return push(projectId)
@@ -445,6 +482,32 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
     removeProject: (projectId) => {
       entries.get(projectId)?.guest?.detach()
       entries.delete(projectId)
+      guestChanged(projectId)
+    },
+
+    guestFor: (projectId) => {
+      if (!options.isKnownProject(projectId)) return null
+      const contents = entries.get(projectId)?.guest?.contents
+      return contents && !contents.isDestroyed() ? contents : null
+    },
+
+    openGuests: () => {
+      const summaries: PreviewGuestSummary[] = []
+      for (const [projectId, entry] of entries) {
+        const contents = entry.guest?.contents
+        if (!contents || contents.isDestroyed() || !options.isKnownProject(projectId)) continue
+        summaries.push({
+          projectId,
+          url: contents.getURL(),
+          title: contents.getTitle().slice(0, MAX_PREVIEW_TITLE_LENGTH)
+        })
+      }
+      return summaries
+    },
+
+    onGuestChange: (listener) => {
+      guestListeners.add(listener)
+      return () => guestListeners.delete(listener)
     }
   }
 }

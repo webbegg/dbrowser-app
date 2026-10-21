@@ -10,6 +10,13 @@ import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from '.
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { LocalServersSnapshot } from './localServers'
 import type {
+  McpAgentActionInput,
+  McpAgentActionResult,
+  McpAgentRegistration,
+  McpDrivingSnapshot,
+  McpServerStatus
+} from './mcp'
+import type {
   AddProjectResult,
   CreateNewProjectInput,
   CreateNewProjectResult,
@@ -28,9 +35,11 @@ import type {
   PreviewNavigateInput,
   PreviewProjectInput,
   PreviewRegisterInput,
+  PreviewScreenshotCopyResult,
   PreviewShortcutEvent,
   PreviewState
 } from './preview'
+import type { PreviewPickEvent } from './pick'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
@@ -108,11 +117,21 @@ export const IPC_CHANNELS = {
   previewZoomOut: 'desktop:preview-zoom-out',
   previewResetZoom: 'desktop:preview-reset-zoom',
   previewOpenDevTools: 'desktop:preview-open-devtools',
+  previewCopyScreenshot: 'desktop:preview-copy-screenshot',
+  previewPickStart: 'desktop:preview-pick-start',
+  previewPickCancel: 'desktop:preview-pick-cancel',
+  previewPickEvent: 'desktop:preview-pick-event',
   previewStateChange: 'desktop:preview-state-change',
   previewShortcut: 'desktop:preview-shortcut',
   localServersRetain: 'desktop:local-servers-retain',
   localServersRelease: 'desktop:local-servers-release',
-  localServersChanged: 'desktop:local-servers-changed'
+  localServersChanged: 'desktop:local-servers-changed',
+  mcpGetStatus: 'desktop:mcp-get-status',
+  mcpRegenerateToken: 'desktop:mcp-regenerate-token',
+  mcpReportActiveProject: 'desktop:mcp-report-active-project',
+  mcpDrivingChanged: 'desktop:mcp-driving-changed',
+  mcpAgentStatus: 'desktop:mcp-agent-status',
+  mcpAgentAction: 'desktop:mcp-agent-action'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -329,6 +348,28 @@ export interface DesktopBridge {
   resetPreviewZoom: (input: PreviewProjectInput) => Promise<PreviewState>
   /** Opens the guest's DevTools in their own window, or focuses them. */
   openPreviewDevTools: (input: PreviewProjectInput) => Promise<PreviewState>
+  /**
+   * Captures the project's page (without the debugger, so it works while
+   * DevTools are open) and writes the image to the clipboard. Resolves with
+   * the image size, or why nothing was copied; rejects only for malformed
+   * input.
+   */
+  copyPreviewScreenshot: (input: PreviewProjectInput) => Promise<PreviewScreenshotCopyResult>
+  /**
+   * Starts picking an element in the project's page: the user hovers and
+   * clicks one (Escape cancels). Resolves once the page shows the picker;
+   * rejects when the project's page is not open or does not answer. The
+   * outcome arrives on `onPreviewPick`.
+   */
+  startPreviewPick: (input: PreviewProjectInput) => Promise<void>
+  /** Stops the project's pick; resolves false when none was active. */
+  cancelPreviewPick: (input: PreviewProjectInput) => Promise<boolean>
+  /**
+   * Pick progress for every project (picking, picked with a description and
+   * whether it reached the clipboard, cancelled); returns the unsubscribe
+   * function. Payloads are decoded by the listener.
+   */
+  onPreviewPick: (listener: (event: PreviewPickEvent) => void) => () => void
   /** Every project's browser state changes; returns the unsubscribe function. */
   onPreviewState: (listener: (state: PreviewState) => void) => () => void
   /**
@@ -348,4 +389,39 @@ export interface DesktopBridge {
   releaseLocalServers: () => Promise<void>
   /** The discovered local servers, on every change; returns the unsubscribe function. */
   onLocalServers: (listener: (snapshot: LocalServersSnapshot) => void) => () => void
+  /**
+   * The MCP server agents connect to: starting, running (with its loopback
+   * URL and port) or failed (with the error). Never the token.
+   */
+  getMcpServerStatus: () => Promise<McpServerStatus>
+  /**
+   * Replaces the server's bearer token (persisted in userData); agents
+   * registered with the old one are refused until registered again.
+   * Resolves with the status, never the token.
+   */
+  regenerateMcpToken: () => Promise<McpServerStatus>
+  /**
+   * Tells main which project this window shows (`null` outside a project),
+   * so MCP tools can default to it. Fire-and-forget; malformed ids are
+   * ignored.
+   */
+  reportActiveProject: (projectId: string | null) => void
+  /**
+   * The projects an agent is driving through the MCP tools (a Playwright
+   * session is connected to their browser). The listener gets the latest
+   * snapshot at once, then every change; malformed pushes are dropped.
+   * Returns the unsubscribe function.
+   */
+  onAgentDriving: (listener: (snapshot: McpDrivingSnapshot) => void) => () => void
+  /**
+   * Whether Claude Code and Codex have dbrowser's MCP server registered, read
+   * from their CLIs by main (detected, registered, stale). Never the token.
+   */
+  getMcpAgentRegistrations: () => Promise<McpAgentRegistration[]>
+  /**
+   * Registers, re-registers or removes dbrowser in one agent's CLI (main
+   * runs it; the renderer names only the agent and the action). Resolves
+   * with the agent's status after it and the error when it failed.
+   */
+  applyMcpAgentAction: (input: McpAgentActionInput) => Promise<McpAgentActionResult>
 }

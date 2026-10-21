@@ -1,7 +1,8 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * The project browser's controls, laid out inside the page titlebar: back,
- * forward, reload, the URL bar (taking the remaining width), and the dev
+ * forward, reload, the URL bar (taking the remaining width), the "Pick
+ * element" toggle (pressed while the page shows the picker) and the dev
  * server control at its trailing end, with a loading bar along the
  * titlebar's bottom edge (the titlebar is its positioned ancestor). The URL
  * bar shows the page's URL until focused; Enter opens what was typed (see
@@ -18,7 +19,7 @@
  * (`apps/web/src/components/preview/PreviewChromeRow.tsx`), without capture,
  * annotation or picture-in-picture.
  */
-import { ArrowLeftIcon, ArrowRightIcon } from 'lucide-react'
+import { ArrowLeftIcon, ArrowRightIcon, SquareMousePointerIcon } from 'lucide-react'
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 
 import type { DiscoveredLocalServer } from '@shared/contracts/localServers'
@@ -40,11 +41,14 @@ const NO_SUGGESTIONS: readonly DiscoveredLocalServer[] = []
 function ToolbarButton({
   label,
   disabled,
+  pressed,
   onClick,
   children
 }: {
   label: string
   disabled: boolean
+  /** A toggle's state; leave undefined for a plain button. */
+  pressed?: boolean
   onClick: () => void
   children: ReactNode
 }): React.JSX.Element {
@@ -57,6 +61,8 @@ function ToolbarButton({
             variant="ghost"
             size="icon-xs"
             aria-label={label}
+            aria-pressed={pressed}
+            data-pressed={pressed ? '' : undefined}
             disabled={disabled}
             onClick={onClick}
           />
@@ -83,6 +89,7 @@ export function BrowserToolbar({
   onInvalidInput,
   suggestions = NO_SUGGESTIONS,
   onEditingChange,
+  pick,
   trailing
 }: {
   /** The URL bar's text when not editing. */
@@ -103,6 +110,8 @@ export function BrowserToolbar({
   suggestions?: readonly DiscoveredLocalServer[]
   /** The URL bar gained (`true`) or lost focus; its owner looks for suggestions meanwhile. */
   onEditingChange?: (editing: boolean) => void
+  /** The "Pick element" toggle; omitted, no toggle is shown. */
+  pick?: { pressed: boolean; disabled: boolean; onToggle: () => void }
   trailing: ReactNode
 }): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -222,6 +231,16 @@ export function BrowserToolbar({
             onHighlight={setActiveIndex}
             onPick={openSuggestion}
           />
+        ) : null}
+        {pick ? (
+          <ToolbarButton
+            label="Pick element"
+            disabled={pick.disabled}
+            pressed={pick.pressed}
+            onClick={pick.onToggle}
+          >
+            <SquareMousePointerIcon />
+          </ToolbarButton>
         ) : null}
         {trailing}
       </form>

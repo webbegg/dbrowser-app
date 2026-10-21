@@ -32,6 +32,7 @@ function render(
     suggestions?: readonly DiscoveredLocalServer[]
     onOpen?: (url: string) => void
     onEditingChange?: (editing: boolean) => void
+    pick?: { pressed: boolean; disabled: boolean; onToggle: () => void }
   } = {}
 ): void {
   act(() =>
@@ -50,6 +51,7 @@ function render(
         onInvalidInput={vi.fn()}
         suggestions={props.suggestions}
         onEditingChange={props.onEditingChange}
+        pick={props.pick}
         trailing={null}
       />
     )
@@ -146,5 +148,31 @@ describe('BrowserToolbar suggestions', () => {
     act(() => input().focus())
     expect(options()).toHaveLength(0)
     expect(input().getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+describe('BrowserToolbar pick toggle', () => {
+  function toggle(): HTMLButtonElement {
+    const element = container.querySelector<HTMLButtonElement>('button[aria-label="Pick element"]')
+    if (!element) throw new Error('no pick toggle')
+    return element
+  }
+
+  it('shows its pressed state and toggles on click', () => {
+    const onToggle = vi.fn()
+    render({ pick: { pressed: false, disabled: false, onToggle } })
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    act(() => toggle().click())
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    render({ pick: { pressed: true, disabled: false, onToggle } })
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(toggle().hasAttribute('data-pressed')).toBe(true)
+  })
+
+  it('is disabled without a page and absent without a pick action', () => {
+    render({ pick: { pressed: false, disabled: true, onToggle: vi.fn() } })
+    expect(toggle().disabled).toBe(true)
+    render()
+    expect(container.querySelector('button[aria-label="Pick element"]')).toBeNull()
   })
 })

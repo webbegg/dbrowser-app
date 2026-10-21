@@ -3,6 +3,7 @@ import type { Session, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { PreviewShortcutEvent, PreviewState } from '@shared/contracts'
+import { MAX_PREVIEW_TITLE_LENGTH } from '@shared/contracts/preview'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
 import {
   createPreviewService,
@@ -546,5 +547,78 @@ describe('createPreviewService shortcuts', () => {
 
     guest.emit('before-input-event', new FakeEvent(), key('-', 'Minus'))
     expect(guest.ignoreMenuShortcuts).toBe(true)
+  })
+})
+
+describe('createPreviewService guest accessor', () => {
+  it('answers the registered guest, and null otherwise', async () => {
+    const { service, guest, known } = await registered()
+    expect(service.guestFor('project-1')).toBe(guest)
+    expect(service.guestFor('project-2')).toBeNull()
+    expect(service.guestFor('missing')).toBeNull()
+    guest.destroyed = true
+    expect(service.guestFor('project-1')).toBeNull()
+    guest.destroyed = false
+    known.delete('project-1')
+    expect(service.guestFor('project-1')).toBeNull()
+  })
+
+  it('tells listeners when a guest is replaced, destroyed or removed', async () => {
+    const { service, host, addGuest, guest } = await registered()
+    const changes: string[] = []
+    const unsubscribe = service.onGuestChange((projectId) => changes.push(projectId))
+
+    await service.register({ projectId: 'project-1', webContentsId: 7 }, host)
+    expect(changes).toEqual([])
+
+    addGuest(8, 'project-1')
+    await service.register({ projectId: 'project-1', webContentsId: 8 }, host)
+    expect(changes).toEqual(['project-1'])
+
+    guest.destroy()
+    expect(changes).toEqual(['project-1'])
+
+    addGuest(9, 'project-2')
+    await service.register({ projectId: 'project-2', webContentsId: 9 }, host)
+    service.removeProject('project-2')
+    expect(changes).toEqual(['project-1', 'project-2', 'project-2'])
+
+    unsubscribe()
+    service.removeProject('project-1')
+    expect(changes).toHaveLength(3)
+  })
+
+  it('lists the open guests with their URL and title, without the debugger', async () => {
+    const { service, host, addGuest, guest, known } = await registered()
+    guest.url = 'http://localhost:5173/'
+    guest.title = 'x'.repeat(MAX_PREVIEW_TITLE_LENGTH + 10)
+    const second = addGuest(8, 'project-2')
+    second.url = 'http://localhost:3000/'
+    second.title = 'Docs'
+    await service.register({ projectId: 'project-2', webContentsId: 8 }, host)
+    // A project with only zoom state has no guest.
+    known.add('project-3')
+    await service.zoomIn({ projectId: 'project-3' })
+
+    expect(service.openGuests()).toEqual([
+      {
+        projectId: 'project-1',
+        url: 'http://localhost:5173/',
+        title: 'x'.repeat(MAX_PREVIEW_TITLE_LENGTH)
+      },
+      { projectId: 'project-2', url: 'http://localhost:3000/', title: 'Docs' }
+    ])
+
+    second.destroyed = true
+    known.delete('project-1')
+    expect(service.openGuests()).toEqual([])
+  })
+
+  it('tells listeners when the current guest is destroyed', async () => {
+    const { service, guest } = await registered()
+    const changes: string[] = []
+    service.onGuestChange((projectId) => changes.push(projectId))
+    guest.destroy()
+    expect(changes).toEqual(['project-1'])
   })
 })

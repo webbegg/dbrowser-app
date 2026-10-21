@@ -10,15 +10,7 @@ const electron = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: { getName: () => 'dbrowser', getVersion: () => '1.0.0' },
   BrowserWindow: { fromWebContents: () => null, getAllWindows: () => electron.windows },
-  nativeTheme: electron.nativeTheme,
-  ipcMain: {
-    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
-      electron.handlers.set(channel, handler)
-    },
-    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
-      electron.listeners.set(channel, listener)
-    }
-  }
+  nativeTheme: electron.nativeTheme
 }))
 
 import {
@@ -33,6 +25,7 @@ import {
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
+import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
 import { detachedPreviewState } from '@shared/contracts/preview'
 import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
@@ -80,6 +73,12 @@ let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
 let localServers: IpcHandlerDependencies['localServers']
+let mcp: IpcHandlerDependencies['mcp']
+let copyPreviewScreenshot: ReturnType<typeof vi.fn<IpcHandlerDependencies['copyPreviewScreenshot']>>
+let previewPick: {
+  start: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['start']>>
+  cancel: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['cancel']>>
+}
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -99,6 +98,18 @@ const DEV_SERVER: DevServerSnapshot = {
 }
 
 const PREVIEW_STATE = detachedPreviewState('project-1')
+const MCP_STATUS: McpServerStatus = {
+  state: 'running',
+  url: 'http://127.0.0.1:48123/mcp',
+  port: 48123
+}
+
+const AGENT_REGISTRATION: McpAgentRegistration = {
+  agent: 'claude',
+  state: 'registered',
+  registeredUrl: 'http://127.0.0.1:48123/mcp'
+}
+
 const PREVIEW_PARTITION = 'persist:dbrowser-preview-0123456789abcdef'
 
 const TERMINAL: TerminalSnapshot = {
@@ -250,7 +261,34 @@ beforeEach(() => {
   }
   openSetupTerminal = vi.fn(async () => SETUP_TERMINAL)
   localServers = { retain: vi.fn(), release: vi.fn(), drop: vi.fn() }
+  mcp = {
+    status: vi.fn(() => MCP_STATUS),
+    regenerateToken: vi.fn(async () => MCP_STATUS),
+    setActiveProject: vi.fn(),
+    agents: {
+      status: vi.fn(async () => [AGENT_REGISTRATION]),
+      apply: vi.fn(async () => ({ ok: true, registration: AGENT_REGISTRATION }))
+    }
+  }
+  copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
+  previewPick = { start: vi.fn(async () => undefined), cancel: vi.fn(() => true) }
+  // The sender check is `trustedIpc`'s (tested there); these tests call the handlers directly.
+  const ipc: IpcHandlerDependencies['ipc'] = {
+    handle: (channel, handler) => {
+      electron.handlers.set(channel, handler as (event: unknown, ...args: unknown[]) => unknown)
+    },
+    on: (channel, listener) => {
+      electron.listeners.set(channel, listener as (event: unknown, ...args: unknown[]) => void)
+    },
+    onSync: (channel, listener) => {
+      electron.listeners.set(channel, listener as (event: unknown, ...args: unknown[]) => void)
+    }
+  }
   deps = {
+    ipc,
+    copyPreviewScreenshot,
+    previewPick,
+    mcp,
     localServers,
     terminals,
     openSetupTerminal,
@@ -732,6 +770,33 @@ describe('registerIpcHandlers', () => {
     }
   })
 
+  it('copies a screenshot for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewCopyScreenshot, { projectId: PROJECT.id, path: '/tmp/x.png' })
+    ).resolves.toEqual({ ok: true, width: 800, height: 600 })
+    expect(copyPreviewScreenshot).toHaveBeenCalledWith(PROJECT.id)
+    await expect(invoke(IPC_CHANNELS.previewCopyScreenshot, { projectId: '' })).rejects.toThrow(
+      'Invalid preview input'
+    )
+    expect(copyPreviewScreenshot).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts and cancels an element pick for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewPickStart, { projectId: PROJECT.id, script: 'alert(1)' })
+    ).resolves.toBeUndefined()
+    expect(previewPick.start).toHaveBeenCalledWith(PROJECT.id)
+    await expect(invoke(IPC_CHANNELS.previewPickCancel, { projectId: PROJECT.id })).resolves.toBe(
+      true
+    )
+    expect(previewPick.cancel).toHaveBeenCalledWith(PROJECT.id)
+    for (const channel of [IPC_CHANNELS.previewPickStart, IPC_CHANNELS.previewPickCancel]) {
+      await expect(invoke(channel, { projectId: '' })).rejects.toThrow('Invalid preview input')
+    }
+    expect(previewPick.start).toHaveBeenCalledTimes(1)
+    expect(previewPick.cancel).toHaveBeenCalledTimes(1)
+  })
+
   it('runs project env actions on decoded input only, never a path', async () => {
     await expect(invoke(IPC_CHANNELS.projectEnvGet, { projectId: PROJECT.id })).resolves.toEqual(
       PROJECT_ENV
@@ -821,5 +886,38 @@ describe('registerIpcHandlers', () => {
       )
     }
     expect(openExternal).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers the MCP server status and regenerates its token without exposing it', async () => {
+    await expect(invoke(IPC_CHANNELS.mcpGetStatus)).resolves.toEqual(MCP_STATUS)
+    await expect(invoke(IPC_CHANNELS.mcpRegenerateToken)).resolves.toEqual(MCP_STATUS)
+    expect(mcp.regenerateToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads and changes agent registrations through decoded input only', async () => {
+    await expect(invoke(IPC_CHANNELS.mcpAgentStatus)).resolves.toEqual([AGENT_REGISTRATION])
+    await expect(
+      invoke(IPC_CHANNELS.mcpAgentAction, { agent: 'claude', action: 'register', token: 'x' })
+    ).resolves.toEqual({ ok: true, registration: AGENT_REGISTRATION })
+    expect(mcp.agents.apply).toHaveBeenCalledWith({ agent: 'claude', action: 'register' })
+    for (const input of [{ agent: 'claude', action: 'exec' }, { agent: 'sh' }, 'claude', null]) {
+      await expect(invoke(IPC_CHANNELS.mcpAgentAction, input)).rejects.toThrow(
+        'Invalid agent action'
+      )
+    }
+    expect(mcp.agents.apply).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the active project reported by the renderer and drops malformed reports', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: 'project-1' })
+    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: null })
+    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: 7 })
+    send(IPC_CHANNELS.mcpReportActiveProject, 'project-1')
+    expect(mcp.setActiveProject).toHaveBeenCalledTimes(2)
+    expect(mcp.setActiveProject).toHaveBeenNthCalledWith(1, 'project-1')
+    expect(mcp.setActiveProject).toHaveBeenNthCalledWith(2, null)
+    expect(warn).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
   })
 })
