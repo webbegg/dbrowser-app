@@ -143,7 +143,12 @@ const bridge: DesktopBridge = {
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.localServersChanged, handler)
     }
-  }
+  },
+  getMcpServerStatus: () => ipcRenderer.invoke(IPC_CHANNELS.mcpGetStatus),
+  regenerateMcpToken: () => ipcRenderer.invoke(IPC_CHANNELS.mcpRegenerateToken),
+  // Fire-and-forget like terminal writes: main decodes and keeps the id.
+  reportActiveProject: (projectId) =>
+    ipcRenderer.send(IPC_CHANNELS.mcpReportActiveProject, { projectId })
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

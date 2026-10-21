@@ -20,9 +20,10 @@
  *   Reload, zoom, DevTools) are kept off the app while a page has the
  *   keyboard (`isPreviewViewMenuShortcut`).
  *
- * Main-only consumers (the agent automation's debugger leases) read a
- * project's live guest with `guestFor` and hear about guest changes through
- * `onGuestChange`; neither is reachable from the renderer.
+ * Main-only consumers (the agent automation's debugger leases, the MCP
+ * server) read a project's live guest with `guestFor`, list the open guests'
+ * URL and title with `openGuests`, and hear about guest changes through
+ * `onGuestChange`; none is reachable from the renderer.
  *
  * T1's `webviewSecurity` stays the security boundary (attach gate, guest
  * hardening, `window.open`); this service only drives guests that passed it.
@@ -145,10 +146,22 @@ export interface PreviewService {
   /** Main only: the project's live registered guest, or null. */
   guestFor(projectId: string): WebContents | null
   /**
+   * Main only: the known projects with a live guest, with its URL and
+   * (truncated) title. Reads the webContents only; never the debugger.
+   */
+  openGuests(): PreviewGuestSummary[]
+  /**
    * Main only: calls `listener` when a project's guest is registered,
    * replaced or destroyed, or the project is removed. Returns the unsubscribe.
    */
   onGuestChange(listener: (projectId: string) => void): () => void
+}
+
+/** A project's open browser page, read from its guest. */
+export interface PreviewGuestSummary {
+  readonly projectId: string
+  readonly url: string
+  readonly title: string
 }
 
 interface AttachedGuest {
@@ -476,6 +489,20 @@ export function createPreviewService(options: PreviewServiceOptions): PreviewSer
       if (!options.isKnownProject(projectId)) return null
       const contents = entries.get(projectId)?.guest?.contents
       return contents && !contents.isDestroyed() ? contents : null
+    },
+
+    openGuests: () => {
+      const summaries: PreviewGuestSummary[] = []
+      for (const [projectId, entry] of entries) {
+        const contents = entry.guest?.contents
+        if (!contents || contents.isDestroyed() || !options.isKnownProject(projectId)) continue
+        summaries.push({
+          projectId,
+          url: contents.getURL(),
+          title: contents.getTitle().slice(0, MAX_PREVIEW_TITLE_LENGTH)
+        })
+      }
+      return summaries
     },
 
     onGuestChange: (listener) => {

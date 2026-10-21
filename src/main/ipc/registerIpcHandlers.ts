@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
+  decodeMcpActiveProjectInput,
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
@@ -28,6 +29,7 @@ import {
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
+  type McpServerStatus,
   type PickFolderOptions,
   type PreviewState,
   type Project,
@@ -95,6 +97,13 @@ export interface IpcHandlerDependencies {
     'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
   >
   readonly localServers: Pick<LocalServerDiscovery, 'retain' | 'release' | 'drop'>
+  /** The MCP server for agents; its token never leaves main. */
+  readonly mcp: {
+    readonly status: () => McpServerStatus
+    readonly regenerateToken: () => Promise<McpServerStatus>
+    /** Remembers the project the window shows, for tools that default to it. */
+    readonly setActiveProject: (projectId: string | null) => void
+  }
   readonly now?: () => Date
 }
 
@@ -475,6 +484,24 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.localServersRelease, (event): void => {
     deps.localServers.release(event.sender.id)
+  })
+
+  // The MCP server: the renderer reads its status (never the token), asks
+  // for a new token, and reports the project on screen. Reports are
+  // fire-and-forget, so malformed ones are logged and dropped.
+  ipcMain.handle(IPC_CHANNELS.mcpGetStatus, (): McpServerStatus => deps.mcp.status())
+
+  ipcMain.handle(IPC_CHANNELS.mcpRegenerateToken, (): Promise<McpServerStatus> =>
+    deps.mcp.regenerateToken()
+  )
+
+  ipcMain.on(IPC_CHANNELS.mcpReportActiveProject, (_event, input: unknown) => {
+    const report = decodeMcpActiveProjectInput(input)
+    if (report === null) {
+      console.warn('Ignored a malformed active project report.')
+      return
+    }
+    deps.mcp.setActiveProject(report.projectId)
   })
 
   // Env vars: the renderer names a project and a bare `.env*` file name;

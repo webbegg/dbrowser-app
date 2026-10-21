@@ -9,6 +9,7 @@
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { LocalServersSnapshot } from './localServers'
+import type { McpServerStatus } from './mcp'
 import type {
   AddProjectResult,
   CreateNewProjectInput,
@@ -112,7 +113,10 @@ export const IPC_CHANNELS = {
   previewShortcut: 'desktop:preview-shortcut',
   localServersRetain: 'desktop:local-servers-retain',
   localServersRelease: 'desktop:local-servers-release',
-  localServersChanged: 'desktop:local-servers-changed'
+  localServersChanged: 'desktop:local-servers-changed',
+  mcpGetStatus: 'desktop:mcp-get-status',
+  mcpRegenerateToken: 'desktop:mcp-regenerate-token',
+  mcpReportActiveProject: 'desktop:mcp-report-active-project'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -348,4 +352,21 @@ export interface DesktopBridge {
   releaseLocalServers: () => Promise<void>
   /** The discovered local servers, on every change; returns the unsubscribe function. */
   onLocalServers: (listener: (snapshot: LocalServersSnapshot) => void) => () => void
+  /**
+   * The MCP server agents connect to: starting, running (with its loopback
+   * URL and port) or failed (with the error). Never the token.
+   */
+  getMcpServerStatus: () => Promise<McpServerStatus>
+  /**
+   * Replaces the server's bearer token (persisted in userData); agents
+   * registered with the old one are refused until registered again.
+   * Resolves with the status, never the token.
+   */
+  regenerateMcpToken: () => Promise<McpServerStatus>
+  /**
+   * Tells main which project this window shows (`null` outside a project),
+   * so MCP tools can default to it. Fire-and-forget; malformed ids are
+   * ignored.
+   */
+  reportActiveProject: (projectId: string | null) => void
 }

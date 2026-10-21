@@ -74,3 +74,11 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.previewShortcut).toBe('desktop:preview-shortcut')
   })
 })
+
+describe('MCP channels', () => {
+  it('exposes the status, token and active project channels', () => {
+    expect(IPC_CHANNELS.mcpGetStatus).toBe('desktop:mcp-get-status')
+    expect(IPC_CHANNELS.mcpRegenerateToken).toBe('desktop:mcp-regenerate-token')
+    expect(IPC_CHANNELS.mcpReportActiveProject).toBe('desktop:mcp-report-active-project')
+  })
+})

@@ -23,6 +23,9 @@ import { inspectProject } from './devServer/project'
 import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trustStore'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
+import { createMcpHttpServer } from './mcp/mcpHttpServer'
+import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
@@ -134,6 +137,21 @@ const cdpEndpoint = createCdpEndpoint({
   leases: createDebuggerLeases({ guestFor: (projectId) => previewService.guestFor(projectId) })
 })
 previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
+
+// dbrowser's MCP server for coding agents (`http://127.0.0.1:<port>/mcp`,
+// bearer token), started once the app is ready. Its port and token persist
+// in userData; tools reach the projects' open browsers and default to the
+// project the window reports on screen.
+let activeProjectId: string | null = null
+const mcpServer = createMcpHttpServer({
+  config: createMcpConfigStore({ filePath: join(app.getPath('userData'), MCP_CONFIG_FILE_NAME) }),
+  serverInfo: { name: 'dbrowser', version: app.getVersion() },
+  registerTools: (server) =>
+    registerPreviewTools(server, {
+      guests: () => previewService.openGuests(),
+      activeProjectId: () => activeProjectId
+    })
+})
 
 // Local servers: loopback HTTP servers the user started elsewhere (their own
 // terminal or agent), scanned only while a window offers them. Ports held by
@@ -360,8 +378,18 @@ app.whenReady().then(async () => {
     devServers: devServerService,
     preview: previewService,
     projectEnv: projectEnvService,
-    localServers: localServerDiscovery
+    localServers: localServerDiscovery,
+    mcp: {
+      status: () => mcpServer.status(),
+      regenerateToken: () => mcpServer.regenerateToken(),
+      setActiveProject: (projectId) => {
+        activeProjectId = projectId
+      }
+    }
   })
+
+  // A failed start is logged and reported as `failed`; it never throws.
+  void mcpServer.start()
 
   nativeTheme.on('updated', () => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -385,11 +413,13 @@ app.on('window-all-closed', () => {
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
-// Local server polling stops too, and agent CDP clients are disconnected.
+// Local server polling stops too, agent CDP clients are disconnected and the
+// MCP server stops listening.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
   void cdpEndpoint.close()
+  void mcpServer.close()
 })
 
 // Shells and dev servers would outlive the app too. Quitting waits for them:
