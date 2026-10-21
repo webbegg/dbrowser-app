@@ -137,10 +137,11 @@ function unused(): unknown {
   return proxy
 }
 
-function withUnused<T extends object>(known: T): T {
+/** `known`, with every other member of `T` an unused stand-in. */
+function withUnused<T extends object>(known: Partial<T>): T {
   return new Proxy(known, {
     get: (target, key) => (key in target ? target[key as keyof T] : unused())
-  })
+  }) as T
 }
 
 interface RogueReport {
@@ -212,9 +213,10 @@ async function run(): Promise<void> {
         },
         write: () => {
           terminalCalls.push('write')
+          return true
         }
       })
-    } as IpcHandlerDependencies)
+    })
   )
 
   const rogue: RogueReport[] = []
