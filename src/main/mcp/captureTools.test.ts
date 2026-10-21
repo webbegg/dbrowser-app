@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from 'playwright-core'
@@ -156,6 +156,21 @@ describe('preview_screenshot', () => {
       overwrite: true
     })
     expect(replaced.isError).toBeUndefined()
+  })
+
+  it('refuses a bad savePath before taking the screenshot', async () => {
+    const { harness, page } = setup()
+    const escaped = await harness.call('preview_screenshot', { savePath: '../home.png' })
+    expect(escaped.isError).toBe(true)
+    await writeFile(join(root, 'taken.png'), 'old')
+    const taken = await harness.call('preview_screenshot', { savePath: 'taken.png' })
+    expect(resultText(taken)).toMatch(/overwrite: true/)
+    const unknown = setup({ projectRoot: null })
+    expect((await unknown.harness.call('preview_screenshot', { savePath: 'a.png' })).isError).toBe(
+      true
+    )
+    expect(page.screenshot).not.toHaveBeenCalled()
+    expect(unknown.page.screenshot).not.toHaveBeenCalled()
   })
 
   it('refuses savePath when the project folder is unknown', async () => {

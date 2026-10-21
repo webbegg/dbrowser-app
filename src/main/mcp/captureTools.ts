@@ -49,6 +49,7 @@ import {
   MAX_INLINE_SCREENSHOT_BYTES,
   MAX_SCREENSHOT_SIDE,
   ScreenshotSaveError,
+  checkScreenshotPath,
   fullPageClip,
   pngSize,
   saveScreenshot
@@ -206,6 +207,24 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       )
       if (!project.ok) return toolError(project.error)
 
+      // A path the save would refuse fails before the capture.
+      let root: string | null = null
+      if (input.savePath !== undefined) {
+        root = await deps.projectRoot(project.value)
+        if (root === null)
+          return toolError("The project's folder is unknown; savePath cannot be used.")
+        try {
+          await checkScreenshotPath({
+            root,
+            savePath: input.savePath,
+            overwrite: input.overwrite === true
+          })
+        } catch (cause) {
+          if (cause instanceof ScreenshotSaveError) return toolError(cause.message)
+          return toolError(`Could not use savePath: ${automationErrorMessage(cause)}`)
+        }
+      }
+
       let shot: Capture
       try {
         shot = await deps.sessions.run(
@@ -223,10 +242,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       if (shot.cut)
         lines.push(`The page is larger; it was cut to ${MAX_SCREENSHOT_SIDE} px per side.`)
 
-      if (input.savePath !== undefined) {
-        const root = await deps.projectRoot(project.value)
-        if (root === null)
-          return toolError("The project's folder is unknown; savePath cannot be used.")
+      if (input.savePath !== undefined && root !== null) {
         try {
           const saved = await saveScreenshot({
             root,
