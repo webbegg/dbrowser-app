@@ -104,6 +104,12 @@ function setup(options: Setup = {}): {
     credentials,
     resolver,
     client,
+    // The list and the detail read GraphQL only.
+    rest: {
+      get: async () => {
+        throw new Error('unexpected REST read')
+      }
+    },
     viewer: createGitHubViewerCache({ client, now: options.now ?? (() => NOW) }),
     now: options.now ?? (() => NOW)
   })

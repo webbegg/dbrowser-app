@@ -14,6 +14,8 @@
  *
  * `detail` reads one pull request in full, for the detail view, only from the
  * repository the project's remote names, with the same cache and errors.
+ * `diff` reads its changes the same way: the unified diff up to a size cap,
+ * or GitHub's paged file list when the diff is too large to serve.
  *
  * Background reads (window focus, the interval) may use the cache and do not
  * spend the quota's reserve; everything else is a read the reader asked for.
@@ -23,6 +25,11 @@ import type {
   PullRequestDetailInput,
   PullRequestDetailResponse
 } from '@shared/contracts/pullRequestDetail'
+import type {
+  PullRequestDiffFile,
+  PullRequestDiffInput,
+  PullRequestDiffResponse
+} from '@shared/contracts/pullRequestDiff'
 import type { PullRequestListEntry } from '@shared/contracts/pullRequest'
 import type {
   PullRequestListError,
@@ -46,11 +53,32 @@ import {
   pullRequestSearchGraphQlQuery,
   type GitHubPullRequestSearchItem
 } from './github/gitHubPullRequestSearch'
+import {
+  decodePullRequestFilesPage,
+  decodePullRequestRefs,
+  parseUnifiedDiff
+} from './github/gitHubPullRequestDiff'
+import type { GitHubRemote } from './github/gitHubRemote'
 import type { GitHubRepositoryResolver } from './github/gitHubRepositoryResolver'
+import type { GitHubRestClient } from './github/gitHubRestClient'
 
 const CACHE_TTL_MS = 30_000
 const RESOLVE_CONCURRENCY = 12
 const GITHUB_HOST = 'github.com'
+const JSON_ACCEPT = 'application/vnd.github+json'
+const DIFF_ACCEPT = 'application/vnd.github.diff'
+/** The pull request's own JSON, read for its commits and file count. */
+const REFS_MAX_BYTES = 2 * 1024 * 1024
+/** The whole unified diff; past it the file list answers instead. */
+const DIFF_MAX_BYTES = 20 * 1024 * 1024
+const FILES_PAGE_SIZE = 100
+/** GitHub lists 3000 files at most, a hundred a page. */
+const FILES_MAX_PAGES = 30
+const FILES_PAGE_MAX_BYTES = 8 * 1024 * 1024
+/** Paging stops once the pages read hold this much, and the rest is reported missing. */
+const FILES_MAX_BYTES = 32 * 1024 * 1024
+/** Diffs are large, so only the latest few are kept. */
+const DIFF_CACHE_ENTRIES = 8
 
 export interface PullRequestService {
   list(
@@ -59,6 +87,8 @@ export interface PullRequestService {
   ): Promise<PullRequestListResponse>
   /** One pull request in full; `refresh` skips the cache. */
   detail(input: PullRequestDetailInput): Promise<PullRequestDetailResponse>
+  /** One pull request's changes, file by file; `refresh` skips the cache. */
+  diff(input: PullRequestDiffInput): Promise<PullRequestDiffResponse>
 }
 
 interface WorkspaceRepository {
@@ -70,7 +100,56 @@ const AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to list pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const DETAIL_AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to open pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+const DIFF_AUTH_REQUIRED_MESSAGE =
+  'Connect GitHub to read pull request changes: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project.'
+const TOO_LARGE_MESSAGE = "This pull request's changes are too large to show here."
+
+/** Even a page of the file list went past its cap. */
+class DiffTooLargeError extends Error {}
+
+/**
+ * Successful answers kept for `ttlMs` (the newest `maxEntries`), and one read
+ * in flight per key that later callers join. A refresh starts its own read;
+ * an older read finishing meanwhile leaves the refresh's entry in place.
+ */
+function createReadCache<R extends { readonly ok: boolean }>(options: {
+  readonly now: () => number
+  readonly ttlMs: number
+  readonly maxEntries?: number
+}): (key: string, refresh: boolean, read: () => Promise<R>) => Promise<R> {
+  const held = new Map<string, { response: R; at: number }>()
+  const inFlight = new Map<string, Promise<R>>()
+  return (key, refresh, read) => {
+    const entry = held.get(key)
+    if (!refresh && entry !== undefined && options.now() - entry.at < options.ttlMs) {
+      return Promise.resolve(entry.response)
+    }
+    const pending = inFlight.get(key)
+    if (pending !== undefined && !refresh) return pending
+    const run = read().then((response) => {
+      if (response.ok) {
+        for (const [cachedKey, cached] of held) {
+          if (options.now() - cached.at >= options.ttlMs) held.delete(cachedKey)
+        }
+        held.delete(key)
+        held.set(key, { response, at: options.now() })
+        for (const oldest of held.keys()) {
+          if (held.size <= (options.maxEntries ?? Number.POSITIVE_INFINITY)) break
+          held.delete(oldest)
+        }
+      }
+      return response
+    })
+    inFlight.set(key, run)
+    // A refresh started meanwhile owns the entry by then; only this run's own entry goes.
+    const settle = (): void => {
+      if (inFlight.get(key) === run) inFlight.delete(key)
+    }
+    void run.then(settle, settle)
+    return run
+  }
+}
 
 async function mapWithConcurrency<T, R>(
   items: ReadonlyArray<T>,
@@ -175,6 +254,7 @@ export function createPullRequestService(options: {
   readonly credentials: GitHubCredentials
   readonly resolver: GitHubRepositoryResolver
   readonly client: GitHubGraphQlClient
+  readonly rest: GitHubRestClient
   readonly viewer: GitHubViewerCache
   readonly now?: () => number
   readonly cacheTtlMs?: number
@@ -348,46 +428,48 @@ export function createPullRequestService(options: {
     return run
   }
 
-  const details = new Map<
-    string,
-    { response: PullRequestDetailResponse & { ok: true }; at: number }
-  >()
-  const detailsInFlight = new Map<string, Promise<PullRequestDetailResponse>>()
-
-  const detail = async (input: PullRequestDetailInput): Promise<PullRequestDetailResponse> => {
+  /** The project's GitHub remote, only when it names the repository asked for. */
+  const projectRemote = async (input: PullRequestDetailInput): Promise<GitHubRemote | null> => {
     const project = (await options.listProjects()).find((entry) => entry.id === input.projectId)
     const remote =
       project === undefined
         ? null
         : await options.resolver.resolve(project.workspaceRoot, { refresh: input.refresh === true })
-    if (remote === null || remote.repository.toLowerCase() !== input.repository.toLowerCase()) {
+    return remote !== null && remote.repository.toLowerCase() === input.repository.toLowerCase()
+      ? remote
+      : null
+  }
+
+  const readKey = (
+    credential: GitHubCredential,
+    input: PullRequestDetailInput,
+    remote: GitHubRemote
+  ): string =>
+    JSON.stringify([credential.fingerprint, input.projectId, remote.repository, input.number])
+
+  const notFoundIn = (
+    remote: GitHubRemote,
+    number: number
+  ): { readonly ok: false; readonly error: { kind: 'not_found'; message: string } } => ({
+    ok: false,
+    error: {
+      kind: 'not_found',
+      message: `GitHub has no pull request #${number} in ${remote.repository}.`
+    }
+  })
+
+  const cachedDetail = createReadCache<PullRequestDetailResponse>({ now, ttlMs })
+
+  const detail = async (input: PullRequestDetailInput): Promise<PullRequestDetailResponse> => {
+    const remote = await projectRemote(input)
+    if (remote === null) {
       return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
     }
     const credential = await options.credentials.get()
     if (credential === null) {
       return { ok: false, error: { kind: 'auth_required', message: DETAIL_AUTH_REQUIRED_MESSAGE } }
     }
-    const key = JSON.stringify([
-      credential.fingerprint,
-      input.projectId,
-      remote.repository,
-      input.number
-    ])
-    const held = details.get(key)
-    if (input.refresh !== true && held !== undefined && now() - held.at < ttlMs) {
-      return held.response
-    }
-    const pending = detailsInFlight.get(key)
-    if (pending !== undefined && input.refresh !== true) return pending
-
-    const notFound = (): PullRequestDetailResponse => ({
-      ok: false,
-      error: {
-        kind: 'not_found',
-        message: `GitHub has no pull request #${input.number} in ${remote.repository}.`
-      }
-    })
-    const run = (async (): Promise<PullRequestDetailResponse> => {
+    return cachedDetail(readKey(credential, input, remote), input.refresh === true, async () => {
       try {
         const body = await options.client.query(
           credential,
@@ -400,37 +482,148 @@ export function createPullRequestService(options: {
           repository: remote.repository,
           number: input.number
         })
-        if (decoded === null) return notFound()
-        const response = {
-          ok: true as const,
-          detail: decoded,
-          fetchedAt: new Date(now()).toISOString()
-        }
-        for (const [cachedKey, cached] of details) {
-          if (now() - cached.at >= ttlMs) details.delete(cachedKey)
-        }
-        details.set(key, { response, at: now() })
-        return response
+        if (decoded === null) return notFoundIn(remote, input.number)
+        return { ok: true, detail: decoded, fetchedAt: new Date(now()).toISOString() }
       } catch (cause) {
         if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
           options.credentials.invalidate()
         }
         // A missing number answers HTTP 200 with a NOT_FOUND error, which the client throws.
-        if (cause instanceof GitHubApiError && cause.kind === 'not_found') return notFound()
+        if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
+          return notFoundIn(remote, input.number)
+        }
         return errorResponse(
           cause,
           'Could not load the pull request.',
           'Pull request detail failed.'
         )
       }
-    })()
-    detailsInFlight.set(key, run)
-    // A refresh started meanwhile owns the entry by then; only this run's own entry goes.
-    void run.finally(() => {
-      if (detailsInFlight.get(key) === run) detailsInFlight.delete(key)
     })
-    return run
   }
 
-  return { list, detail }
+  /** GitHub's paged file list, a hundred files a page, up to its 3000-file limit or the byte budget. */
+  const readFiles = async (
+    credential: GitHubCredential,
+    path: string
+  ): Promise<{ files: PullRequestDiffFile[]; complete: boolean }> => {
+    const files: PullRequestDiffFile[] = []
+    let bytes = 0
+    for (let page = 1; page <= FILES_MAX_PAGES; page += 1) {
+      const answer = await options.rest.get(
+        credential,
+        `${path}/files?per_page=${FILES_PAGE_SIZE}&page=${page}`,
+        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES }
+      )
+      // A page cut at the cap is a JSON prefix: nothing of it can be read.
+      if (answer.truncated) throw new DiffTooLargeError()
+      const decoded = decodePullRequestFilesPage(answer.body)
+      if (decoded === null) {
+        throw new GitHubApiError(
+          'failed',
+          'GitHub answered with a file list that could not be read.'
+        )
+      }
+      files.push(...decoded.files)
+      bytes += answer.body.length
+      if (decoded.rawCount < FILES_PAGE_SIZE) return { files, complete: true }
+      if (bytes > FILES_MAX_BYTES) break
+    }
+    return { files, complete: false }
+  }
+
+  const cachedDiff = createReadCache<PullRequestDiffResponse>({
+    now,
+    ttlMs,
+    maxEntries: DIFF_CACHE_ENTRIES
+  })
+
+  const diff = async (input: PullRequestDiffInput): Promise<PullRequestDiffResponse> => {
+    const remote = await projectRemote(input)
+    if (remote === null) {
+      return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
+    }
+    const credential = await options.credentials.get()
+    if (credential === null) {
+      return { ok: false, error: { kind: 'auth_required', message: DIFF_AUTH_REQUIRED_MESSAGE } }
+    }
+    const path = `repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.name)}/pulls/${input.number}`
+    return cachedDiff(readKey(credential, input, remote), input.refresh === true, async () => {
+      try {
+        const refs = decodePullRequestRefs(
+          (
+            await options.rest.get(credential, path, {
+              accept: JSON_ACCEPT,
+              maxBytes: REFS_MAX_BYTES
+            })
+          ).body
+        )
+        let source: 'diff' | 'files' = 'diff'
+        let files: PullRequestDiffFile[] | null = null
+        let complete = true
+        let refusal: GitHubApiError | null = null
+        try {
+          const answer = await options.rest.get(credential, path, {
+            accept: DIFF_ACCEPT,
+            maxBytes: DIFF_MAX_BYTES
+          })
+          // A diff cut at the cap ends mid-file; the file list serves whole files instead.
+          if (!answer.truncated) files = parseUnifiedDiff(answer.body)
+        } catch (cause) {
+          // GitHub refuses a diff it considers too large (406, 422); any answered refusal
+          // tries the file list. A missing token, a rate limit or the network do not.
+          if (!(cause instanceof GitHubApiError && cause.kind === 'failed')) throw cause
+          refusal = cause
+        }
+        if (files === null) {
+          source = 'files'
+          try {
+            ;({ files, complete } = await readFiles(credential, path))
+          } catch (cause) {
+            // A file list failing too reports the diff's refusal, the one that explains the page.
+            if (refusal !== null && cause instanceof GitHubApiError && cause.kind === 'failed') {
+              throw refusal
+            }
+            throw cause
+          }
+        }
+        const changedFiles = refs.changedFiles ?? files.length
+        return {
+          ok: true,
+          diff: {
+            projectId: input.projectId,
+            repository: remote.repository,
+            number: input.number,
+            headSha: refs.headSha,
+            baseSha: refs.baseSha,
+            source,
+            files,
+            additions: files.reduce((sum, file) => sum + file.additions, 0),
+            deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+            changedFiles,
+            truncated:
+              source === 'files' &&
+              (refs.changedFiles === null ? !complete : refs.changedFiles > files.length)
+          },
+          fetchedAt: new Date(now()).toISOString()
+        }
+      } catch (cause) {
+        if (cause instanceof DiffTooLargeError) {
+          return { ok: false, error: { kind: 'too_large', message: TOO_LARGE_MESSAGE } }
+        }
+        if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
+          options.credentials.invalidate()
+        }
+        if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
+          return notFoundIn(remote, input.number)
+        }
+        return errorResponse(
+          cause,
+          'Could not load the pull request changes.',
+          'Pull request diff failed.'
+        )
+      }
+    })
+  }
+
+  return { list, detail, diff }
 }

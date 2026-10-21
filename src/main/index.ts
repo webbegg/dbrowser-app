@@ -77,6 +77,7 @@ import { createGitHubCredentials } from './sourceControl/github/gitHubCredential
 import { createGitHubGraphQlClient } from './sourceControl/github/gitHubGraphQlClient'
 import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
 import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
+import { createGitHubRestClient } from './sourceControl/github/gitHubRestClient'
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
 import { createPullRequestService } from './sourceControl/pullRequestService'
 import { createQuitGuard } from './terminal/quitGuard'
@@ -304,10 +305,14 @@ const gitHubCredentials = createGitHubCredentials({
   // `gh` is found through the login-shell PATH.
   ready: shellEnvironmentReady
 })
-const gitHubClient = createGitHubGraphQlClient({
-  fetch: (input, init) => fetch(input, init),
+// One rate limiter for both clients: GraphQL and REST report their own quotas, and a pause holds for both.
+const gitHubTransport = {
+  fetch: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    fetch(input, init),
   rateLimit: createGitHubRateLimit()
-})
+}
+const gitHubClient = createGitHubGraphQlClient(gitHubTransport)
+const gitHubRestClient = createGitHubRestClient(gitHubTransport)
 const gitHubViewer = createGitHubViewerCache({ client: gitHubClient })
 const gitHubAuth = createGitHubAuth({
   tokenStore: gitHubTokenStore,
@@ -323,6 +328,7 @@ const pullRequestService = createPullRequestService({
     ready: shellEnvironmentReady
   }),
   client: gitHubClient,
+  rest: gitHubRestClient,
   viewer: gitHubViewer
 })
 
