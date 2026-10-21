@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import {
   AutomationTimeoutError,
   createAutomationSessions,
   createKeyedQueue,
-  type AutomationConnection
+  type AutomationConnection,
+  type AutomationSessions
 } from './automationSessions'
 
 interface FakePage {
@@ -32,7 +33,14 @@ function deferred<T>(): {
   return { promise, resolve, reject }
 }
 
-function setup(options: { idleMs?: number } = {}) {
+interface Harness {
+  readonly sessions: AutomationSessions<FakePage>
+  readonly connect: Mock<(projectId: string) => Promise<FakeConnection>>
+  readonly connections: FakeConnection[]
+  readonly driving: string[][]
+}
+
+function setup(options: { idleMs?: number } = {}): Harness {
   const connections: FakeConnection[] = []
   const driving: string[][] = []
   let nextId = 1

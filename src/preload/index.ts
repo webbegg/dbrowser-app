@@ -1,15 +1,30 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC_CHANNELS,
+  decodeMcpDrivingSnapshot,
   type DesktopBridge,
   type DevServerEvent,
   type LocalServersSnapshot,
+  type McpDrivingSnapshot,
   type PreviewShortcutEvent,
   type PreviewState,
   type Project,
   type ProjectCloneSnapshot,
   type TerminalEvent
 } from '@shared/contracts'
+
+// Main pushes the projects an agent drives on every change and once each
+// page load finishes. The preload listens before any page script runs and
+// keeps the latest snapshot, so a listener added later (React mounts after
+// the load) starts from the current state.
+let agentDriving: McpDrivingSnapshot = { projectIds: [] }
+const agentDrivingListeners = new Set<(snapshot: McpDrivingSnapshot) => void>()
+ipcRenderer.on(IPC_CHANNELS.mcpDrivingChanged, (_event: IpcRendererEvent, payload: unknown) => {
+  const snapshot = decodeMcpDrivingSnapshot(payload)
+  if (!snapshot) return
+  agentDriving = snapshot
+  for (const listener of agentDrivingListeners) listener(snapshot)
+})
 
 const bridge: DesktopBridge = {
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getAppInfo),
@@ -148,7 +163,14 @@ const bridge: DesktopBridge = {
   regenerateMcpToken: () => ipcRenderer.invoke(IPC_CHANNELS.mcpRegenerateToken),
   // Fire-and-forget like terminal writes: main decodes and keeps the id.
   reportActiveProject: (projectId) =>
-    ipcRenderer.send(IPC_CHANNELS.mcpReportActiveProject, { projectId })
+    ipcRenderer.send(IPC_CHANNELS.mcpReportActiveProject, { projectId }),
+  onAgentDriving: (listener) => {
+    agentDrivingListeners.add(listener)
+    listener(agentDriving)
+    return () => {
+      agentDrivingListeners.delete(listener)
+    }
+  }
 }
 
 // Use `contextBridge` APIs to expose the bridge to the renderer only if context

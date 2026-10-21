@@ -9,7 +9,7 @@
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { LocalServersSnapshot } from './localServers'
-import type { McpServerStatus } from './mcp'
+import type { McpDrivingSnapshot, McpServerStatus } from './mcp'
 import type {
   AddProjectResult,
   CreateNewProjectInput,
@@ -116,7 +116,8 @@ export const IPC_CHANNELS = {
   localServersChanged: 'desktop:local-servers-changed',
   mcpGetStatus: 'desktop:mcp-get-status',
   mcpRegenerateToken: 'desktop:mcp-regenerate-token',
-  mcpReportActiveProject: 'desktop:mcp-report-active-project'
+  mcpReportActiveProject: 'desktop:mcp-report-active-project',
+  mcpDrivingChanged: 'desktop:mcp-driving-changed'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
@@ -369,4 +370,11 @@ export interface DesktopBridge {
    * ignored.
    */
   reportActiveProject: (projectId: string | null) => void
+  /**
+   * The projects an agent is driving through the MCP tools (a Playwright
+   * session is connected to their browser). The listener gets the latest
+   * snapshot at once, then every change; malformed pushes are dropped.
+   * Returns the unsubscribe function.
+   */
+  onAgentDriving: (listener: (snapshot: McpDrivingSnapshot) => void) => () => void
 }

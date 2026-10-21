@@ -81,4 +81,8 @@ describe('MCP channels', () => {
     expect(IPC_CHANNELS.mcpRegenerateToken).toBe('desktop:mcp-regenerate-token')
     expect(IPC_CHANNELS.mcpReportActiveProject).toBe('desktop:mcp-report-active-project')
   })
+
+  it('exposes the agent driving push channel', () => {
+    expect(IPC_CHANNELS.mcpDrivingChanged).toBe('desktop:mcp-driving-changed')
+  })
 })
