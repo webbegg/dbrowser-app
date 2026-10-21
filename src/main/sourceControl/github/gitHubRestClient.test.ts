@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { GitHubApiError } from './gitHubGraphQlClient'
-import { GitHubBodyTimeoutError } from './gitHubHttp'
+import { GitHubAbortedError, GitHubBodyTimeoutError } from './gitHubHttp'
 import { slowFetch } from './slowFetch.testing'
 import { createGitHubRateLimit } from './gitHubRateLimit'
 import { createGitHubRestClient, type GitHubRestClient } from './gitHubRestClient'
@@ -93,6 +93,68 @@ describe('createGitHubRestClient timeouts', () => {
     const error = await failure(read(slowFetch({ chunks: 8, intervalMs: 20 })))
     expect(error.kind).toBe('network')
     expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+  })
+})
+
+describe('createGitHubRestClient stop signal', () => {
+  const read = (
+    fetch: typeof globalThis.fetch,
+    signal: AbortSignal,
+    bodyTimeout?: { idleMs: number; totalMs: number }
+  ): Promise<{ body: string; truncated: boolean }> =>
+    createGitHubRestClient({
+      fetch,
+      rateLimit: createGitHubRateLimit({ now: () => NOW }),
+      now: () => NOW,
+      timeoutMs: 5_000
+    }).get(CREDENTIAL, 'repos/acme/web/pulls/7', {
+      accept: DIFF,
+      maxBytes: 1024 * 1024,
+      signal,
+      ...(bodyTimeout === undefined ? {} : { bodyTimeout })
+    })
+
+  it('stops waiting for headers once the signal aborts', async () => {
+    const stop = new AbortController()
+    const pending = failure(
+      read(slowFetch({ headerMs: 5_000, chunks: 1, intervalMs: 0 }), stop.signal)
+    )
+    stop.abort()
+    const error = await pending
+    expect(error).toBeInstanceOf(GitHubAbortedError)
+    expect(error.kind).toBe('network')
+  })
+
+  it.each([
+    ['with', { idleMs: 5_000, totalMs: 10_000 }],
+    ['without', undefined]
+  ])('stops a body mid-read %s body limits', async (_label, bodyTimeout) => {
+    const stop = new AbortController()
+    const fetch = slowFetch({ chunks: 100, intervalMs: 5 })
+    const pending = failure(read(fetch, stop.signal, bodyTimeout))
+    setTimeout(() => stop.abort(), 20)
+    const error = await pending
+    expect(error).toBeInstanceOf(GitHubAbortedError)
+    expect(error.status).toBe(200)
+  })
+
+  it('stops a body that ignores the abort', async () => {
+    const stop = new AbortController()
+    // A stream that never sends and never errors, whatever the signal does.
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) }), {
+        status: 200
+      })
+    const pending = failure(read(fetch, stop.signal))
+    setTimeout(() => stop.abort(), 5)
+    await expect(pending).resolves.toBeInstanceOf(GitHubAbortedError)
+  })
+
+  it('does not send a request whose signal already aborted', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    const error = await failure(read(fetch, AbortSignal.abort()))
+    expect(error).toBeInstanceOf(GitHubAbortedError)
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 

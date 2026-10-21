@@ -15,7 +15,8 @@
  * `detail` reads one pull request in full, for the detail view, only from the
  * repository the project's remote names, with the same cache and errors.
  * `diff` reads its changes the same way: the unified diff up to a size cap,
- * or GitHub's paged file list when the diff is too large to serve.
+ * or GitHub's paged file list when the diff is too large to serve, all within
+ * one four-minute budget.
  *
  * Background reads (window focus, the interval) may use the cache and do not
  * spend the quota's reserve; everything else is a read the reader asked for.
@@ -41,7 +42,11 @@ import type {
 import type { GitHubViewerCache } from './github/gitHubAuth'
 import type { GitHubCredential, GitHubCredentials } from './github/gitHubCredentials'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
-import { GitHubBodyTimeoutError, type GitHubBodyTimeout } from './github/gitHubHttp'
+import {
+  GitHubAbortedError,
+  GitHubBodyTimeoutError,
+  type GitHubBodyTimeout
+} from './github/gitHubHttp'
 import {
   decodePullRequestDetail,
   pullRequestDetailGraphQlQuery
@@ -84,6 +89,12 @@ const FILES_MAX_BYTES = 32 * 1024 * 1024
  * take three minutes in all.
  */
 const LARGE_BODY_TIMEOUT: GitHubBodyTimeout = { idleMs: 30_000, totalMs: 180_000 }
+/**
+ * One diff read in all: the pull request's JSON, the diff and every page of
+ * the file list. Past it the read stops with `DIFF_DEADLINE_MESSAGE` rather
+ * than running on for each page's own limits.
+ */
+const DIFF_READ_BUDGET_MS = 240_000
 /** Diffs are large, so only the latest few are kept, and only while their patches fit the budget. */
 const DIFF_CACHE_ENTRIES = 4
 /** Characters of patches and paths held across cached diffs; an answer larger than this is not kept. */
@@ -115,6 +126,8 @@ const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project
 const TOO_LARGE_MESSAGE = "This pull request's changes are too large to show here."
 const LIST_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. The list reads again once it resets.'
 const READ_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. Try again once it resets.'
+const DIFF_DEADLINE_MESSAGE =
+  'GitHub took too long to send the changes. Try again, or read them on GitHub.'
 
 /** Even a page of the file list went past its cap. */
 class DiffTooLargeError extends Error {}
@@ -303,6 +316,8 @@ export function createPullRequestService(options: {
   readonly cacheTtlMs?: number
   /** The diff cache's budget in characters of patches and paths. */
   readonly diffCacheMaxBytes?: number
+  /** How long one diff read may take across all its requests. */
+  readonly diffReadBudgetMs?: number
 }): PullRequestService {
   const now = options.now ?? Date.now
   const ttlMs = options.cacheTtlMs ?? CACHE_TTL_MS
@@ -550,7 +565,8 @@ export function createPullRequestService(options: {
   /** GitHub's paged file list, a hundred files a page, up to its 3000-file limit or the byte budget. */
   const readFiles = async (
     credential: GitHubCredential,
-    path: string
+    path: string,
+    signal: AbortSignal
   ): Promise<{ files: PullRequestDiffFile[]; complete: boolean }> => {
     const files: PullRequestDiffFile[] = []
     let bytes = 0
@@ -558,7 +574,12 @@ export function createPullRequestService(options: {
       const answer = await options.rest.get(
         credential,
         `${path}/files?per_page=${FILES_PAGE_SIZE}&page=${page}`,
-        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES, bodyTimeout: LARGE_BODY_TIMEOUT }
+        {
+          accept: JSON_ACCEPT,
+          maxBytes: FILES_PAGE_MAX_BYTES,
+          bodyTimeout: LARGE_BODY_TIMEOUT,
+          signal
+        }
       )
       // A page cut at the cap is a JSON prefix: nothing of it can be read.
       if (answer.truncated) throw new DiffTooLargeError()
@@ -598,12 +619,20 @@ export function createPullRequestService(options: {
     }
     const path = `repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.name)}/pulls/${input.number}`
     return cachedDiff(readKey(credential, input, remote), input.refresh === true, async () => {
+      // One stop for every request of this read; the transport ends whichever is running.
+      const deadline = new AbortController()
+      const timer = setTimeout(
+        () => deadline.abort(),
+        options.diffReadBudgetMs ?? DIFF_READ_BUDGET_MS
+      )
+      const signal = deadline.signal
       try {
         const refs = decodePullRequestRefs(
           (
             await options.rest.get(credential, path, {
               accept: JSON_ACCEPT,
-              maxBytes: REFS_MAX_BYTES
+              maxBytes: REFS_MAX_BYTES,
+              signal
             })
           ).body
         )
@@ -615,7 +644,8 @@ export function createPullRequestService(options: {
           const answer = await options.rest.get(credential, path, {
             accept: DIFF_ACCEPT,
             maxBytes: DIFF_MAX_BYTES,
-            bodyTimeout: LARGE_BODY_TIMEOUT
+            bodyTimeout: LARGE_BODY_TIMEOUT,
+            signal
           })
           // A diff cut at the cap ends mid-file; the file list serves whole files instead.
           if (!answer.truncated) files = parseUnifiedDiff(answer.body)
@@ -635,7 +665,7 @@ export function createPullRequestService(options: {
         if (files === null) {
           source = 'files'
           try {
-            ;({ files, complete } = await readFiles(credential, path))
+            ;({ files, complete } = await readFiles(credential, path, signal))
           } catch (cause) {
             // A file list failing too reports the diff's refusal, the one that explains the page.
             if (refusal !== null && cause instanceof GitHubApiError && cause.kind === 'failed') {
@@ -665,6 +695,9 @@ export function createPullRequestService(options: {
           fetchedAt: new Date(now()).toISOString()
         }
       } catch (cause) {
+        if (cause instanceof GitHubAbortedError && signal.aborted) {
+          return { ok: false, error: { kind: 'network', message: DIFF_DEADLINE_MESSAGE } }
+        }
         if (cause instanceof DiffTooLargeError) {
           return { ok: false, error: { kind: 'too_large', message: TOO_LARGE_MESSAGE } }
         }
@@ -680,6 +713,8 @@ export function createPullRequestService(options: {
           'Pull request diff failed.',
           READ_RATE_LIMITED_MESSAGE
         )
+      } finally {
+        clearTimeout(timer)
       }
     })
   }

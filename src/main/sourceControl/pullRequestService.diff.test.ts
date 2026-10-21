@@ -5,7 +5,7 @@ import type { PullRequestDiffInput } from '@shared/contracts/pullRequestDiff'
 import type { GitHubCredential } from './github/gitHubCredentials'
 import { createGitHubViewerCache } from './github/gitHubAuth'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
-import { GitHubBodyTimeoutError } from './github/gitHubHttp'
+import { GitHubAbortedError, GitHubBodyTimeoutError } from './github/gitHubHttp'
 import { parseGitHubRemoteUrl } from './github/gitHubRemote'
 import { createGitHubRateLimit } from './github/gitHubRateLimit'
 import { createGitHubRestClient, type GitHubRestClient } from './github/gitHubRestClient'
@@ -63,7 +63,7 @@ interface Setup {
   remote?: string | null
   credential?: GitHubCredential | null
   /** Answers by request: `refs`, `diff`, or `files:<page>`. */
-  answer?: (request: string) => Answer | Promise<Answer>
+  answer?: (request: string, signal: AbortSignal | undefined) => Answer | Promise<Answer>
   /** A real client in place of the scripted `answer`s. */
   rest?: GitHubRestClient
   diffCacheMaxBytes?: number
@@ -94,7 +94,7 @@ function setup(options: Setup = {}): {
   const get = vi.fn<GitHubRestClient['get']>(async (_credential, path, getOptions) => {
     const request = name(path, getOptions.accept)
     const answer = options.answer
-      ? await options.answer(request)
+      ? await options.answer(request, getOptions.signal)
       : request === 'refs'
         ? refs()
         : request === 'diff'
@@ -129,6 +129,77 @@ function refused(status: number): GitHubApiError {
     status
   )
 }
+
+/** An answer that comes after `ms`, or fails as the transport does once `signal` aborts. */
+function slowAnswer(ms: number, answer: Answer, signal: AbortSignal | undefined): Promise<Answer> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(answer), ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      resolve(new GitHubAbortedError(200))
+    })
+  })
+}
+
+describe('PullRequestService.diff overall budget', () => {
+  it('ends a read that passes four minutes across the diff and the file list with a clear error', async () => {
+    vi.useFakeTimers()
+    try {
+      const { service, requests } = setup({
+        answer: (request, signal) =>
+          request === 'refs'
+            ? refs(300)
+            : request === 'diff'
+              ? // The diff stalls near its own three-minute limit; the file list is slow too.
+                slowAnswer(170_000, new GitHubBodyTimeoutError(200), signal)
+              : slowAnswer(60_000, filesPage(Number(request.slice(6)), 100), signal)
+      })
+      let settled: unknown
+      void service.diff(INPUT).then((response) => (settled = response))
+      await vi.advanceTimersByTimeAsync(239_999)
+      expect(settled).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toEqual({
+        ok: false,
+        error: {
+          kind: 'network',
+          message: 'GitHub took too long to send the changes. Try again, or read them on GitHub.'
+        }
+      })
+      expect(requests()).toEqual(['refs', 'diff', 'files:1', 'files:2'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the budget once a read answers in time', async () => {
+    vi.useFakeTimers()
+    try {
+      const { service } = setup()
+      await expect(service.diff(INPUT)).resolves.toMatchObject({ ok: true })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hands every request of one read the same stop signal', async () => {
+    const { service, get } = setup({
+      answer: (request) =>
+        request === 'refs'
+          ? refs(3)
+          : request === 'diff'
+            ? new GitHubBodyTimeoutError(200)
+            : filesPage(1, 3)
+    })
+    await service.diff(INPUT)
+    const signals = get.mock.calls.map(([, , getOptions]) => getOptions.signal)
+    expect(signals).toHaveLength(3)
+    expect(signals[0]).toBeInstanceOf(AbortSignal)
+    expect(new Set(signals).size).toBe(1)
+  })
+})
 
 describe('PullRequestService.diff', () => {
   it("refuses a repository that is not the project's remote before any credential or call", async () => {
