@@ -20,7 +20,8 @@
     "build:linux": "electron-vite build && electron-builder --linux",
     "test": "vitest run",
     "smoke:cdp": "node scripts/smoke/run.mjs cdp-relay",
-    "smoke:mcp": "node scripts/smoke/run.mjs mcp"
+    "smoke:mcp": "node scripts/smoke/run.mjs mcp",
+    "smoke:automation": "node scripts/smoke/run.mjs automation"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
