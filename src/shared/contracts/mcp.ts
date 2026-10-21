@@ -4,6 +4,10 @@
  * the renderer only reads its status, asks for a new token, and reports which
  * project is on screen so tools can default to it. The token never crosses
  * IPC: main keeps it and hands it to the agent registration itself.
+ *
+ * Main also pushes which projects an agent is driving (a Playwright session
+ * is connected to their browser), for the titlebar indicator. The push
+ * carries project ids only, never the CDP URL or its token.
  */
 
 /** Longest accepted project id (matches the other project inputs). */
@@ -18,6 +22,14 @@ export interface McpServerStatus {
   readonly url?: string
   readonly port?: number
   readonly error?: string
+}
+
+/** The most project ids a driving snapshot may carry. */
+export const MAX_MCP_DRIVING_PROJECTS = 1_000
+
+/** The projects whose browser an agent is driving now. */
+export interface McpDrivingSnapshot {
+  readonly projectIds: ReadonlyArray<string>
 }
 
 /** The project the window shows, or `null` outside a project. */
@@ -43,4 +55,21 @@ export function decodeMcpActiveProjectInput(value: unknown): McpActiveProjectInp
     return null
   }
   return { projectId }
+}
+
+function isProjectId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_MCP_PROJECT_ID_LENGTH
+}
+
+export function decodeMcpDrivingSnapshot(value: unknown): McpDrivingSnapshot | null {
+  if (!isRecord(value)) return null
+  const { projectIds } = value
+  if (
+    !Array.isArray(projectIds) ||
+    projectIds.length > MAX_MCP_DRIVING_PROJECTS ||
+    !projectIds.every(isProjectId)
+  ) {
+    return null
+  }
+  return { projectIds: [...projectIds] }
 }

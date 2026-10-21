@@ -5,7 +5,8 @@
  *
  * `preview_status` lists those browsers with their URL and title and which
  * project the window shows. It reads the guests' `webContents` only and never
- * attaches the debugger. The automation tools (T3) register here too.
+ * attaches the debugger. The tools that drive a browser are in
+ * `automationTools.ts` and resolve `projectId` the same way.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'

@@ -15,8 +15,10 @@ import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { IPC_CHANNELS } from '@shared/contracts'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
+import { createAutomationSessions } from './automation/automationSessions'
 import { createCdpEndpoint } from './automation/cdpEndpoint'
 import { createDebuggerLeases } from './automation/debuggerLease'
+import { createPlaywrightConnector } from './automation/playwrightConnection'
 import { createDevServerService } from './devServer/devServerService'
 import { httpProbe } from './devServer/probe'
 import { inspectProject } from './devServer/project'
@@ -24,6 +26,8 @@ import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trus
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
+import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
+import { registerAutomationTools } from './mcp/automationTools'
 import { createMcpHttpServer } from './mcp/mcpHttpServer'
 import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -138,6 +142,24 @@ const cdpEndpoint = createCdpEndpoint({
 })
 previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
 
+// The MCP automation tools drive a project's page with Playwright over that
+// endpoint: one session per project, connected on the first tool call,
+// closed after a minute without calls. Windows hear which projects are
+// driven (ids only) for the titlebar indicator, on every change and after
+// every page load.
+const automationSessions = createAutomationSessions({
+  connect: createPlaywrightConnector({
+    url: (projectId) => cdpEndpoint.url(projectId),
+    actionTimeoutMs: DEFAULT_ACTION_TIMEOUT_MS
+  }),
+  onDrivingChange: (projectIds) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.mcpDrivingChanged, { projectIds })
+    }
+  }
+})
+
 // dbrowser's MCP server for coding agents (`http://127.0.0.1:<port>/mcp`,
 // bearer token), started once the app is ready. Its port and token persist
 // in userData; tools reach the projects' open browsers and default to the
@@ -146,11 +168,17 @@ let activeProjectId: string | null = null
 const mcpServer = createMcpHttpServer({
   config: createMcpConfigStore({ filePath: join(app.getPath('userData'), MCP_CONFIG_FILE_NAME) }),
   serverInfo: { name: 'dbrowser', version: app.getVersion() },
-  registerTools: (server) =>
+  registerTools: (server) => {
     registerPreviewTools(server, {
       guests: () => previewService.openGuests(),
       activeProjectId: () => activeProjectId
     })
+    registerAutomationTools(server, {
+      openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
+      activeProjectId: () => activeProjectId,
+      sessions: automationSessions
+    })
+  }
 })
 
 // Local servers: loopback HTTP servers the user started elsewhere (their own
@@ -314,6 +342,13 @@ function createWindow(): void {
     if (mainWindow.isDestroyed()) return
     mainWindow.webContents.send(IPC_CHANNELS.windowFullscreenStateChanged, fullscreen)
   }
+  // A reloaded page starts from the current agent driving state.
+  mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow.webContents.send(IPC_CHANNELS.mcpDrivingChanged, {
+      projectIds: automationSessions.drivingProjectIds()
+    })
+  })
+
   mainWindow.on('enter-full-screen', () => sendFullscreenState(true))
   mainWindow.on('leave-full-screen', () => sendFullscreenState(false))
 
@@ -413,12 +448,13 @@ app.on('window-all-closed', () => {
 })
 
 // A running `git clone` would outlive the app; end it (git removes its partial checkout).
-// Local server polling stops too, agent CDP clients are disconnected and the
-// MCP server stops listening.
+// Local server polling stops too, the agent's Playwright sessions close (so
+// their debuggers detach), then every CDP client is disconnected, and the MCP
+// server stops listening.
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
-  void cdpEndpoint.close()
+  void automationSessions.closeAll().finally(() => cdpEndpoint.close())
   void mcpServer.close()
 })
 

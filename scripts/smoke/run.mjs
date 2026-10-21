@@ -1,6 +1,7 @@
 // Bundles a smoke's Electron main entry (`scripts/smoke/<name>.main.ts`) with
 // Vite and runs it in Electron: `node scripts/smoke/run.mjs <name>`, e.g.
-// `cdp-relay` or `mcp` (`pnpm smoke:cdp`, `pnpm smoke:mcp`). Needs a display
+// `cdp-relay`, `mcp` or `automation` (`pnpm smoke:cdp`, `pnpm smoke:mcp`,
+// `pnpm smoke:automation`). Needs a display
 // (smokes open a hidden window) and `pnpm install`. No browser download:
 // the smokes drive Electron's own guests. Dependencies stay external so
 // Electron loads them from the app's node_modules, as the packaged app does.

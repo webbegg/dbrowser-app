@@ -3,15 +3,18 @@ import type { ComponentPropsWithoutRef } from 'react'
 
 import { cn } from '../lib/utils'
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from '../workspaceTitlebar'
+import { ActiveProjectAgentDrivingIndicator } from './AgentDrivingIndicator'
 
 /**
  * Shared workspace top-bar geometry. The height is `!important` so callers cannot
- * grow the bar and pull its content off the sidebar header's center line.
+ * grow the bar and pull its content off the sidebar header's center line. The
+ * agent driving badge for the project on screen sits at its trailing edge.
  */
 export function WorkspacePageHeader({
   electron = false,
   reserveNativeControls = electron,
   className,
+  children,
   ...props
 }: ComponentPropsWithoutRef<'header'> & {
   readonly electron?: boolean
@@ -27,6 +30,9 @@ export function WorkspacePageHeader({
         className
       )}
       {...props}
-    />
+    >
+      {children}
+      <ActiveProjectAgentDrivingIndicator />
+    </header>
   )
 }
