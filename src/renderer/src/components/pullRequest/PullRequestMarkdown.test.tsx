@@ -97,4 +97,89 @@ describe('PullRequestMarkdown', () => {
       'https://github.com/user-attachments/assets/abc'
     )
   })
+
+  // Regression inputs from the T2 independent verification.
+  it('makes no hostile link clickable, however it is spelled', async () => {
+    const hostile = [
+      '[a](javascript:alert(1))',
+      '[b](JaVaScRiPt:alert(1))',
+      '[c](java&#115;cript:alert(1))',
+      '[d](&#106;avascript:alert(1))',
+      '[e](<\u0001javascript:alert(1)>)',
+      '[f](<\tjavascript:alert(1)>)',
+      '[g](  javascript:alert(1))',
+      '[h](%6Aavascript:alert(1))',
+      '[i](data:text/html,<script>alert(1)</script>)',
+      '[j](file:///etc/passwd)',
+      '[k](vbscript:msgbox)',
+      '[l](//evil.com)',
+      '[m](https://user:pass@github.com/x)',
+      '[n](https://user@github.com/x)',
+      '[o](https://github.com@evil.com/)',
+      '[p](blob:https://evil.com/1)',
+      '[q](about:blank)',
+      '[r](chrome://settings)',
+      '[s](devtools://x)',
+      '[t](mailto:a@b.c)',
+      '[u](/relative)',
+      '[v](#frag)',
+      '<javascript:alert(1)>',
+      '[w][r1]\n\n[r1]: javascript:alert(1)',
+      `[x](https://github.com/${'a'.repeat(2100)})`
+    ].join('\n\n')
+    await render(hostile)
+    const hrefs = Array.from(container.querySelectorAll('a')).map((link) =>
+      link.getAttribute('href')
+    )
+    expect(hrefs.filter((href) => href !== null)).toEqual([])
+  })
+
+  it('renders no active element from raw HTML', async () => {
+    await render(
+      [
+        '<a href="javascript:alert(1)">x</a>',
+        '<img src=x onerror=alert(1)>',
+        '<iframe src="https://evil.com"></iframe>',
+        '<script>alert(1)</script>',
+        '<style>body{display:none}</style>',
+        '<form><input name=a></form>',
+        '<svg><a href="javascript:alert(1)">s</a></svg>'
+      ].join('\n\n')
+    )
+    expect(
+      container.querySelectorAll('script, iframe, img, style, form, svg, object, embed')
+    ).toHaveLength(0)
+    const attributes = Array.from(container.querySelectorAll('*')).flatMap((element) =>
+      Array.from(element.attributes).map((attribute) => attribute.name)
+    )
+    expect(attributes.filter((name) => name.startsWith('on'))).toEqual([])
+  })
+
+  it('sends only https github.com links to the GitHub opener', async () => {
+    const open = vi.fn<(url: string) => void>()
+    vi.stubGlobal('open', open)
+    const openGitHub = await render(
+      [
+        '[a](https://github.com.evil.com/x)',
+        '[b](https://evil.com/github.com)',
+        '[c](https://github.com:8443/x)',
+        '[d](http://github.com/x)',
+        '[e](https://GITHUB.COM/a)',
+        '<https://github.com/o/r/pull/1>'
+      ].join('\n\n')
+    )
+    for (const name of ['a', 'b', 'c', 'd', 'e', 'https://github.com/o/r/pull/1']) {
+      await act(async () => linkNamed(name)?.click())
+    }
+    expect(openGitHub.mock.calls.map(([url]) => url)).toEqual([
+      'https://github.com/a',
+      'https://github.com/o/r/pull/1'
+    ])
+    expect(open.mock.calls.map(([url]) => url)).toEqual([
+      'https://github.com.evil.com/x',
+      'https://evil.com/github.com',
+      'https://github.com:8443/x',
+      'http://github.com/x'
+    ])
+  })
 })

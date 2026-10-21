@@ -55,6 +55,30 @@ describe('validatePullRequestsSearch', () => {
   })
 })
 
+describe('validatePullRequestsSearch hostile selections', () => {
+  // Regression inputs from the T2 independent verification.
+  it.each([
+    { selectedNumber: '-1' },
+    { selectedNumber: '0' },
+    { selectedNumber: '1e3' },
+    { selectedNumber: '99999999999999999' },
+    { selectedNumber: 1.5 },
+    { selectedNumber: Number.MAX_SAFE_INTEGER + 2 },
+    { selectedNumber: ' 1' },
+    { selectedNumber: '١' },
+    { selectedNumber: undefined },
+    { selectedProjectId: '' },
+    { selectedProjectId: 'p'.repeat(201) },
+    { selectedProjectId: ['p'] },
+    { selectedRepository: 'o/r/x' },
+    { selectedRepository: 'o/r\n' },
+    { selectedRepository: 'evil.com/o/r' },
+    { selectedRepository: '../../etc' }
+  ])('drops the selection %o', (override) => {
+    expect(validatePullRequestsSearch({ ...SELECTION, ...override })).toEqual({})
+  })
+})
+
 describe('listScopeSearch', () => {
   it('changes the list controls without closing the open pull request', () => {
     expect(
