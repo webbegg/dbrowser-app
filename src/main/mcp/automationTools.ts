@@ -333,9 +333,15 @@ export function registerAutomationTools(server: McpServer, deps: AutomationToolD
       annotations: { readOnlyHint: false, openWorldHint: false }
     },
     async (input) =>
-      drive(input.projectId, async (page) =>
-        truncateText(serializeEvaluateValue(await page.evaluate(input.expression)))
-      )
+      drive(input.projectId, async (page) => {
+        // Playwright evaluates a string as an expression and returns a
+        // function value as is; evaluating it here calls function sources too.
+        const value: unknown = await page.evaluate((source) => {
+          const result: unknown = globalThis.eval(source)
+          return typeof result === 'function' ? (result as () => unknown)() : result
+        }, input.expression)
+        return truncateText(serializeEvaluateValue(value))
+      })
   )
 
   server.registerTool(
