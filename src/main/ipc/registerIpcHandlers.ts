@@ -42,6 +42,7 @@ import {
   type ProjectCloneStartInput,
   type ProjectEnvSnapshot,
   type PullRequestDetailResponse,
+  type PullRequestDiffResponse,
   type PullRequestListResponse,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
@@ -81,7 +82,7 @@ export interface IpcHandlerDependencies {
   /** `shell.openPath`: resolves with an error message, or `''` on success. */
   readonly openPath: (path: string) => Promise<string>
   readonly gitHubAuth: GitHubAuth
-  readonly pullRequests: Pick<PullRequestService, 'list' | 'detail'>
+  readonly pullRequests: Pick<PullRequestService, 'list' | 'detail' | 'diff'>
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
@@ -380,6 +381,13 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     IPC_CHANNELS.getPullRequestDetail,
     (_event, input: unknown): Promise<PullRequestDetailResponse> =>
       deps.pullRequests.detail(decodePullRequestDetailInput(input))
+  )
+
+  // The diff asks the same question as the detail, so it is checked the same way.
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestDiff,
+    (_event, input: unknown): Promise<PullRequestDiffResponse> =>
+      deps.pullRequests.diff(decodePullRequestDetailInput(input))
   )
 
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {

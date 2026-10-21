@@ -42,6 +42,7 @@ import type {
 import type { PreviewPickEvent } from './pick'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
+import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
@@ -89,6 +90,7 @@ export const IPC_CHANNELS = {
   refreshPullRequests: 'desktop:refresh-pull-requests',
   openPullRequestUrl: 'desktop:open-pull-request-url',
   getPullRequestDetail: 'desktop:get-pull-request-detail',
+  getPullRequestDiff: 'desktop:get-pull-request-diff',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
@@ -247,6 +249,12 @@ export interface DesktopBridge {
    * `refresh` is set.
    */
   getPullRequestDetail: (input: PullRequestDetailInput) => Promise<PullRequestDetailResponse>
+  /**
+   * One pull request's changes, file by file: the unified diff, or GitHub's
+   * paged file list when the diff is too large. Same input, cache and errors
+   * as `getPullRequestDetail`, plus `too_large`.
+   */
+  getPullRequestDiff: (input: PullRequestDiffInput) => Promise<PullRequestDiffResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`
