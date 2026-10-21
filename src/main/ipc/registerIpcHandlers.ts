@@ -14,6 +14,7 @@ import {
   decodeSetProjectSecretInput,
   decodePullRequestDetailInput,
   decodePullRequestListInput,
+  decodePullRequestSetFilesViewedInput,
   decodeProviderRefreshInput,
   decodeSetupTerminalOpenInput,
   decodeTerminalCloseInput,
@@ -43,6 +44,8 @@ import {
   type ProjectEnvSnapshot,
   type PullRequestDetailResponse,
   type PullRequestDiffResponse,
+  type PullRequestSetFilesViewedResponse,
+  type PullRequestViewedFilesResponse,
   type PullRequestListResponse,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
@@ -82,7 +85,10 @@ export interface IpcHandlerDependencies {
   /** `shell.openPath`: resolves with an error message, or `''` on success. */
   readonly openPath: (path: string) => Promise<string>
   readonly gitHubAuth: GitHubAuth
-  readonly pullRequests: Pick<PullRequestService, 'list' | 'detail' | 'diff'>
+  readonly pullRequests: Pick<
+    PullRequestService,
+    'list' | 'detail' | 'diff' | 'viewedFiles' | 'setFilesViewed'
+  >
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
@@ -388,6 +394,19 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     IPC_CHANNELS.getPullRequestDiff,
     (_event, input: unknown): Promise<PullRequestDiffResponse> =>
       deps.pullRequests.diff(decodePullRequestDetailInput(input))
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestViewedFiles,
+    (_event, input: unknown): Promise<PullRequestViewedFilesResponse> =>
+      deps.pullRequests.viewedFiles(decodePullRequestDetailInput(input))
+  )
+
+  // A write: only the decoded fields reach main's GitHub call, which adds the token itself.
+  ipc.handle(
+    IPC_CHANNELS.setPullRequestFilesViewed,
+    (_event, input: unknown): Promise<PullRequestSetFilesViewedResponse> =>
+      deps.pullRequests.setFilesViewed(decodePullRequestSetFilesViewedInput(input))
   )
 
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {

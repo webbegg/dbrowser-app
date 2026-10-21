@@ -44,6 +44,12 @@ import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
 import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
+import type {
+  PullRequestSetFilesViewedInput,
+  PullRequestSetFilesViewedResponse,
+  PullRequestViewedFilesInput,
+  PullRequestViewedFilesResponse
+} from './pullRequestViewed'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
 import type {
@@ -91,6 +97,8 @@ export const IPC_CHANNELS = {
   openPullRequestUrl: 'desktop:open-pull-request-url',
   getPullRequestDetail: 'desktop:get-pull-request-detail',
   getPullRequestDiff: 'desktop:get-pull-request-diff',
+  getPullRequestViewedFiles: 'desktop:get-pull-request-viewed-files',
+  setPullRequestFilesViewed: 'desktop:set-pull-request-files-viewed',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
@@ -255,6 +263,21 @@ export interface DesktopBridge {
    * as `getPullRequestDetail`, plus `too_large`.
    */
   getPullRequestDiff: (input: PullRequestDiffInput) => Promise<PullRequestDiffResponse>
+  /**
+   * Which files of a pull request the reader marked viewed on GitHub, with
+   * the head they were read at. Same input and cache as `getPullRequestDetail`.
+   */
+  getPullRequestViewedFiles: (
+    input: PullRequestViewedFilesInput
+  ) => Promise<PullRequestViewedFilesResponse>
+  /**
+   * Marks (or unmarks) up to 100 files as viewed on GitHub, at the head the
+   * reader saw: a pull request that moved since answers `stale`, a token that
+   * may not write answers `forbidden`.
+   */
+  setPullRequestFilesViewed: (
+    input: PullRequestSetFilesViewedInput
+  ) => Promise<PullRequestSetFilesViewedResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`
