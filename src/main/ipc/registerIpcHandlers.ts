@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
   decodeMcpActiveProjectInput,
+  decodeMcpAgentActionInput,
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
@@ -29,6 +30,8 @@ import {
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
+  type McpAgentActionResult,
+  type McpAgentRegistration,
   type McpServerStatus,
   type PickFolderOptions,
   type PreviewScreenshotCopyResult,
@@ -44,6 +47,7 @@ import {
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 
+import type { AgentRegistrations } from '../mcp/agentRegistration'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
@@ -112,6 +116,8 @@ export interface IpcHandlerDependencies {
     readonly regenerateToken: () => Promise<McpServerStatus>
     /** Remembers the project the window shows, for tools that default to it. */
     readonly setActiveProject: (projectId: string | null) => void
+    /** The agents' registrations of the server; main runs their CLIs. */
+    readonly agents: Pick<AgentRegistrations, 'status' | 'apply'>
   }
   readonly now?: () => Date
 }
@@ -524,6 +530,16 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
 
   ipc.handle(IPC_CHANNELS.mcpRegenerateToken, (): Promise<McpServerStatus> =>
     deps.mcp.regenerateToken()
+  )
+
+  // Agent registration: the renderer names an agent and an action, main
+  // runs the CLI with the token it keeps; only statuses come back.
+  ipc.handle(IPC_CHANNELS.mcpAgentStatus, (): Promise<McpAgentRegistration[]> =>
+    deps.mcp.agents.status()
+  )
+
+  ipc.handle(IPC_CHANNELS.mcpAgentAction, (_event, input: unknown): Promise<McpAgentActionResult> =>
+    deps.mcp.agents.apply(requireInput(input, decodeMcpAgentActionInput, 'agent action'))
   )
 
   ipc.on(IPC_CHANNELS.mcpReportActiveProject, (_event, input: unknown) => {

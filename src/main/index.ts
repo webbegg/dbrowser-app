@@ -36,6 +36,7 @@ import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
 import { registerCaptureTools } from './mcp/captureTools'
 import { registerPickTools } from './mcp/pickTools'
+import { createAgentRegistrations } from './mcp/agentRegistration'
 import { createMcpHttpServer } from './mcp/mcpHttpServer'
 import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -251,6 +252,17 @@ const mcpServer = createMcpHttpServer({
       activeProjectId: () => activeProjectId
     })
   }
+})
+
+// Registering that server with Claude Code and Codex, only when the user
+// clicks in Settings → Agent tools: main runs their CLIs (found through the
+// login-shell PATH, from the home folder) with the token it keeps.
+const agentRegistrations = createAgentRegistrations({
+  run: runCommand,
+  ready: shellEnvironmentReady,
+  connection: () => mcpServer.connection(),
+  env: () => process.env,
+  cwd: () => app.getPath('home')
 })
 
 // Local servers: loopback HTTP servers the user started elsewhere (their own
@@ -499,7 +511,8 @@ app.whenReady().then(async () => {
       regenerateToken: () => mcpServer.regenerateToken(),
       setActiveProject: (projectId) => {
         activeProjectId = projectId
-      }
+      },
+      agents: agentRegistrations
     }
   })
 
