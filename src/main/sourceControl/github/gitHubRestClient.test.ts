@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GitHubApiError } from './gitHubGraphQlClient'
 import { GitHubAbortedError, GitHubBodyTimeoutError } from './gitHubHttp'
@@ -57,36 +57,65 @@ describe('createGitHubRestClient timeouts', () => {
       ...(bodyTimeout === undefined ? {} : { bodyTimeout })
     })
 
-  it('reads a body slower than the header timeout while it keeps arriving', async () => {
-    const answer = await read(slowFetch({ chunks: 8, intervalMs: 20 }), {
-      idleMs: 50,
-      totalMs: 2_000
+  describe('on a controlled clock', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
     })
-    expect(answer).toEqual({ body: 'x'.repeat(8 * 1024), truncated: false })
-  })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
 
-  it('fails a body that stalls longer than the idle timeout as a body timeout', async () => {
-    const error = await failure(
-      read(slowFetch({ chunks: 3, intervalMs: 120 }), { idleMs: 40, totalMs: 2_000 })
-    )
-    expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
-    expect(error.kind).toBe('network')
-    expect(error.status).toBe(200)
-  })
+    /** Runs the clock `ms` forward, then hands back how the read ended. */
+    async function after<T>(pending: Promise<T>, ms: number): Promise<T> {
+      const outcome = pending.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error })
+      )
+      await vi.advanceTimersByTimeAsync(ms)
+      const settled = await Promise.race([outcome, Promise.resolve(null)])
+      if (settled === null) throw new Error(`the read had not ended after ${ms} ms`)
+      if ('error' in settled) throw settled.error
+      return settled.value
+    }
 
-  it('fails a body that takes longer than the body total as a body timeout', async () => {
-    const error = await failure(
-      read(slowFetch({ chunks: 40, intervalMs: 10 }), { idleMs: 50, totalMs: 100 })
-    )
-    expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
-  })
+    it('reads a body slower than the header timeout while it keeps arriving', async () => {
+      // 8 chunks 49 ms apart: every wait is under the 50 ms idle limit, the whole is past 60 ms.
+      const answer = await after(
+        read(slowFetch({ chunks: 8, intervalMs: 49 }), { idleMs: 50, totalMs: 2_000 }),
+        1_000
+      )
+      expect(answer).toEqual({ body: 'x'.repeat(8 * 1024), truncated: false })
+    })
 
-  it('still fails headers slower than the header timeout as a network error', async () => {
-    const error = await failure(
-      read(slowFetch({ headerMs: 200, chunks: 1, intervalMs: 0 }), { idleMs: 50, totalMs: 2_000 })
-    )
-    expect(error.kind).toBe('network')
-    expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+    it('fails a body that stalls one tick past the idle timeout as a body timeout', async () => {
+      const error = await failure(
+        after(read(slowFetch({ chunks: 3, intervalMs: 51 }), { idleMs: 50, totalMs: 2_000 }), 1_000)
+      )
+      expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
+      expect(error.kind).toBe('network')
+      expect(error.status).toBe(200)
+    })
+
+    it('fails a body that takes longer than the body total as a body timeout', async () => {
+      const error = await failure(
+        after(read(slowFetch({ chunks: 40, intervalMs: 10 }), { idleMs: 50, totalMs: 100 }), 1_000)
+      )
+      expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
+    })
+
+    it('still fails headers slower than the header timeout as a network error', async () => {
+      const error = await failure(
+        after(
+          read(slowFetch({ headerMs: 61, chunks: 1, intervalMs: 0 }), {
+            idleMs: 50,
+            totalMs: 2_000
+          }),
+          1_000
+        )
+      )
+      expect(error.kind).toBe('network')
+      expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+    })
   })
 
   it('keeps one timeout over the headers and the body when no body timeout is asked', async () => {
