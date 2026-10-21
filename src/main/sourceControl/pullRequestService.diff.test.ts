@@ -66,6 +66,7 @@ interface Setup {
   answer?: (request: string) => Answer | Promise<Answer>
   /** A real client in place of the scripted `answer`s. */
   rest?: GitHubRestClient
+  diffCacheMaxBytes?: number
 }
 
 function setup(options: Setup = {}): {
@@ -110,7 +111,10 @@ function setup(options: Setup = {}): {
     client,
     rest: options.rest ?? { get },
     viewer: createGitHubViewerCache({ client, now: () => NOW }),
-    now: () => NOW
+    now: () => NOW,
+    ...(options.diffCacheMaxBytes === undefined
+      ? {}
+      : { diffCacheMaxBytes: options.diffCacheMaxBytes })
   })
   const requests = (): string[] =>
     get.mock.calls.map(([, path, getOptions]) => name(path, getOptions.accept))
@@ -574,5 +578,117 @@ describe('PullRequestService.diff file list paging', () => {
     expect(requests().at(-1)).toBe('files:30')
     expect(response).toMatchObject({ ok: true, diff: { changedFiles: changed, truncated } })
     if (response.ok) expect(response.diff.files).toHaveLength(3000)
+  })
+})
+
+describe('PullRequestService.diff cache bounds', () => {
+  const reads = (get: ReturnType<typeof setup>['get']): number[] =>
+    get.mock.calls
+      .filter(([, , getOptions]) => getOptions.accept === DIFF_ACCEPT)
+      .map(([, path]) => Number(/pulls\/(\d+)$/u.exec(path)?.[1]))
+
+  it('keeps the four newest diffs: the oldest is read again, the newer stay cached', async () => {
+    const { service, get } = setup()
+    for (const number of [1, 2, 3, 4, 5]) await service.diff({ ...INPUT, number })
+    for (const number of [5, 4, 3, 2]) await service.diff({ ...INPUT, number })
+    expect(reads(get)).toEqual([1, 2, 3, 4, 5])
+    await service.diff({ ...INPUT, number: 1 })
+    expect(reads(get)).toEqual([1, 2, 3, 4, 5, 1])
+  })
+
+  it('evicts the oldest diffs once the cached patches pass the byte budget', async () => {
+    // Each answer holds one patch of DIFF.length characters and the path.
+    const weight = DIFF.length + 'src/app.ts'.length
+    const { service, get } = setup({ diffCacheMaxBytes: weight * 2 })
+    for (const number of [1, 2, 3]) await service.diff({ ...INPUT, number })
+    for (const number of [3, 2]) await service.diff({ ...INPUT, number })
+    expect(reads(get)).toEqual([1, 2, 3])
+    await service.diff({ ...INPUT, number: 1 })
+    expect(reads(get)).toEqual([1, 2, 3, 1])
+  })
+
+  it('does not keep an answer larger than the whole budget, nor evict others for it', async () => {
+    const weight = DIFF.length + 'src/app.ts'.length
+    const big = `${DIFF}+${'y'.repeat(weight * 2)}\n`
+    const { service, get } = setup({
+      diffCacheMaxBytes: weight * 2,
+      answer: (request) => (request === 'refs' ? refs() : { body: DIFF })
+    })
+    await service.diff({ ...INPUT, number: 1 })
+    get.mockImplementationOnce(async () => refs() as { body: string; truncated: boolean })
+    get.mockImplementationOnce(async () => ({ body: big, truncated: false }))
+    await expect(service.diff({ ...INPUT, number: 2 })).resolves.toMatchObject({ ok: true })
+    await service.diff({ ...INPUT, number: 1 })
+    expect(reads(get)).toEqual([1, 2])
+    await service.diff({ ...INPUT, number: 2 })
+    expect(reads(get)).toEqual([1, 2, 2])
+  })
+})
+
+describe('PullRequestService.diff file list budget', () => {
+  /** A page of a hundred files whose patches hold `characters` two-byte characters in all. */
+  const widePage = (page: number, characters: number): Answer => ({
+    body: JSON.stringify(
+      Array.from({ length: 100 }, (_, index) => ({
+        filename: `file-${page}-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: `@@ -0,0 +1 @@\n+${'é'.repeat(characters / 100)}`
+      }))
+    )
+  })
+
+  it('counts UTF-8 bytes and stops before a page that would pass 32 MiB, as truncated', async () => {
+    // 7 MiB of UTF-8 a page (3.5 Mi characters): four pages fit, the fifth would cross.
+    const { service, requests } = setup({
+      answer: (request) =>
+        request === 'refs'
+          ? refs(3000)
+          : request === 'diff'
+            ? refused(406)
+            : widePage(Number(request.slice(6)), 3.5 * 1024 * 1024)
+    })
+    const response = await service.diff(INPUT)
+    expect(requests()).toEqual([
+      'refs',
+      'diff',
+      'files:1',
+      'files:2',
+      'files:3',
+      'files:4',
+      'files:5'
+    ])
+    expect(response).toMatchObject({ ok: true, diff: { source: 'files', truncated: true } })
+    if (response.ok) expect(response.diff.files).toHaveLength(400)
+  })
+
+  it('reports a file list page that is not a JSON list', async () => {
+    for (const body of ['{"message":"nope"}', 'not json', '"text"']) {
+      const truncatedDiff = setup({
+        answer: (request) =>
+          request === 'refs'
+            ? refs(3)
+            : request === 'diff'
+              ? { body: DIFF.slice(0, 20), truncated: true }
+              : { body }
+      })
+      await expect(truncatedDiff.service.diff(INPUT)).resolves.toEqual({
+        ok: false,
+        error: {
+          kind: 'failed',
+          message: 'GitHub answered with a file list that could not be read.'
+        }
+      })
+      // After a refused diff, the refusal explains the page.
+      const refusedDiff = setup({
+        answer: (request) =>
+          request === 'refs' ? refs(3) : request === 'diff' ? refused(406) : { body }
+      })
+      await expect(refusedDiff.service.diff(INPUT)).resolves.toEqual({
+        ok: false,
+        error: { kind: 'failed', message: 'GitHub could not answer (HTTP 406).' }
+      })
+    }
   })
 })

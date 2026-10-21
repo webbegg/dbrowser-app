@@ -153,6 +153,19 @@ function headerNames(rest: string): { old: string; new: string } | null {
     : { old: stripSide(rest.slice(0, split)), new: stripSide(rest.slice(split + 1)) }
 }
 
+/**
+ * A copy of a name cut from the diff. A substring can keep the whole string
+ * it was cut from alive (V8 slices point into their parent), so a name kept
+ * in an answer would hold the entire unified diff in memory.
+ */
+function detach(name: string): string {
+  return ` ${name}`.slice(1)
+}
+
+function detachOrNull(name: string | null): string | null {
+  return name === null ? null : detach(name)
+}
+
 function parseSection(lines: ReadonlyArray<string>): PullRequestDiffFile | null {
   const header = headerNames(lines[0]!.slice('diff --git '.length))
   let oldName: string | null | undefined
@@ -184,8 +197,9 @@ function parseSection(lines: ReadonlyArray<string>): PullRequestDiffFile | null 
     else if (line.startsWith('copy to ')) copyTo = unquoteGitPatchPath(line.slice(8))
     else if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) binary = true
   }
-  const path = newName ?? renameTo ?? copyTo ?? oldName ?? header?.new
-  if (path === undefined || path === null || path.length === 0) return null
+  const found = newName ?? renameTo ?? copyTo ?? oldName ?? header?.new
+  if (found === undefined || found === null || found.length === 0) return null
+  const path = detach(found)
   const status: PullRequestDiffFileStatus = removed
     ? 'removed'
     : added
@@ -199,8 +213,9 @@ function parseSection(lines: ReadonlyArray<string>): PullRequestDiffFile | null 
             : 'changed'
   return {
     path,
-    previousPath:
-      status === 'renamed' ? (renameFrom ?? null) : status === 'copied' ? (copyFrom ?? null) : null,
+    previousPath: detachOrNull(
+      status === 'renamed' ? (renameFrom ?? null) : status === 'copied' ? (copyFrom ?? null) : null
+    ),
     status,
     additions,
     deletions,
@@ -210,7 +225,10 @@ function parseSection(lines: ReadonlyArray<string>): PullRequestDiffFile | null 
   }
 }
 
-/** A git unified diff split into its files, each keeping its own section as the patch. */
+/**
+ * A git unified diff split into its files, each keeping its own section as
+ * the patch. Nothing returned refers back to `text`, so it can be dropped.
+ */
 export function parseUnifiedDiff(text: string): PullRequestDiffFile[] {
   const lines = text.split('\n')
   if (lines.at(-1) === '') lines.pop()
