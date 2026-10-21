@@ -19,11 +19,13 @@
     "build:mac": "electron-vite build && electron-builder --mac",
     "build:linux": "electron-vite build && electron-builder --linux",
     "test": "vitest run",
-    "smoke:cdp": "node scripts/smoke/cdp-relay.mjs"
+    "smoke:cdp": "node scripts/smoke/run.mjs cdp-relay",
+    "smoke:mcp": "node scripts/smoke/run.mjs mcp"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@electron-toolkit/utils": "^4.0.0",
+    "@modelcontextprotocol/sdk": "1.32.1",
     "@tanstack/react-router": "^1.170.44",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-unicode11": "0.9.0",
@@ -39,6 +41,7 @@
     "node-pty": "1.1.0",
     "tailwind-merge": "^3.7.0",
     "ws": "8.22.0",
+    "zod": "4.6.7",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

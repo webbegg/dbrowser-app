@@ -33,6 +33,7 @@ import {
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
+import type { McpServerStatus } from '@shared/contracts/mcp'
 import { detachedPreviewState } from '@shared/contracts/preview'
 import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
@@ -80,6 +81,7 @@ let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
 let localServers: IpcHandlerDependencies['localServers']
+let mcp: IpcHandlerDependencies['mcp']
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -99,6 +101,11 @@ const DEV_SERVER: DevServerSnapshot = {
 }
 
 const PREVIEW_STATE = detachedPreviewState('project-1')
+const MCP_STATUS: McpServerStatus = {
+  state: 'running',
+  url: 'http://127.0.0.1:48123/mcp',
+  port: 48123
+}
 const PREVIEW_PARTITION = 'persist:dbrowser-preview-0123456789abcdef'
 
 const TERMINAL: TerminalSnapshot = {
@@ -250,7 +257,13 @@ beforeEach(() => {
   }
   openSetupTerminal = vi.fn(async () => SETUP_TERMINAL)
   localServers = { retain: vi.fn(), release: vi.fn(), drop: vi.fn() }
+  mcp = {
+    status: vi.fn(() => MCP_STATUS),
+    regenerateToken: vi.fn(async () => MCP_STATUS),
+    setActiveProject: vi.fn()
+  }
   deps = {
+    mcp,
     localServers,
     terminals,
     openSetupTerminal,
@@ -821,5 +834,24 @@ describe('registerIpcHandlers', () => {
       )
     }
     expect(openExternal).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers the MCP server status and regenerates its token without exposing it', async () => {
+    await expect(invoke(IPC_CHANNELS.mcpGetStatus)).resolves.toEqual(MCP_STATUS)
+    await expect(invoke(IPC_CHANNELS.mcpRegenerateToken)).resolves.toEqual(MCP_STATUS)
+    expect(mcp.regenerateToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the active project reported by the renderer and drops malformed reports', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: 'project-1' })
+    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: null })
+    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: 7 })
+    send(IPC_CHANNELS.mcpReportActiveProject, 'project-1')
+    expect(mcp.setActiveProject).toHaveBeenCalledTimes(2)
+    expect(mcp.setActiveProject).toHaveBeenNthCalledWith(1, 'project-1')
+    expect(mcp.setActiveProject).toHaveBeenNthCalledWith(2, null)
+    expect(warn).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
   })
 })

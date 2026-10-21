@@ -31,13 +31,15 @@ const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const PATH_PREFIX = '/cdp/'
 /** "Going away": the page or its lease is gone. */
 const CLOSE_LEASE_ENDED = 1001
-/** WebSocket close reasons are capped at 123 bytes. */
-const MAX_CLOSE_REASON_LENGTH = 120
+/** WebSocket close reasons are capped at 123 UTF-8 bytes. */
+const MAX_CLOSE_REASON_BYTES = 123
 
 export interface CdpEndpointOptions {
   readonly leases: DebuggerLeases
   /** Mints a path token; 256 random bits by default. */
   readonly randomToken?: () => string
+  /** The port to listen on; 0 (ephemeral) by default. */
+  readonly port?: number
   readonly warn?: (message: string, cause?: unknown) => void
 }
 
@@ -73,6 +75,19 @@ export function isLoopbackOrigin(origin: string): boolean {
   }
 }
 
+/** The longest prefix of `text` that fits in `maxBytes` of UTF-8, never splitting a code point. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text) <= maxBytes) return text
+  let bytes = 0
+  let end = 0
+  for (const char of text) {
+    bytes += Buffer.byteLength(char)
+    if (bytes > maxBytes) break
+    end += char.length
+  }
+  return text.slice(0, end)
+}
+
 /** Writes a plain HTTP refusal on an upgrade socket and closes it. */
 function refuse(socket: Duplex, status: number, statusText: string, message: string): void {
   const body = `${message}\n`
@@ -105,7 +120,13 @@ export function createCdpEndpoint(options: CdpEndpointOptions): CdpEndpoint {
   const stopListening = leases.onLeaseEnd(rotate)
 
   const projectForPath = (rawUrl: string | undefined): string | null => {
-    const pathname = new URL(rawUrl ?? '/', `http://${LOOPBACK_HOST}`).pathname
+    let pathname: string
+    try {
+      pathname = new URL(rawUrl ?? '/', `http://${LOOPBACK_HOST}`).pathname
+    } catch {
+      // A request target such as `//[` is not a URL; it names no project.
+      return null
+    }
     if (!pathname.startsWith(PATH_PREFIX)) return null
     return projectsByToken.get(pathname.slice(PATH_PREFIX.length)) ?? null
   }
@@ -134,7 +155,7 @@ export function createCdpEndpoint(options: CdpEndpointOptions): CdpEndpoint {
           if (opened && opened.readyState === opened.OPEN) opened.send(message)
         },
         close: (reason) => {
-          if (opened) opened.close(CLOSE_LEASE_ENDED, reason.slice(0, MAX_CLOSE_REASON_LENGTH))
+          if (opened) opened.close(CLOSE_LEASE_ENDED, truncateUtf8(reason, MAX_CLOSE_REASON_BYTES))
           else socket.destroy()
         }
       })
@@ -172,9 +193,14 @@ export function createCdpEndpoint(options: CdpEndpointOptions): CdpEndpoint {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('Not found.\n')
       })
-      server.once('error', reject)
-      server.listen(0, LOOPBACK_HOST, () => {
-        server.off('error', reject)
+      // A failed listen is forgotten so the next `url` call tries again.
+      const failed = (cause: Error): void => {
+        started = null
+        reject(cause)
+      }
+      server.once('error', failed)
+      server.listen(options.port ?? 0, LOOPBACK_HOST, () => {
+        server.off('error', failed)
         server.on('error', (cause) => warn('The CDP endpoint failed.', cause))
         const { port } = server.address() as AddressInfo
         server.on('upgrade', (req, socket, head) => upgrade(port, req, socket, head))
