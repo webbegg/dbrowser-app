@@ -338,6 +338,10 @@ export function registerAutomationTools(server: McpServer, deps: AutomationToolD
       drive(input.projectId, async (page) => {
         // Playwright evaluates a string as an expression and returns a
         // function value as is; evaluating it here calls function sources too.
+        // This page function runs through CDP (`Runtime.callFunctionOn`), and
+        // the `eval` it makes synchronously is exempt from the page's CSP
+        // (`script-src` without 'unsafe-eval', Trusted Types), as Playwright's
+        // own string evaluation is; the automation smoke checks a strict page.
         const value: unknown = await page.evaluate((source) => {
           const result: unknown = globalThis.eval(source)
           return typeof result === 'function' ? (result as () => unknown)() : result
