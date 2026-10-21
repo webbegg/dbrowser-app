@@ -24,7 +24,8 @@
     "smoke:mcp": "node scripts/smoke/run.mjs mcp",
     "smoke:automation": "node scripts/smoke/run.mjs automation",
     "smoke:capture": "node scripts/smoke/run.mjs capture",
-    "smoke:pick": "node scripts/smoke/run.mjs pick"
+    "smoke:pick": "node scripts/smoke/run.mjs pick",
+    "smoke:registration": "node scripts/smoke/run.mjs registration"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

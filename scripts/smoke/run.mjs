@@ -1,9 +1,9 @@
 // Bundles a smoke's Electron main entry (`scripts/smoke/<name>.main.ts`) with
 // Vite and runs it in Electron: `node scripts/smoke/run.mjs <name>`, e.g.
-// `cdp-relay`, `mcp`, `automation`, `capture` or `pick` (`pnpm smoke:cdp`,
-// `pnpm smoke:mcp`, `pnpm smoke:automation`, `pnpm smoke:capture`,
-// `pnpm smoke:pick`). The browser guests' preload is bundled too, laid out
-// like the app's build (`main/main.cjs` next to `preload/guest.js`), so
+// `cdp-relay`, `mcp`, `automation`, `capture`, `pick` or `registration`
+// (`pnpm smoke:cdp`, `pnpm smoke:mcp`, `pnpm smoke:automation`,
+// `pnpm smoke:capture`, `pnpm smoke:pick`, `pnpm smoke:registration`). The
+// browser guests' preload is bundled too, laid out like the app's build (`main/main.cjs` next to `preload/guest.js`), so
 // `resolveGuestPreload(__dirname)` finds it. Needs a display
 // (smokes open a hidden window) and `pnpm install`. No browser download:
 // the smokes drive Electron's own guests. Dependencies stay external so
