@@ -225,6 +225,7 @@ describe('decodePullRequestDetail', () => {
           {
             commit: {
               statusCheckRollup: {
+                state: 'PENDING',
                 contexts: {
                   nodes: [
                     checkRun({ conclusion: 'FAILURE', completedAt: '2026-10-20T10:05:00Z' }),
@@ -332,5 +333,35 @@ describe('decodePullRequestDetail', () => {
     const detail = decodePullRequestDetail(body, { projectId: 'p1', repository: 'acme/app' })
     expect(detail?.title).toBe('Add review panel')
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+  })
+
+  it("takes GitHub's own rollup when the contexts run past the first page", () => {
+    const passingPage = (state: string, hasNextPage: boolean): unknown =>
+      answer({
+        commits: {
+          nodes: [
+            {
+              commit: {
+                statusCheckRollup: {
+                  state,
+                  contexts: { nodes: [checkRun()], pageInfo: { hasNextPage } }
+                }
+              }
+            }
+          ]
+        }
+      })
+    const input = { projectId: 'p1', repository: 'acme/app' }
+    expect(decodePullRequestDetail(passingPage('FAILURE', true), input)?.checks).toMatchObject({
+      state: 'failing',
+      truncated: true
+    })
+    expect(decodePullRequestDetail(passingPage('PENDING', true), input)?.checks.state).toBe(
+      'pending'
+    )
+    // A complete page is read check by check, so a re-run that passed is not a failure.
+    expect(decodePullRequestDetail(passingPage('FAILURE', false), input)?.checks.state).toBe(
+      'passing'
+    )
   })
 })

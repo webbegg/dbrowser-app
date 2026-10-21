@@ -68,6 +68,8 @@ interface WorkspaceRepository {
 
 const AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to list pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+const DETAIL_AUTH_REQUIRED_MESSAGE =
+  'Connect GitHub to open pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project.'
 
 async function mapWithConcurrency<T, R>(
@@ -363,7 +365,7 @@ export function createPullRequestService(options: {
     }
     const credential = await options.credentials.get()
     if (credential === null) {
-      return { ok: false, error: { kind: 'auth_required', message: AUTH_REQUIRED_MESSAGE } }
+      return { ok: false, error: { kind: 'auth_required', message: DETAIL_AUTH_REQUIRED_MESSAGE } }
     }
     const key = JSON.stringify([
       credential.fingerprint,

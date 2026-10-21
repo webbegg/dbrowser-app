@@ -429,7 +429,14 @@ describe('createPullRequestService detail', () => {
   it('asks the reader to connect GitHub when there is no credential', async () => {
     const { service, query } = setup({ credential: null })
     const response = await service.detail(INPUT)
-    expect(response).toMatchObject({ ok: false, error: { kind: 'auth_required' } })
+    expect(response).toEqual({
+      ok: false,
+      error: {
+        kind: 'auth_required',
+        message:
+          'Connect GitHub to open pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+      }
+    })
     expect(query).not.toHaveBeenCalled()
   })
 
@@ -547,7 +554,8 @@ describe('createPullRequestService detail edge cases', () => {
     await older
     // The refresh is still running: a plain read joins it instead of asking again.
     const joined = service.detail({ ...INPUT, refresh: false })
-    await Promise.resolve()
+    // Let the plain read get past its own awaits to the in-flight check while the refresh runs.
+    await new Promise((resolve) => setTimeout(resolve, 0))
     releases[1]!()
     await Promise.all([refresh, joined])
     expect(query).toHaveBeenCalledTimes(2)

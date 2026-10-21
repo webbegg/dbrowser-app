@@ -7,7 +7,7 @@
  * check-context selection, `toCheckStatus` and the re-run dedupe) with Effect
  * Schema decoding rewritten as guards. Unlike upstream, only the first hundred
  * check contexts are read; past that the answer says so (`truncated`) rather
- * than walking every page.
+ * than walking every page, and the head commit's state is GitHub's own rollup.
  */
 import type { PullRequestChecksState } from '@shared/contracts/pullRequest'
 import type {
@@ -26,6 +26,7 @@ import {
   toLabels,
   toMergeability,
   toReviewDecisionWithReviews,
+  toChecksState,
   toState,
   trimmed,
   type Raw
@@ -169,12 +170,10 @@ function toChecksDetail(commits: unknown): PullRequestChecks {
   const statusRollup = isRecord(commit) ? commit.statusCheckRollup : null
   const contexts = isRecord(statusRollup) ? statusRollup.contexts : null
   const items = toChecks(nodesOf(contexts))
-  return {
-    state: rollup(items),
-    items,
-    truncated:
-      isRecord(contexts) && isRecord(contexts.pageInfo) && contexts.pageInfo.hasNextPage === true
-  }
+  const truncated =
+    isRecord(contexts) && isRecord(contexts.pageInfo) && contexts.pageInfo.hasNextPage === true
+  // Past the first page a failing check may be unread, so GitHub's own word decides then.
+  return { state: truncated ? toChecksState(commits) : rollup(items), items, truncated }
 }
 
 function toRequestedReviewers(raw: unknown): ReadonlyArray<PullRequestRequestedReviewer> {
