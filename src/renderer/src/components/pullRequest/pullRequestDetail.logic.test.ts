@@ -185,6 +185,18 @@ describe('checks presentation', () => {
     expect(summarizePullRequestChecks([check('passing'), check('skipped')])).toBe('1 of 2 passing')
   })
 
+  it('counts only the first page when the checks are truncated, never claiming all passed', () => {
+    const page = [check('passing'), check('passing')]
+    expect(summarizePullRequestChecks(page, { truncated: true })).toBe('2 of the first 2 passing')
+    expect(summarizePullRequestChecks([check('failing'), ...page], { truncated: true })).toBe(
+      '1 of the first 3 failing'
+    )
+    expect(summarizePullRequestChecks([check('pending'), ...page], { truncated: true })).toBe(
+      '1 of the first 3 running'
+    )
+    expect(summarizePullRequestChecks(page, { truncated: false })).toBe('All checks passed')
+  })
+
   it('takes the rollup headline from GitHub and says when there is none', () => {
     expect(pullRequestChecksRollup(null).label).toBe('No checks reported')
     expect(pullRequestChecksRollup('failing').label).toBe('Some checks were not successful')

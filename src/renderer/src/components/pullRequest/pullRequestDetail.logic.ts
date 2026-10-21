@@ -183,16 +183,27 @@ export function orderPullRequestChecks(
     .map(({ check }) => check)
 }
 
-export function summarizePullRequestChecks(checks: ReadonlyArray<PullRequestCheck>): string {
+/**
+ * The count beside the rollup headline. A truncated list holds only the first
+ * page, so its counts say so and never claim that every check passed: the
+ * headline (GitHub's own rollup) may cover checks this page does not.
+ */
+export function summarizePullRequestChecks(
+  checks: ReadonlyArray<PullRequestCheck>,
+  options: { readonly truncated?: boolean } = {}
+): string {
   if (checks.length === 0) return 'No checks reported'
   const count = (bucket: PullRequestCheckBucket): number =>
     checks.filter((check) => check.bucket === bucket).length
   const failed = count('failing')
   const pending = count('pending')
   const passed = count('passing')
-  if (failed > 0) return `${failed} of ${checks.length} failing`
-  if (pending > 0) return `${pending} of ${checks.length} running`
-  return passed === checks.length ? 'All checks passed' : `${passed} of ${checks.length} passing`
+  const of = options.truncated === true ? `of the first ${checks.length}` : `of ${checks.length}`
+  if (failed > 0) return `${failed} ${of} failing`
+  if (pending > 0) return `${pending} ${of} running`
+  return passed === checks.length && options.truncated !== true
+    ? 'All checks passed'
+    : `${passed} ${of} passing`
 }
 
 /** GitHub's headline for the head commit's rollup, or a quiet line when it reported none. */

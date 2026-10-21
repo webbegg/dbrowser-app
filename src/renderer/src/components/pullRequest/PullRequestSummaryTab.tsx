@@ -137,7 +137,7 @@ function ChecksSection({
           <span className="truncate">{rollup.label}</span>
           {checks.items.length > 0 ? (
             <span className="shrink-0 tabular-nums">
-              · {summarizePullRequestChecks(checks.items)}
+              · {summarizePullRequestChecks(checks.items, { truncated: checks.truncated })}
             </span>
           ) : null}
         </span>
