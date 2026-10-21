@@ -14,6 +14,15 @@
  * ignore; those with an Electron equivalent run on the guest, the others
  * (caret moves, deletions Blink performs itself) are dropped. IME
  * composition is not supported.
+ *
+ * Electron gives no acknowledgement for `sendInputEvent`/`insertText`, so a
+ * command is answered only after the guest settled the input: `settle`
+ * (the lease runs `GUEST_INPUT_SETTLE_EXPRESSION` through the debugger) is a
+ * round trip through the guest's main thread that ends with a posted task.
+ * Blink runs queued input before such a task, so the next CDP command (a
+ * read, a click) sees the effect of the keys. The wait is bounded by
+ * `GUEST_INPUT_SETTLE_TIMEOUT_MS` (a page stuck in a dialog or a navigation
+ * still gets its answer) and a failed round trip only skips the wait.
  */
 import type { InputEvent, KeyboardInputEvent } from 'electron'
 
@@ -31,6 +40,23 @@ export type GuestEditCommand = (typeof EDIT_COMMANDS)[number]
 export interface GuestKeyDispatch {
   readonly events: GuestKeyEvent[]
   readonly commands: GuestEditCommand[]
+}
+
+/**
+ * Resolves after a task posted from the guest's main thread ran, so input
+ * queued before it was handled. A `MessageChannel` task, unlike a timer, is
+ * not throttled in hidden or background pages.
+ */
+export const GUEST_INPUT_SETTLE_EXPRESSION =
+  'new Promise((resolve) => { const channel = new MessageChannel(); ' +
+  'channel.port1.onmessage = () => resolve(undefined); channel.port2.postMessage(null) })'
+
+/** The longest a keyboard command waits for the guest to settle its input. */
+export const GUEST_INPUT_SETTLE_TIMEOUT_MS = 1_000
+
+export interface GuestKeyboardOptions {
+  /** A round trip through the guest that ends after the input sent so far was handled. */
+  readonly settle: () => Promise<unknown>
 }
 
 /** The guest's `webContents`, as far as keyboard input needs it. */
@@ -129,24 +155,58 @@ export function translateDispatchKeyEvent(
   return { events, commands }
 }
 
-/** Delivers one keyboard page command to the guest; resolves with the CDP result. */
-export async function dispatchGuestKeyboard(
+/** Waits for `settle`, at most `GUEST_INPUT_SETTLE_TIMEOUT_MS`; never rejects. */
+async function settleWithin(settle: () => Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, GUEST_INPUT_SETTLE_TIMEOUT_MS)
+  })
+  try {
+    await Promise.race([
+      settle().then(
+        () => undefined,
+        () => undefined
+      ),
+      bound
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Sends one keyboard page command's input to the guest. */
+async function deliver(
   target: GuestKeyboardTarget,
   method: string,
   params: Record<string, unknown>
-): Promise<Record<string, never>> {
+): Promise<void> {
   if (method === 'Input.insertText') {
     const text = params['text']
     if (typeof text !== 'string') throw new Error('Input.insertText needs text.')
     await target.insertText(text)
-    return {}
+    return
   }
   if (method === 'Input.dispatchKeyEvent') {
     const dispatch = translateDispatchKeyEvent(params)
     if ('error' in dispatch) throw new Error(dispatch.error)
     for (const event of dispatch.events) target.sendInputEvent({ ...event })
     for (const command of dispatch.commands) target[command]()
-    return {}
+    return
   }
   throw new Error(`${method} is not supported in the embedded browser.`)
+}
+
+/**
+ * Delivers one keyboard page command to the guest and resolves with the CDP
+ * result once the guest settled it (see the module comment).
+ */
+export async function dispatchGuestKeyboard(
+  target: GuestKeyboardTarget,
+  method: string,
+  params: Record<string, unknown>,
+  options: GuestKeyboardOptions
+): Promise<Record<string, never>> {
+  await deliver(target, method, params)
+  await settleWithin(options.settle)
+  return {}
 }

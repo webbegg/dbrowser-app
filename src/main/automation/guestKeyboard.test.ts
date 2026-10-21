@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  GUEST_INPUT_SETTLE_TIMEOUT_MS,
   dispatchGuestKeyboard,
   isGuestKeyboardMethod,
   translateDispatchKeyEvent,
@@ -126,24 +127,31 @@ function fakeTarget(): GuestKeyboardTarget & {
   }
 }
 
+const settled = { settle: async (): Promise<void> => undefined }
+
 describe('dispatchGuestKeyboard', () => {
   it('inserts text into the guest itself', async () => {
     const target = fakeTarget()
     await expect(
-      dispatchGuestKeyboard(target, 'Input.insertText', { text: 'Ada' })
+      dispatchGuestKeyboard(target, 'Input.insertText', { text: 'Ada' }, settled)
     ).resolves.toEqual({})
     expect(target.calls).toEqual([['insertText', 'Ada']])
   })
 
   it('sends key events and editing commands to the guest', async () => {
     const target = fakeTarget()
-    await dispatchGuestKeyboard(target, 'Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'a',
-      text: 'a',
-      modifiers: 4,
-      commands: ['selectAll', 'moveToEndOfLine']
-    })
+    await dispatchGuestKeyboard(
+      target,
+      'Input.dispatchKeyEvent',
+      {
+        type: 'keyDown',
+        key: 'a',
+        text: 'a',
+        modifiers: 4,
+        commands: ['selectAll', 'moveToEndOfLine']
+      },
+      settled
+    )
     expect(target.calls).toEqual([
       ['sendInputEvent', { type: 'rawKeyDown', keyCode: 'a', modifiers: ['meta'] }],
       ['selectAll']
@@ -153,12 +161,85 @@ describe('dispatchGuestKeyboard', () => {
   it('rejects what it cannot deliver', async () => {
     const target = fakeTarget()
     await expect(
-      dispatchGuestKeyboard(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Hyper' })
+      dispatchGuestKeyboard(
+        target,
+        'Input.dispatchKeyEvent',
+        { type: 'keyDown', key: 'Hyper' },
+        settled
+      )
     ).rejects.toThrow(/Hyper/)
-    await expect(dispatchGuestKeyboard(target, 'Input.insertText', { text: 42 })).rejects.toThrow()
     await expect(
-      dispatchGuestKeyboard(target, 'Input.imeSetComposition', { text: 'x' })
+      dispatchGuestKeyboard(target, 'Input.insertText', { text: 42 }, settled)
+    ).rejects.toThrow()
+    await expect(
+      dispatchGuestKeyboard(target, 'Input.imeSetComposition', { text: 'x' }, settled)
     ).rejects.toThrow(/not supported/)
     expect(target.calls).toEqual([])
+  })
+
+  it('answers only after the guest settled the input it was sent', async () => {
+    const target = fakeTarget()
+    let release: () => void = () => undefined
+    const settle = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          target.calls.push(['settle'])
+          release = resolve
+        })
+    )
+    let answered = false
+    const dispatched = dispatchGuestKeyboard(
+      target,
+      'Input.dispatchKeyEvent',
+      { type: 'keyDown', key: 'a', text: 'a' },
+      { settle }
+    ).then(() => {
+      answered = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(target.calls.map((call) => (call as unknown[])[0])).toEqual([
+      'sendInputEvent',
+      'sendInputEvent',
+      'settle'
+    ])
+    expect(answered).toBe(false)
+    release()
+    await dispatched
+    expect(answered).toBe(true)
+  })
+
+  it('answers after the bound when the guest never settles', async () => {
+    vi.useFakeTimers()
+    try {
+      const target = fakeTarget()
+      let answered = false
+      const dispatched = dispatchGuestKeyboard(
+        target,
+        'Input.insertText',
+        { text: 'x' },
+        { settle: () => new Promise<void>(() => undefined) }
+      ).then(() => {
+        answered = true
+      })
+      await vi.advanceTimersByTimeAsync(GUEST_INPUT_SETTLE_TIMEOUT_MS - 1)
+      expect(answered).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await dispatched
+      expect(answered).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('answers when settling fails, since the input was delivered', async () => {
+    const target = fakeTarget()
+    await expect(
+      dispatchGuestKeyboard(
+        target,
+        'Input.insertText',
+        { text: 'x' },
+        { settle: () => Promise.reject(new Error('Execution context was destroyed.')) }
+      )
+    ).resolves.toEqual({})
   })
 })

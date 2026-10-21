@@ -18,7 +18,10 @@
  *
  * Keyboard input for the page (`Input.insertText`, `Input.dispatchKeyEvent`)
  * is delivered through the guest's own webContents (`guestKeyboard.ts`), so
- * it can never reach the app's own page while that has focus.
+ * it can never reach the app's own page while that has focus. Those
+ * commands are answered after a round trip through the guest's main thread
+ * (`Runtime.evaluate` of `GUEST_INPUT_SETTLE_EXPRESSION`), so later commands
+ * see their effect.
  *
  * Guests come from the preview service (`guestFor`); Electron is reached
  * only through the guest's own objects so tests use fakes.
@@ -26,7 +29,11 @@
 import type { WebContents } from 'electron'
 
 import { createCdpRelayConnection, type CdpRelayConnection } from './cdpRelay'
-import { dispatchGuestKeyboard, isGuestKeyboardMethod } from './guestKeyboard'
+import {
+  GUEST_INPUT_SETTLE_EXPRESSION,
+  dispatchGuestKeyboard,
+  isGuestKeyboardMethod
+} from './guestKeyboard'
 
 export type CdpLeaseErrorCode =
   /** The project has no live guest. */
@@ -221,8 +228,17 @@ export function createDebuggerLeases(options: DebuggerLeasesOptions): DebuggerLe
             if (sessionId !== undefined) return dbg.sendCommand(method, params, sessionId)
             // The page's keyboard input goes through the guest itself: the
             // debugger would route it to whatever has focus in the window.
-            if (isGuestKeyboardMethod(method))
-              return dispatchGuestKeyboard(contents, method, params)
+            if (isGuestKeyboardMethod(method)) {
+              return dispatchGuestKeyboard(contents, method, params, {
+                settle: () =>
+                  dbg.sendCommand('Runtime.evaluate', {
+                    expression: GUEST_INPUT_SETTLE_EXPRESSION,
+                    awaitPromise: true,
+                    returnByValue: true,
+                    silent: true
+                  })
+              })
+            }
             return dbg.sendCommand(method, params)
           },
           targetId: () =>
