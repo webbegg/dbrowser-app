@@ -1,0 +1,127 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { GitHubApiError } from './gitHubGraphQlClient'
+import { createGitHubRateLimit } from './gitHubRateLimit'
+import { createGitHubRestClient, type GitHubRestClient } from './gitHubRestClient'
+
+const NOW = Date.parse('2026-10-14T12:00:00Z')
+const RESET_SECONDS = NOW / 1000 + 3600
+const CREDENTIAL = { token: 'ghp_secret', source: 'settings', fingerprint: 'abc' } as const
+const DIFF = 'application/vnd.github.diff'
+
+function client(fetch: typeof globalThis.fetch): {
+  rateLimit: ReturnType<typeof createGitHubRateLimit>
+  client: GitHubRestClient
+} {
+  const rateLimit = createGitHubRateLimit({ now: () => NOW })
+  return { rateLimit, client: createGitHubRestClient({ fetch, rateLimit, now: () => NOW }) }
+}
+
+async function failure(pending: Promise<unknown>): Promise<GitHubApiError> {
+  const cause = await pending.then(
+    () => undefined,
+    (error: unknown) => error
+  )
+  if (!(cause instanceof GitHubApiError)) throw new Error('expected a GitHubApiError')
+  return cause
+}
+
+/** A body served a kilobyte at a time, counting how much of it was asked for. */
+function chunkedBody(chunks: number): { stream: ReadableStream<Uint8Array>; pulls: () => number } {
+  let pulled = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1
+      if (pulled > chunks) controller.close()
+      else controller.enqueue(new TextEncoder().encode('x'.repeat(1024)))
+    }
+  })
+  return { stream, pulls: () => pulled }
+}
+
+describe('createGitHubRestClient', () => {
+  it('gets a path from api.github.com with the token, version, user agent and Accept', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response('diff --git a/x b/x\n', { status: 200 })
+    )
+    const { client: instance } = client(fetch)
+
+    await expect(
+      instance.get(CREDENTIAL, 'repos/acme/web/pulls/7', { accept: DIFF, maxBytes: 1024 })
+    ).resolves.toEqual({ body: 'diff --git a/x b/x\n', truncated: false })
+
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe('https://api.github.com/repos/acme/web/pulls/7')
+    expect(init?.method).toBe('GET')
+    expect(init?.headers).toMatchObject({
+      Authorization: 'bearer ghp_secret',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'dbrowser',
+      Accept: DIFF
+    })
+    expect(init?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('stops reading a body past the cap instead of buffering all of it', async () => {
+    const body = chunkedBody(100)
+    const { client: instance } = client(async () => new Response(body.stream, { status: 200 }))
+
+    const answer = await instance.get(CREDENTIAL, 'repos/acme/web/pulls/7', {
+      accept: DIFF,
+      maxBytes: 2500
+    })
+
+    expect(answer.truncated).toBe(true)
+    expect(answer.body.length).toBeLessThanOrEqual(2500)
+    expect(body.pulls()).toBeLessThan(6)
+  })
+
+  it('keeps the status of a refusal so a caller can tell "too large" apart', async () => {
+    const { client: instance } = client(
+      async () => new Response(JSON.stringify({ message: 'too_large' }), { status: 406 })
+    )
+    const error = await failure(
+      instance.get(CREDENTIAL, 'repos/acme/web/pulls/7', { accept: DIFF, maxBytes: 1024 })
+    )
+    expect(error.kind).toBe('failed')
+    expect(error.status).toBe(406)
+  })
+
+  it('maps 401, 404, an unreachable host and a spent core quota like the GraphQL client', async () => {
+    const get = (instance: GitHubRestClient): Promise<unknown> =>
+      instance.get(CREDENTIAL, 'repos/acme/web/pulls/7', { accept: DIFF, maxBytes: 1024 })
+
+    const unauthorized = await failure(
+      get(client(async () => new Response('{}', { status: 401 })).client)
+    )
+    expect(unauthorized.kind).toBe('auth_invalid')
+    expect(unauthorized.message).not.toContain('ghp_secret')
+    expect(
+      (await failure(get(client(async () => new Response('{}', { status: 404 })).client))).kind
+    ).toBe('not_found')
+    const offline = client(async () => {
+      throw new TypeError('fetch failed')
+    })
+    expect((await failure(get(offline.client))).kind).toBe('network')
+
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response('{"message":"API rate limit exceeded"}', {
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(RESET_SECONDS)
+          }
+        })
+    )
+    const { client: limited, rateLimit } = client(fetch)
+    const error = await failure(get(limited))
+    expect(error.kind).toBe('rate_limited')
+    expect(error.retryAt).toBe(RESET_SECONDS * 1000)
+    // The REST quota is `core`, apart from GraphQL's.
+    expect(rateLimit.admit('abc', 'core', { interactive: true }).ok).toBe(false)
+    expect(rateLimit.admit('abc', 'graphql', { interactive: true }).ok).toBe(true)
+  })
+})
