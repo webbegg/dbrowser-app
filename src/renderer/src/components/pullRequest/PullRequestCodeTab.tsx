@@ -33,7 +33,6 @@ import { useLocalStorage } from '../../hooks/useLocalStorage'
 import { usePullRequestDiff } from '../../hooks/usePullRequestDiff'
 import { useTheme } from '../../hooks/useTheme'
 import { resolveDiffThemeName } from '../../lib/diffRendering'
-import { WINDOW_HIGHLIGHTER } from '../../lib/syntaxHighlighting'
 import { ipcErrorMessage } from '../../projectsStore'
 import { DiffFileTree } from '../diffs/DiffFileTree'
 import { DiffPanelLoadingState } from '../diffs/DiffPanelLoadingState'
@@ -282,7 +281,6 @@ function DiffBody({
       overflow: 'scroll' as const,
       theme: resolveDiffThemeName(resolvedTheme),
       themeType: resolvedTheme,
-      preferredHighlighter: WINDOW_HIGHLIGHTER,
       stickyHeaders: true
     }),
     [layout, resolvedTheme]

@@ -5,7 +5,9 @@
  * mounts and terminated once the last has been gone for 30 s. Its theme
  * follows the app's light or dark appearance. Until the pool is ready the
  * viewer waits rather than queueing highlight work a blank first render
- * would retry; a pool that fails falls back to the window's highlighter.
+ * would retry. A pool that fails, at start or later, is taken away from the
+ * viewers, which then highlight in the window with its JavaScript engine:
+ * a failed pool still names the WASM engine, which the window's CSP refuses.
  *
  * The workers are a Vite module worker, so they ship as the app's own files
  * in development and in the build.
@@ -69,12 +71,33 @@ function DiffWorkerThemeSync({ themeName }: { themeName: DiffThemeName }): null 
   return null
 }
 
+/** Whether the pool's workers failed; follows the pool's own stats as they change. */
+function useWorkersFailed(workerPool: WorkerPoolManager | undefined): boolean {
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      workerPool ? workerPool.subscribeToStatChanges(() => onStoreChange()) : () => undefined,
+    [workerPool]
+  )
+  return useSyncExternalStore(
+    subscribe,
+    () => workerPool !== undefined && !workerPool.isWorkingPool(),
+    () => false
+  )
+}
+
 /** Waits for the pool to start; a pool that fails leaves the window's highlighter in charge. */
-function DiffWorkerReady({ children }: { children?: ReactNode }): ReactNode {
-  const workerPool = useWorkerPool()
+function DiffWorkerReady({
+  workerPool,
+  failed,
+  children
+}: {
+  workerPool: WorkerPoolManager | undefined
+  failed: boolean
+  children?: ReactNode
+}): ReactNode {
   const [readyPool, setReadyPool] = useState<WorkerPoolManager>()
   const ready = workerPool
-    ? readyPool === workerPool || workerPool.isInitialized() || !workerPool.isWorkingPool()
+    ? failed || readyPool === workerPool || workerPool.isInitialized()
     : typeof window === 'undefined'
 
   useEffect(() => {
@@ -118,11 +141,15 @@ export function DiffWorkerPoolProvider({ children }: { children?: ReactNode }): 
     [themeName]
   )
   const workerPool = useSyncExternalStore(subscribe, registry.current, () => undefined)
+  const failed = useWorkersFailed(workerPool)
 
   return (
-    <WorkerPoolContext value={workerPool}>
+    <WorkerPoolContext value={failed ? undefined : workerPool}>
       <DiffWorkerThemeSync themeName={themeName} />
-      <DiffWorkerReady>{children}</DiffWorkerReady>
+      {/* A viewer reads its pool when it mounts, so one that loses it mounts again. */}
+      <DiffWorkerReady key={failed ? 'window' : 'workers'} workerPool={workerPool} failed={failed}>
+        {children}
+      </DiffWorkerReady>
     </WorkerPoolContext>
   )
 }
