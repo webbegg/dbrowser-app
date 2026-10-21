@@ -74,11 +74,13 @@ function textResult(text: string): CallToolResult {
   return { content: [{ type: 'text', text }] }
 }
 
-function locate(page: Page, target: ElementTarget): Locator {
+/** The Playwright locator of an element target. */
+export function locate(page: Page, target: ElementTarget): Locator {
   return target.kind === 'ref' ? page.getByRef(target.ref) : page.locator(target.selector)
 }
 
-function describeTarget(target: ElementTarget): string {
+/** An element target as tool results name it. */
+export function describeTarget(target: ElementTarget): string {
   return target.kind === 'ref' ? `ref ${target.ref}` : `selector ${target.selector}`
 }
 

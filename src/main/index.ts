@@ -28,6 +28,7 @@ import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
 import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
+import { registerCaptureTools } from './mcp/captureTools'
 import { createMcpHttpServer } from './mcp/mcpHttpServer'
 import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -35,6 +36,7 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createGuestConsoles } from './preview/guestConsoles'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
 import { createLocalServerDiscovery } from './preview/localServerDiscovery'
 import {
@@ -142,6 +144,14 @@ const cdpEndpoint = createCdpEndpoint({
 })
 previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
 
+// Each project's console log, for `preview_console`: read from the guest's
+// `console-message` events (never the debugger) and cleared when the guest
+// is replaced.
+const guestConsoles = createGuestConsoles({
+  guestFor: (projectId) => previewService.guestFor(projectId)
+})
+previewService.onGuestChange((projectId) => guestConsoles.guestChanged(projectId))
+
 // The MCP automation tools drive a project's page with Playwright over that
 // endpoint: one session per project, connected on the first tool call,
 // closed after a minute without calls. Windows hear which projects are
@@ -177,6 +187,14 @@ const mcpServer = createMcpHttpServer({
       openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
       activeProjectId: () => activeProjectId,
       sessions: automationSessions
+    })
+    registerCaptureTools(server, {
+      openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
+      activeProjectId: () => activeProjectId,
+      sessions: automationSessions,
+      projectRoot: async (projectId) =>
+        (await projectService.getProject(projectId))?.workspaceRoot ?? null,
+      consoles: guestConsoles
     })
   }
 })
@@ -454,6 +472,7 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
+  guestConsoles.dispose()
   void automationSessions.closeAll().finally(() => cdpEndpoint.close())
   void mcpServer.close()
 })
