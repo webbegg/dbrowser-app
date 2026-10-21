@@ -7,9 +7,9 @@
  * with the preview, automation and capture tools):
  *
  * 1. "Copy screenshot" captures the guest with `capturePage` and writes a
- *    PNG to the system clipboard (this smoke replaces the clipboard's
- *    content), without attaching the debugger, and again while DevTools are
- *    open;
+ *    PNG to the system clipboard (its text, HTML and PNG content is saved
+ *    first and restored at the end), without attaching the debugger, and
+ *    again while DevTools are open;
  * 2. through the MCP endpoint only: `preview_screenshot` of the viewport,
  *    the full page and one element (valid PNGs with the expected size), a
  *    save inside the project folder, and refused escapes (`..`, an absolute
@@ -55,6 +55,7 @@ import { createGuestConsoles } from '../../src/main/preview/guestConsoles'
 import { createScreenshotCopier } from '../../src/main/preview/guestScreenshot'
 import { createPreviewService } from '../../src/main/preview/previewService'
 import { createWebviewSecurity, previewPartitionFor } from '../../src/main/preview/webviewSecurity'
+import { saveClipboard } from './clipboardSnapshot'
 
 const PROJECT_ID = 'smoke-project'
 const PARTITION = previewPartitionFor(PROJECT_ID)
@@ -199,6 +200,7 @@ async function run(): Promise<void> {
   await preview.register({ projectId: PROJECT_ID, webContentsId: guest.id }, window.webContents)
   check('guest registered', preview.guestFor(PROJECT_ID) === guest)
 
+  const savedClipboard = await saveClipboard()
   const client = new Client({ name: 'dbrowser-capture-smoke', version: '1.0.0' })
   try {
     // 1. Copy screenshot, without the debugger.
@@ -391,25 +393,28 @@ async function run(): Promise<void> {
         afterPartial.every((entry) => entry.seq > firstCursor),
       partial.text
     )
+    // Empty the log, then clear only the errors a level-filtered read returned.
+    const everything = await call('preview_console', { limit: 500 })
+    await call('preview_console_clear', { through: everything.structured?.['cursor'] as number })
     await call('preview_evaluate', {
       expression: "() => { console.warn('skipped warning'); console.error('handled error') }"
     })
     await until(() => false, 200)
-    const errorsRead = await call('preview_console', { level: 'error', since: firstCursor })
+    const errorsRead = await call('preview_console', { level: 'error' })
     await call('preview_console_clear', {
       through: errorsRead.structured?.['cursor'] as number,
       level: 'error'
     })
-    const afterLevelClear = (await call('preview_console')).structured?.[
-      'entries'
-    ] as ConsoleEntry[]
+    const afterLevelClear = await call('preview_console')
+    const leftTexts = ((afterLevelClear.structured?.['entries'] ?? []) as ConsoleEntry[]).map(
+      (entry) => entry.text
+    )
     check(
       'a level-filtered clear keeps the messages the read skipped',
-      afterLevelClear.some((entry) => entry.text === 'skipped warning') &&
-        !afterLevelClear.some((entry) => entry.text === 'handled error'),
-      afterLevelClear.map((entry) => entry.text).join(' | ')
+      JSON.stringify(leftTexts) === JSON.stringify(['skipped warning']),
+      leftTexts.join(' | ')
     )
-    const newest = (await call('preview_console')).structured?.['cursor'] as number
+    const newest = afterLevelClear.structured?.['cursor'] as number
     const refused = await call('preview_console_clear', { through: newest + 10 })
     await call('preview_console_clear', { through: newest })
     const afterClear = await call('preview_console')
@@ -458,6 +463,10 @@ async function run(): Promise<void> {
     await endpoint.close()
     await mcpServer.close()
     consoles.dispose()
+    await savedClipboard.restore()
+    if (savedClipboard.text !== null) {
+      check('the clipboard was restored', (await clipboard.readText()) === savedClipboard.text)
+    }
     await rm(directory, { recursive: true, force: true })
     window.destroy()
     server.close()
