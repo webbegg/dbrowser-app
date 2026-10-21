@@ -1,6 +1,7 @@
 /**
  * Real-window smoke for the agent CDP endpoint (phase 4, T1). Runs as an
- * Electron main entry, bundled and launched by `cdp-relay.mjs`:
+ * Electron main entry, bundled and launched by `run.mjs cdp-relay`
+ * (`pnpm smoke:cdp`):
  *
  * 1. serves a host page and a guest page from a loopback HTTP server;
  * 2. opens a hidden window whose `<webview>` attaches on a dbrowser preview
