@@ -104,6 +104,8 @@ const DIFF_AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to read pull request changes: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project.'
 const TOO_LARGE_MESSAGE = "This pull request's changes are too large to show here."
+const LIST_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. The list reads again once it resets.'
+const READ_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. Try again once it resets.'
 
 /** Even a page of the file list went past its cap. */
 class DiffTooLargeError extends Error {}
@@ -111,15 +113,17 @@ class DiffTooLargeError extends Error {}
 /**
  * Successful answers kept for `ttlMs` (the newest `maxEntries`), and one read
  * in flight per key that later callers join. A refresh starts its own read;
- * an older read finishing meanwhile leaves the refresh's entry in place.
+ * an older read finishing after it neither replaces the refresh as the read
+ * in flight nor overwrites the answer the refresh stored.
  */
 function createReadCache<R extends { readonly ok: boolean }>(options: {
   readonly now: () => number
   readonly ttlMs: number
   readonly maxEntries?: number
 }): (key: string, refresh: boolean, read: () => Promise<R>) => Promise<R> {
-  const held = new Map<string, { response: R; at: number }>()
+  const held = new Map<string, { response: R; at: number; sequence: number }>()
   const inFlight = new Map<string, Promise<R>>()
+  let started = 0
   return (key, refresh, read) => {
     const entry = held.get(key)
     if (!refresh && entry !== undefined && options.now() - entry.at < options.ttlMs) {
@@ -127,13 +131,15 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
     }
     const pending = inFlight.get(key)
     if (pending !== undefined && !refresh) return pending
+    const sequence = ++started
     const run = read().then((response) => {
-      if (response.ok) {
+      // An answer stored by a read that started later is newer than this one.
+      if (response.ok && sequence >= (held.get(key)?.sequence ?? 0)) {
         for (const [cachedKey, cached] of held) {
           if (options.now() - cached.at >= options.ttlMs) held.delete(cachedKey)
         }
         held.delete(key)
-        held.set(key, { response, at: options.now() })
+        held.set(key, { response, at: options.now(), sequence })
         for (const oldest of held.keys()) {
           if (held.size <= (options.maxEntries ?? Number.POSITIVE_INFINITY)) break
           held.delete(oldest)
@@ -142,7 +148,7 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
       return response
     })
     inFlight.set(key, run)
-    // A refresh started meanwhile owns the entry by then; only this run's own entry goes.
+    // A refresh started meanwhile owns the in-flight slot by then; only this run's own slot goes.
     const settle = (): void => {
       if (inFlight.get(key) === run) inFlight.delete(key)
     }
@@ -180,7 +186,8 @@ function isAboutViewer(input: PullRequestListInput): boolean {
 function errorResponse(
   cause: unknown,
   fallback = 'Could not load pull requests.',
-  logLabel = 'Pull request list failed.'
+  logLabel = 'Pull request list failed.',
+  rateLimitedMessage = LIST_RATE_LIMITED_MESSAGE
 ): { readonly ok: false; readonly error: PullRequestListError } {
   if (cause instanceof GitHubApiError) {
     switch (cause.kind) {
@@ -198,7 +205,7 @@ function errorResponse(
           ok: false,
           error: {
             kind: 'rate_limited',
-            message: 'GitHub rate limit reached. The list reads again once it resets.',
+            message: rateLimitedMessage,
             ...(cause.retryAt === undefined
               ? {}
               : { retryAt: new Date(cause.retryAt).toISOString() })
@@ -495,7 +502,8 @@ export function createPullRequestService(options: {
         return errorResponse(
           cause,
           'Could not load the pull request.',
-          'Pull request detail failed.'
+          'Pull request detail failed.',
+          READ_RATE_LIMITED_MESSAGE
         )
       }
     })
@@ -619,7 +627,8 @@ export function createPullRequestService(options: {
         return errorResponse(
           cause,
           'Could not load the pull request changes.',
-          'Pull request diff failed.'
+          'Pull request diff failed.',
+          READ_RATE_LIMITED_MESSAGE
         )
       }
     })

@@ -341,4 +341,44 @@ describe('PullRequestService.diff', () => {
     await Promise.all([refresh, joined])
     expect(requests().filter((request) => request === 'refs')).toHaveLength(2)
   })
+
+  it('keeps the refresh answer when an older read finishes after it', async () => {
+    const releases: Array<() => void> = []
+    const { service, requests } = setup({
+      answer: (request) =>
+        request === 'refs'
+          ? new Promise<Answer>((resolve) => {
+              const sha = releases.length === 0 ? 'c'.repeat(40) : HEAD
+              releases.push(() =>
+                resolve({
+                  body: JSON.stringify({ head: { sha }, base: { sha: BASE }, changed_files: 1 })
+                })
+              )
+            })
+          : { body: DIFF }
+    })
+    const older = service.diff(INPUT)
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    const refresh = service.diff({ ...INPUT, refresh: true })
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    releases[1]!()
+    expect(await refresh).toMatchObject({ ok: true, diff: { headSha: HEAD } })
+    releases[0]!()
+    expect(await older).toMatchObject({ ok: true, diff: { headSha: 'c'.repeat(40) } })
+    expect(await service.diff(INPUT)).toMatchObject({ ok: true, diff: { headSha: HEAD } })
+    expect(requests().filter((request) => request === 'refs')).toHaveLength(2)
+  })
+
+  it('gives the diff its own rate limit copy', async () => {
+    const { service } = setup({
+      answer: () => new GitHubApiError('rate_limited', 'GitHub rate limit reached.')
+    })
+    await expect(service.diff(INPUT)).resolves.toEqual({
+      ok: false,
+      error: {
+        kind: 'rate_limited',
+        message: 'GitHub rate limit reached. Try again once it resets.'
+      }
+    })
+  })
 })
