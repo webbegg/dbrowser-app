@@ -1,8 +1,36 @@
 import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
+import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
+
+/**
+ * Fails the build when the named entry would `require` anything but
+ * `electron`: the browser guests' preload is sandboxed and cannot load a
+ * shared chunk. The two preloads must not import a common module (the
+ * isolated-entries option of electron-vite needs a TTY, so it is not used).
+ */
+function standaloneEntry(name: string): Plugin {
+  return {
+    name: 'dbrowser:standalone-entry',
+    generateBundle(_options, bundle) {
+      const entry = Object.values(bundle).find(
+        (output) => output.type === 'chunk' && output.isEntry && output.name === name
+      )
+      if (!entry || entry.type !== 'chunk') {
+        this.error(`The ${name} preload entry was not built.`)
+      }
+      const imports = [...entry.imports, ...entry.dynamicImports].filter((id) => id !== 'electron')
+      if (imports.length > 0) {
+        this.error(
+          `The ${name} preload must be one file, but it imports ${imports.join(', ')}. ` +
+            'Do not import a module the other preload also imports.'
+        )
+      }
+    }
+  }
+}
 
 const sharedAlias = {
   '@shared': resolve('src/shared')
@@ -29,7 +57,19 @@ export default defineConfig({
   preload: {
     resolve: {
       alias: sharedAlias
-    }
+    },
+    build: {
+      rollupOptions: {
+        input: {
+          // out/preload/index.js: the app window's bridge.
+          index: resolve('src/preload/index.ts'),
+          // out/preload/guest.js: set by main on every browser guest
+          // (src/main/preview/guestPreload.ts resolves it by that path).
+          guest: resolve('src/preload/guest.ts')
+        }
+      }
+    },
+    plugins: [standaloneEntry('guest')]
   },
   renderer: {
     resolve: {

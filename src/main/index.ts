@@ -8,8 +8,11 @@ import {
   BrowserWindow,
   ClipboardItem,
   clipboard,
+  ipcMain,
   nativeTheme
 } from 'electron'
+import { randomBytes } from 'crypto'
+import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
@@ -27,10 +30,12 @@ import { inspectProject } from './devServer/project'
 import { createTrustStore, nodeTrustFs, TRUST_FILE_NAME } from './devServer/trustStore'
 import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
+import { createAppSenders, createTrustedIpc } from './ipc/trustedIpc'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
 import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
 import { registerCaptureTools } from './mcp/captureTools'
+import { registerPickTools } from './mcp/pickTools'
 import { createMcpHttpServer } from './mcp/mcpHttpServer'
 import { registerPreviewTools } from './mcp/previewTools'
 import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
@@ -38,9 +43,11 @@ import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createElementPicks } from './preview/elementPick'
 import { createGuestConsoles } from './preview/guestConsoles'
 import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
+import { resolveGuestPreload } from './preview/guestPreload'
 import { createLocalServerDiscovery } from './preview/localServerDiscovery'
 import {
   createPortScanner,
@@ -99,8 +106,17 @@ const projectService = createProjectService({
     await terminalService.closeProject(projectId)
     await projectEnvService.removeProject(projectId)
     previewService.removeProject(projectId)
+    elementPicks.removeProject(projectId)
     await webviewSecurity.clearProject(projectId)
   }
+})
+
+// IPC: every handler runs only for dbrowser's own windows (their main frame,
+// on the app's renderer); each window registers here when it is created.
+const appSenders = createAppSenders()
+const trustedIpc = createTrustedIpc({
+  ipcMain,
+  isTrusted: (event) => appSenders.isTrusted(event)
 })
 
 // The embedded browser: only the current projects' preview partitions may
@@ -112,8 +128,12 @@ syncPreviewPartitions({
   subscribe: (listener) => projectService.subscribe(listener),
   partitions: previewPartitions
 })
+// Every guest gets main's own sandboxed preload (element pick), whatever
+// the renderer asked for.
+const guestPreload = resolveGuestPreload(__dirname, existsSync)
 const webviewSecurity = createWebviewSecurity({
   isKnownPartition: (partition) => previewPartitions.has(partition),
+  guestPreload,
   openExternal: (url) => shell.openExternal(url),
   sessionFor: (partition) => session.fromPartition(partition)
 })
@@ -163,6 +183,24 @@ const copyPreviewScreenshot = createScreenshotCopier({
     clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())]) })])
 })
 
+// Element pick from the browser toolbar: main starts the guest preload's
+// picker, decodes what the page sends back, keeps the latest pick per
+// project for `preview_picked_element`, copies a description to the
+// clipboard, and tells the windows (toolbar state and toast).
+const elementPicks = createElementPicks({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  available: guestPreload !== null,
+  copyText: (text) => clipboard.writeText(text),
+  emit: (event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewPickEvent, event)
+    }
+  },
+  newActivationId: () => randomBytes(16).toString('hex')
+})
+previewService.onGuestChange((projectId) => elementPicks.guestChanged(projectId))
+
 // The MCP automation tools drive a project's page with Playwright over that
 // endpoint: one session per project, connected on the first tool call,
 // closed after a minute without calls. Windows hear which projects are
@@ -206,6 +244,10 @@ const mcpServer = createMcpHttpServer({
       projectRoot: async (projectId) =>
         (await projectService.getProject(projectId))?.workspaceRoot ?? null,
       consoles: guestConsoles
+    })
+    registerPickTools(server, {
+      latest: (projectId) => elementPicks.latest(projectId),
+      activeProjectId: () => activeProjectId
     })
   }
 })
@@ -391,9 +433,11 @@ function createWindow(): void {
   const rendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
   const rendererFile = join(__dirname, '../renderer/index.html')
 
-  // The window never leaves the app, and its `<webview>` guests are gated
-  // and hardened.
-  webviewSecurity.attach(mainWindow.webContents, rendererUrl ?? pathToFileURL(rendererFile).href)
+  // The window never leaves the app, its `<webview>` guests are gated and
+  // hardened, and only it (on that URL) reaches the IPC handlers.
+  const appUrl = rendererUrl ?? pathToFileURL(rendererFile).href
+  webviewSecurity.attach(mainWindow.webContents, appUrl)
+  appSenders.register(mainWindow.webContents, appUrl)
 
   if (rendererUrl) {
     mainWindow.loadURL(rendererUrl)
@@ -422,6 +466,7 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = settings.appearanceMode
 
   registerIpcHandlers({
+    ipc: trustedIpc,
     settingsStore,
     providerRegistry,
     projectService,
@@ -442,6 +487,7 @@ app.whenReady().then(async () => {
     devServers: devServerService,
     preview: previewService,
     copyPreviewScreenshot,
+    previewPick: elementPicks,
     projectEnv: projectEnvService,
     localServers: localServerDiscovery,
     mcp: {

@@ -33,6 +33,7 @@ import type {
   PreviewShortcutEvent,
   PreviewState
 } from './preview'
+import type { PreviewPickEvent } from './pick'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
@@ -111,6 +112,9 @@ export const IPC_CHANNELS = {
   previewResetZoom: 'desktop:preview-reset-zoom',
   previewOpenDevTools: 'desktop:preview-open-devtools',
   previewCopyScreenshot: 'desktop:preview-copy-screenshot',
+  previewPickStart: 'desktop:preview-pick-start',
+  previewPickCancel: 'desktop:preview-pick-cancel',
+  previewPickEvent: 'desktop:preview-pick-event',
   previewStateChange: 'desktop:preview-state-change',
   previewShortcut: 'desktop:preview-shortcut',
   localServersRetain: 'desktop:local-servers-retain',
@@ -343,6 +347,21 @@ export interface DesktopBridge {
    * input.
    */
   copyPreviewScreenshot: (input: PreviewProjectInput) => Promise<PreviewScreenshotCopyResult>
+  /**
+   * Starts picking an element in the project's page: the user hovers and
+   * clicks one (Escape cancels). Resolves once the page shows the picker;
+   * rejects when the project's page is not open or does not answer. The
+   * outcome arrives on `onPreviewPick`.
+   */
+  startPreviewPick: (input: PreviewProjectInput) => Promise<void>
+  /** Stops the project's pick; resolves false when none was active. */
+  cancelPreviewPick: (input: PreviewProjectInput) => Promise<boolean>
+  /**
+   * Pick progress for every project (picking, picked with a description and
+   * whether it reached the clipboard, cancelled); returns the unsubscribe
+   * function. Payloads are decoded by the listener.
+   */
+  onPreviewPick: (listener: (event: PreviewPickEvent) => void) => () => void
   /** Every project's browser state changes; returns the unsubscribe function. */
   onPreviewState: (listener: (state: PreviewState) => void) => () => void
   /**

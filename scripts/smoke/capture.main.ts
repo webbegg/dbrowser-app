@@ -182,6 +182,7 @@ async function run(): Promise<void> {
   })
   createWebviewSecurity({
     isKnownPartition: (partition) => partition === PARTITION,
+    guestPreload: null,
     openExternal: () => undefined,
     sessionFor: (partition) => session.fromPartition(partition)
   }).attach(window.webContents, hostUrl)

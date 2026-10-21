@@ -1,6 +1,7 @@
 /**
  * A project's embedded browser as its page shows it. The controls (back,
- * forward, reload, URL bar, dev server control) sit in the page's titlebar,
+ * forward, reload, URL bar, pick element, dev server control) sit in the
+ * page's titlebar,
  * with the loading bar along its bottom edge; the surface fills everything
  * below it. The surface is a `BrowserSurfaceSlot`: the browser host places
  * the project's `<webview>` over it while a page shows, and an overlay
@@ -15,6 +16,7 @@ import { DevServerControl } from '@renderer/components/devServer/DevServerContro
 import { isElectron } from '@renderer/lib/env'
 import { useProjectLocalServers } from '@renderer/localServersStore'
 import { BrowserToolbar } from './BrowserToolbar'
+import { togglePreviewPick, usePreviewPicking } from './previewPick'
 import {
   BrowserCrashed,
   BrowserEmptyState,
@@ -42,6 +44,7 @@ export function ProjectBrowserControls({
   const { state } = browser
   const [urlBarFocused, setUrlBarFocused] = useState(false)
   const localServers = useProjectLocalServers(projectId, urlBarFocused)
+  const picking = usePreviewPicking(projectId)
   return (
     <div className="contents" data-preview-chrome={projectId}>
       <BrowserToolbar
@@ -58,6 +61,11 @@ export function ProjectBrowserControls({
         onInvalidInput={reportInvalidAddress}
         suggestions={localServers}
         onEditingChange={setUrlBarFocused}
+        pick={{
+          pressed: picking,
+          disabled: !state.attached && !picking,
+          onToggle: () => void togglePreviewPick(projectId)
+        }}
         trailing={<DevServerControl projectId={projectId} projectTitle={projectTitle} />}
       />
     </div>
