@@ -3,9 +3,10 @@
 // `cdp-relay`, `mcp`, `automation`, `capture`, `pick` or `registration`
 // (`pnpm smoke:cdp`, `pnpm smoke:mcp`, `pnpm smoke:automation`,
 // `pnpm smoke:capture`, `pnpm smoke:pick`, `pnpm smoke:registration`). The
-// browser guests' preload is bundled too, laid out like the app's build (`main/main.cjs` next to `preload/guest.js`), so
-// `resolveGuestPreload(__dirname)` finds it. Needs a display
-// (smokes open a hidden window) and `pnpm install`. No browser download:
+// browser guests' preload is bundled too, laid out like the app's build
+// (`main/main.cjs` next to `preload/guest.js`), so
+// `resolveGuestPreload(__dirname)` finds it. Needs a display (smokes open a
+// hidden window) and `pnpm install`. No browser download:
 // the smokes drive Electron's own guests. Dependencies stay external so
 // Electron loads them from the app's node_modules, as the packaged app does.
 import { spawn } from 'node:child_process'
