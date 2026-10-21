@@ -36,9 +36,18 @@ export function fnv1a32(
   return hash >>> 0
 }
 
+/**
+ * A patch without the blank lines around it. Only line breaks go at the end:
+ * a hunk's last line can be a blank context line (one space), and trimming
+ * every space would drop it and leave the hunk a line short. Upstream trims.
+ */
+function normalizePatch(patch: string): string {
+  return patch.trimStart().replace(/(?:\r?\n)+$/u, '')
+}
+
 /** Two hashes and the length: what the viewer caches a parse and its highlighting against. */
 export function buildPatchCacheKey(patch: string, scope = 'diff-panel'): string {
-  const normalizedPatch = patch.trim()
+  const normalizedPatch = normalizePatch(patch)
   const primary = fnv1a32(normalizedPatch, FNV_OFFSET_BASIS_32, FNV_PRIME_32).toString(36)
   const secondary = fnv1a32(
     normalizedPatch,
@@ -109,8 +118,8 @@ export function getRenderablePatch(
   cacheScope = 'diff-panel'
 ): RenderablePatch | null {
   if (!patch) return null
-  const normalizedPatch = patch.trim()
-  if (normalizedPatch.length === 0) return null
+  const normalizedPatch = normalizePatch(patch)
+  if (normalizedPatch.trim().length === 0) return null
   try {
     const files = parsePatchFiles(normalizedPatch, buildPatchCacheKey(normalizedPatch, cacheScope))
       .flatMap((parsedPatch) => parsedPatch.files)

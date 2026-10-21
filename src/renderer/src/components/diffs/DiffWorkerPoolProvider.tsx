@@ -10,6 +10,7 @@
  * The workers are a Vite module worker, so they ship as the app's own files
  * in development and in the build.
  */
+import { preloadHighlighter } from '@pierre/diffs'
 import { WorkerPoolContext, useWorkerPool } from '@pierre/diffs/react'
 import { WorkerPoolManager } from '@pierre/diffs/worker'
 import DiffsWorker from '@pierre/diffs/worker/worker.js?worker'
@@ -17,7 +18,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode 
 
 import { useTheme } from '../../hooks/useTheme'
 import { resolveDiffThemeName, type DiffThemeName } from '../../lib/diffRendering'
-import { WORKER_HIGHLIGHTER } from '../../lib/syntaxHighlighting'
+import { WINDOW_HIGHLIGHTER, WORKER_HIGHLIGHTER } from '../../lib/syntaxHighlighting'
 import { createDiffWorkerPoolRegistry, diffWorkerPoolSize } from './diffWorkerPool.logic'
 
 const DIFF_WORKER_IDLE_TTL_MS = 30_000
@@ -25,8 +26,19 @@ const DIFF_WORKER_IDLE_TTL_MS = 30_000
 /** Created with the theme on screen; later changes go through `DiffWorkerThemeSync`. */
 const registry = createDiffWorkerPoolRegistry({
   idleMs: DIFF_WORKER_IDLE_TTL_MS,
-  create: (theme: DiffThemeName) =>
-    new WorkerPoolManager(
+  create: (theme: DiffThemeName) => {
+    // The pool also tokenizes in the window, with the shared highlighter the
+    // first caller creates and every later one reuses whatever engine it asks
+    // for. Creating it first with the JavaScript engine keeps WASM out of the
+    // window, whose CSP refuses it; the workers still get WASM.
+    preloadHighlighter({
+      themes: [theme],
+      langs: ['text'],
+      preferredHighlighter: WINDOW_HIGHLIGHTER
+    }).catch((cause: unknown) => {
+      console.error('Could not start the diff highlighter.', cause)
+    })
+    return new WorkerPoolManager(
       {
         workerFactory: () => new DiffsWorker(),
         poolSize: diffWorkerPoolSize(
@@ -41,6 +53,7 @@ const registry = createDiffWorkerPoolRegistry({
         useTokenTransformer: true
       }
     )
+  }
 })
 
 function DiffWorkerThemeSync({ themeName }: { themeName: DiffThemeName }): null {
