@@ -82,6 +82,7 @@ let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
 let localServers: IpcHandlerDependencies['localServers']
 let mcp: IpcHandlerDependencies['mcp']
+let copyPreviewScreenshot: ReturnType<typeof vi.fn<IpcHandlerDependencies['copyPreviewScreenshot']>>
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -262,7 +263,9 @@ beforeEach(() => {
     regenerateToken: vi.fn(async () => MCP_STATUS),
     setActiveProject: vi.fn()
   }
+  copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
   deps = {
+    copyPreviewScreenshot,
     mcp,
     localServers,
     terminals,
@@ -743,6 +746,17 @@ describe('registerIpcHandlers', () => {
       await expect(invoke(channel, { projectId: '' })).rejects.toThrow('Invalid preview input')
       expect(action).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('copies a screenshot for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewCopyScreenshot, { projectId: PROJECT.id, path: '/tmp/x.png' })
+    ).resolves.toEqual({ ok: true, width: 800, height: 600 })
+    expect(copyPreviewScreenshot).toHaveBeenCalledWith(PROJECT.id)
+    await expect(invoke(IPC_CHANNELS.previewCopyScreenshot, { projectId: '' })).rejects.toThrow(
+      'Invalid preview input'
+    )
+    expect(copyPreviewScreenshot).toHaveBeenCalledTimes(1)
   })
 
   it('runs project env actions on decoded input only, never a path', async () => {

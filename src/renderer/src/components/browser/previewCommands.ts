@@ -4,8 +4,11 @@
  * open a URL, reload (a failed load opens its URL again: main reloads the
  * current URL instead of navigating), focus the URL bar, zoom and DevTools.
  * They run through `previewStore`, read at call time; a refused action
- * becomes a toast.
+ * becomes a toast. "Copy screenshot" (menu only) asks main to copy the page
+ * to the clipboard and confirms with a toast.
  */
+import type { DesktopBridge } from '@shared/contracts'
+import { decodePreviewScreenshotCopyResult } from '@shared/contracts/preview'
 import type { PreviewCommand } from '@renderer/components/GlobalShortcuts.logic'
 import { toastManager } from '@renderer/components/ui/toast'
 import { usePreviewStore } from '@renderer/previewStore'
@@ -64,6 +67,42 @@ export function openPreviewDevTools(projectId: string): void {
     .getState()
     .openDevTools(projectId)
     .catch((cause: unknown) => reportPreviewFailure('Could not open DevTools', cause))
+}
+
+function readDesktopBridge(): Partial<DesktopBridge> | undefined {
+  return (window as Partial<Pick<Window, 'desktopBridge'>>).desktopBridge
+}
+
+const COPY_SCREENSHOT_FAILED = 'Could not copy a screenshot'
+
+/** Copies a PNG of the project's page to the clipboard; a toast says how it went. */
+export async function copyPreviewScreenshot(
+  projectId: string,
+  readBridge: () => Partial<DesktopBridge> | undefined = readDesktopBridge
+): Promise<void> {
+  const copy = readBridge()?.copyPreviewScreenshot
+  if (!copy) {
+    reportPreviewFailure(COPY_SCREENSHOT_FAILED, new Error('Screenshots need the desktop app.'))
+    return
+  }
+  try {
+    const result = decodePreviewScreenshotCopyResult(await copy({ projectId }))
+    if (result?.ok) {
+      toastManager.add({
+        type: 'success',
+        title: 'Screenshot copied',
+        description: `${result.width} × ${result.height} pixels`
+      })
+      return
+    }
+    toastManager.add({
+      type: 'error',
+      title: COPY_SCREENSHOT_FAILED,
+      description: result?.error ?? 'An error occurred.'
+    })
+  } catch (cause) {
+    reportPreviewFailure(COPY_SCREENSHOT_FAILED, cause)
+  }
 }
 
 export function runPreviewCommand(projectId: string, command: PreviewCommand): void {

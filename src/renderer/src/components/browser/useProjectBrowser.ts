@@ -15,6 +15,7 @@ import { toastManager } from '@renderer/components/ui/toast'
 import { isElectron } from '@renderer/lib/env'
 import { usePreviewStore } from '@renderer/previewStore'
 import {
+  copyPreviewScreenshot,
   openPreviewDevTools,
   openPreviewUrl,
   refreshPreview,
@@ -41,6 +42,8 @@ export interface ProjectBrowser {
   readonly zoomOut: () => void
   readonly resetZoom: () => void
   readonly openDevTools: () => void
+  /** Copies a PNG of the page to the clipboard (a toast confirms). */
+  readonly copyScreenshot: () => void
 }
 
 export function useProjectBrowser(projectId: string): ProjectBrowser {
@@ -79,7 +82,8 @@ export function useProjectBrowser(projectId: string): ProjectBrowser {
     zoomIn: () => zoomPreview(projectId, 'zoomIn'),
     zoomOut: () => zoomPreview(projectId, 'zoomOut'),
     resetZoom: () => zoomPreview(projectId, 'resetZoom'),
-    openDevTools: () => openPreviewDevTools(projectId)
+    openDevTools: () => openPreviewDevTools(projectId),
+    copyScreenshot: () => void copyPreviewScreenshot(projectId)
   }
 }
 

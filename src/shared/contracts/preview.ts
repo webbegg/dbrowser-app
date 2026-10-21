@@ -114,6 +114,18 @@ export interface PreviewShortcutEvent {
   readonly command: KeybindingCommand
 }
 
+/** Longest failure message of a screenshot copy. */
+export const MAX_PREVIEW_SCREENSHOT_ERROR_LENGTH = 1_000
+
+/**
+ * The browser menu's "Copy screenshot": main captures the page
+ * (`webContents.capturePage`, never the debugger) and writes it to the
+ * clipboard. The size is in device pixels.
+ */
+export type PreviewScreenshotCopyResult =
+  | { readonly ok: true; readonly width: number; readonly height: number }
+  | { readonly ok: false; readonly error: string }
+
 /** The state of a project without a registered guest. */
 export function detachedPreviewState(projectId: string, zoomFactor = 1): PreviewState {
   return {
@@ -205,4 +217,22 @@ export function decodePreviewShortcutEvent(value: unknown): PreviewShortcutEvent
   const { command } = value
   if (typeof command !== 'string' || !COMMANDS.has(command)) return null
   return { projectId: value.projectId, command: command as KeybindingCommand }
+}
+
+function isImageSide(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0
+}
+
+export function decodePreviewScreenshotCopyResult(
+  value: unknown
+): PreviewScreenshotCopyResult | null {
+  if (!isRecord(value)) return null
+  const { ok, width, height, error } = value
+  if (ok === true) {
+    return isImageSide(width) && isImageSide(height) ? { ok, width, height } : null
+  }
+  if (ok === false && typeof error === 'string' && error.length > 0) {
+    return error.length <= MAX_PREVIEW_SCREENSHOT_ERROR_LENGTH ? { ok, error } : null
+  }
+  return null
 }

@@ -130,6 +130,7 @@ const bridge: DesktopBridge = {
   zoomOutPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewZoomOut, input),
   resetPreviewZoom: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewResetZoom, input),
   openPreviewDevTools: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewOpenDevTools, input),
+  copyPreviewScreenshot: (input) => ipcRenderer.invoke(IPC_CHANNELS.previewCopyScreenshot, input),
   onPreviewState: (listener) => {
     const handler = (_event: IpcRendererEvent, state: PreviewState): void => {
       listener(state)

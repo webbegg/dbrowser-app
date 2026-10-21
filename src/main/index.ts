@@ -6,6 +6,8 @@ import {
   shell,
   webContents,
   BrowserWindow,
+  ClipboardItem,
+  clipboard,
   nativeTheme
 } from 'electron'
 import { homedir } from 'os'
@@ -37,6 +39,7 @@ import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createGuestConsoles } from './preview/guestConsoles'
+import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
 import { createLocalServerDiscovery } from './preview/localServerDiscovery'
 import {
@@ -151,6 +154,14 @@ const guestConsoles = createGuestConsoles({
   guestFor: (projectId) => previewService.guestFor(projectId)
 })
 previewService.onGuestChange((projectId) => guestConsoles.guestChanged(projectId))
+
+// The browser menu's "Copy screenshot": `capturePage`, not the debugger, so
+// it works while DevTools are open and never starts a lease.
+const copyPreviewScreenshot = createScreenshotCopier({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  writeImage: (image) =>
+    clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())]) })])
+})
 
 // The MCP automation tools drive a project's page with Playwright over that
 // endpoint: one session per project, connected on the first tool call,
@@ -430,6 +441,7 @@ app.whenReady().then(async () => {
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     devServers: devServerService,
     preview: previewService,
+    copyPreviewScreenshot,
     projectEnv: projectEnvService,
     localServers: localServerDiscovery,
     mcp: {

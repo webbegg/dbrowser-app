@@ -6,6 +6,7 @@ import {
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
+  decodePreviewScreenshotCopyResult,
   decodePreviewShortcutEvent,
   decodePreviewState,
   detachedPreviewState,
@@ -160,5 +161,28 @@ describe('decodePreviewShortcutEvent', () => {
 
   it('rejects an unknown command', () => {
     expect(decodePreviewShortcutEvent({ projectId: 'p', command: 'app.quit' })).toBeNull()
+  })
+})
+
+describe('decodePreviewScreenshotCopyResult', () => {
+  it('keeps a success with its size and a failure with its message', () => {
+    expect(
+      decodePreviewScreenshotCopyResult({ ok: true, width: 800, height: 600, extra: 1 })
+    ).toEqual({ ok: true, width: 800, height: 600 })
+    expect(decodePreviewScreenshotCopyResult({ ok: false, error: 'No page.' })).toEqual({
+      ok: false,
+      error: 'No page.'
+    })
+  })
+
+  it.each([
+    ['null', null],
+    ['no flag', { width: 1, height: 1 }],
+    ['a negative size', { ok: true, width: -1, height: 1 }],
+    ['a fractional size', { ok: true, width: 1.5, height: 1 }],
+    ['a failure without a message', { ok: false }],
+    ['a huge message', { ok: false, error: 'x'.repeat(5_000) }]
+  ])('refuses %s', (_label, value) => {
+    expect(decodePreviewScreenshotCopyResult(value)).toBeNull()
   })
 })
