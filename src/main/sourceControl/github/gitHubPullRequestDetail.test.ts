@@ -303,4 +303,34 @@ describe('decodePullRequestDetail', () => {
     expect(decodePullRequestDetail({ data: null }, input)).toBeNull()
     expect(decodePullRequestDetail('nope', input)).toBeNull()
   })
+
+  it('answers null when the pull request is not the number that was asked for', () => {
+    expect(
+      decodePullRequestDetail(answer({}), { projectId: 'p1', repository: 'acme/app', number: 41 })
+    ).toBeNull()
+    expect(
+      decodePullRequestDetail(answer({}), { projectId: 'p1', repository: 'acme/app', number: 42 })
+    ).not.toBeNull()
+  })
+
+  it('writes commit SHAs in lowercase and refuses ones that are not 40 hex digits', () => {
+    const input = { projectId: 'p1', repository: 'acme/app' }
+    const detail = decodePullRequestDetail(
+      answer({ headRefOid: ` ${'A'.repeat(40)} `, baseRefOid: 'B'.repeat(40) }),
+      input
+    )
+    expect(detail).toMatchObject({ headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40) })
+    for (const sha of ['a'.repeat(39), 'a'.repeat(41), 'g'.repeat(40), 'a'.repeat(64)]) {
+      expect(decodePullRequestDetail(answer({ headRefOid: sha }), input)).toBeNull()
+    }
+  })
+
+  it('ignores prototype keys in the answer', () => {
+    const body: unknown = JSON.parse(
+      JSON.stringify(answer({})).replace('"title"', '"__proto__":{"polluted":true},"title"')
+    )
+    const detail = decodePullRequestDetail(body, { projectId: 'p1', repository: 'acme/app' })
+    expect(detail?.title).toBe('Add review panel')
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+  })
 })

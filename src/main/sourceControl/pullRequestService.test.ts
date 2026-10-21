@@ -497,3 +497,71 @@ describe('createPullRequestService detail', () => {
     })
   })
 })
+
+describe('createPullRequestService detail edge cases', () => {
+  const INPUT = { projectId: 'web', repository: 'acme/web', number: 7 }
+
+  it('answers not_found when GitHub reports the number as NOT_FOUND', async () => {
+    // GitHub answers HTTP 200 with a NOT_FOUND error, which the client throws as not_found.
+    const { service } = setup({
+      answer: async () => {
+        throw new GitHubApiError('not_found', 'GitHub could not find what was asked for.')
+      }
+    })
+    expect(await service.detail({ ...INPUT, number: 99999 })).toEqual({
+      ok: false,
+      error: { kind: 'not_found', message: 'GitHub has no pull request #99999 in acme/web.' }
+    })
+  })
+
+  it('answers not_found when GitHub returns a different pull request number', async () => {
+    const { service } = setup({ answer: async () => detailAnswer({ number: 8 }) })
+    expect(await service.detail(INPUT)).toMatchObject({ ok: false, error: { kind: 'not_found' } })
+  })
+
+  it('resolves the remote again on refresh, like the list', async () => {
+    const { service, resolver } = setup({ answer: async () => detailAnswer() })
+    await service.detail(INPUT)
+    expect(resolver.resolve).toHaveBeenLastCalledWith('/repo/web', { refresh: false })
+    await service.detail({ ...INPUT, refresh: true })
+    expect(resolver.resolve).toHaveBeenLastCalledWith('/repo/web', { refresh: true })
+  })
+
+  it('keeps a refresh shared while an older read finishes', async () => {
+    const releases: Array<() => void> = []
+    const { service, query } = setup({
+      answer: () =>
+        new Promise((resolve) => {
+          // The older read finds nothing (not cached); the refresh finds the pull request.
+          const found = releases.length > 0
+          releases.push(() =>
+            resolve(found ? detailAnswer() : { data: { repository: { pullRequest: null } } })
+          )
+        })
+    })
+    const older = service.detail(INPUT)
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1))
+    const refresh = service.detail({ ...INPUT, refresh: true })
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+    releases[0]!()
+    await older
+    // The refresh is still running: a plain read joins it instead of asking again.
+    const joined = service.detail({ ...INPUT, refresh: false })
+    await Promise.resolve()
+    releases[1]!()
+    await Promise.all([refresh, joined])
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('still logs an unexpected list failure as a list failure', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { service } = setup({
+      answer: async () => {
+        throw new Error('boom')
+      }
+    })
+    await service.list(OPEN)
+    expect(log).toHaveBeenCalledWith('Pull request list failed.', expect.any(Error))
+    log.mockRestore()
+  })
+})

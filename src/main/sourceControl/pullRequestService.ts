@@ -98,7 +98,8 @@ function isAboutViewer(input: PullRequestListInput): boolean {
 
 function errorResponse(
   cause: unknown,
-  fallback = 'Could not load pull requests.'
+  fallback = 'Could not load pull requests.',
+  logLabel = 'Pull request list failed.'
 ): { readonly ok: false; readonly error: PullRequestListError } {
   if (cause instanceof GitHubApiError) {
     switch (cause.kind) {
@@ -128,7 +129,7 @@ function errorResponse(
         return { ok: false, error: { kind: 'failed', message: cause.message } }
     }
   }
-  console.error('Pull request read failed.', cause)
+  console.error(logLabel, cause)
   return { ok: false, error: { kind: 'failed', message: fallback } }
 }
 
@@ -354,7 +355,9 @@ export function createPullRequestService(options: {
   const detail = async (input: PullRequestDetailInput): Promise<PullRequestDetailResponse> => {
     const project = (await options.listProjects()).find((entry) => entry.id === input.projectId)
     const remote =
-      project === undefined ? null : await options.resolver.resolve(project.workspaceRoot)
+      project === undefined
+        ? null
+        : await options.resolver.resolve(project.workspaceRoot, { refresh: input.refresh === true })
     if (remote === null || remote.repository.toLowerCase() !== input.repository.toLowerCase()) {
       return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
     }
@@ -375,6 +378,13 @@ export function createPullRequestService(options: {
     const pending = detailsInFlight.get(key)
     if (pending !== undefined && input.refresh !== true) return pending
 
+    const notFound = (): PullRequestDetailResponse => ({
+      ok: false,
+      error: {
+        kind: 'not_found',
+        message: `GitHub has no pull request #${input.number} in ${remote.repository}.`
+      }
+    })
     const run = (async (): Promise<PullRequestDetailResponse> => {
       try {
         const body = await options.client.query(
@@ -385,17 +395,10 @@ export function createPullRequestService(options: {
         )
         const decoded = decodePullRequestDetail(body, {
           projectId: input.projectId,
-          repository: remote.repository
+          repository: remote.repository,
+          number: input.number
         })
-        if (decoded === null) {
-          return {
-            ok: false,
-            error: {
-              kind: 'not_found',
-              message: `GitHub has no pull request #${input.number} in ${remote.repository}.`
-            }
-          }
-        }
+        if (decoded === null) return notFound()
         const response = {
           ok: true as const,
           detail: decoded,
@@ -410,12 +413,20 @@ export function createPullRequestService(options: {
         if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
           options.credentials.invalidate()
         }
-        return errorResponse(cause, 'Could not load the pull request.')
-      } finally {
-        detailsInFlight.delete(key)
+        // A missing number answers HTTP 200 with a NOT_FOUND error, which the client throws.
+        if (cause instanceof GitHubApiError && cause.kind === 'not_found') return notFound()
+        return errorResponse(
+          cause,
+          'Could not load the pull request.',
+          'Pull request detail failed.'
+        )
       }
     })()
     detailsInFlight.set(key, run)
+    // A refresh started meanwhile owns the entry by then; only this run's own entry goes.
+    void run.finally(() => {
+      if (detailsInFlight.get(key) === run) detailsInFlight.delete(key)
+    })
     return run
   }
 

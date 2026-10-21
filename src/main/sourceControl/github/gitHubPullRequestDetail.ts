@@ -204,16 +204,22 @@ function toViewerPermission(value: unknown): PullRequestViewerPermission | null 
   return PERMISSIONS.find((known) => known === permission) ?? null
 }
 
-const SHA = /^[0-9a-f]{40}$/i
+const SHA = /^[0-9a-f]{40}$/
 
 /**
  * The detail a pull request answer carries, tied to the project that asked;
- * null when the repository has no such pull request or its identity (node id,
- * number, SHAs, timestamps) does not decode.
+ * null when the repository has no such pull request, the answer is about
+ * another number, or its identity (node id, number, SHAs, timestamps) does
+ * not decode. SHAs are kept in lowercase.
  */
 export function decodePullRequestDetail(
   body: unknown,
-  context: { readonly projectId: string; readonly repository: string }
+  context: {
+    readonly projectId: string
+    readonly repository: string
+    /** The number asked for; an answer about another pull request is refused. */
+    readonly number?: number
+  }
 ): PullRequestDetail | null {
   const data = isRecord(body) ? body.data : null
   const repository = isRecord(data) ? data.repository : null
@@ -223,8 +229,8 @@ export function decodePullRequestDetail(
   const number = node.number
   const title = trimmed(node.title)
   const url = trimmed(node.url)
-  const headSha = trimmed(node.headRefOid)
-  const baseSha = trimmed(node.baseRefOid)
+  const headSha = trimmed(node.headRefOid)?.toLowerCase() ?? null
+  const baseSha = trimmed(node.baseRefOid)?.toLowerCase() ?? null
   const createdAt = trimmed(node.createdAt)
   const updatedAt = trimmed(node.updatedAt)
   if (
@@ -232,6 +238,7 @@ export function decodePullRequestDetail(
     typeof number !== 'number' ||
     !Number.isSafeInteger(number) ||
     number <= 0 ||
+    (context.number !== undefined && number !== context.number) ||
     title === null ||
     url === null ||
     headSha === null ||
