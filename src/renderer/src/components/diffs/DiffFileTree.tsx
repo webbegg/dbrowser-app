@@ -20,7 +20,8 @@ import { Button } from '../ui/button'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip'
 import {
   buildDiffFileTree,
-  collectDirectoryPaths,
+  diffFileTreeFolderPaths,
+  hasFoldedFolderRow,
   visibleDiffFileTreeRows,
   type DiffFileTreeEntry,
   type DiffFileTreeStatus
@@ -56,13 +57,11 @@ export function DiffFileTree({
   readonly className?: string
 }): React.JSX.Element {
   const tree = useMemo(() => buildDiffFileTree(entries), [entries])
-  const directories = useMemo(
-    () => collectDirectoryPaths(entries.map((entry) => entry.path)),
-    [entries]
-  )
+  const folders = useMemo(() => diffFileTreeFolderPaths(tree), [tree])
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const rows = useMemo(() => visibleDiffFileTreeRows(tree, collapsed), [tree, collapsed])
-  const allExpanded = collapsed.size === 0
+  // Judged by the rows on screen: a folded folder inside a folded one is out of sight.
+  const anyFolderRowFolded = hasFoldedFolderRow(rows, collapsed)
   const toggle = (path: string): void =>
     setCollapsed((current) => {
       const next = new Set(current)
@@ -76,7 +75,7 @@ export function DiffFileTree({
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 px-2 text-xs text-muted-foreground">
         <span className="px-1 font-medium text-foreground">Files</span>
         <span className="ml-auto tabular-nums">{entries.length}</span>
-        {directories.length > 0 ? (
+        {folders.length > 0 ? (
           <Tooltip>
             <TooltipTrigger
               render={
@@ -84,19 +83,19 @@ export function DiffFileTree({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={allExpanded ? 'Collapse all folders' : 'Expand all folders'}
-                  onClick={() => setCollapsed(allExpanded ? new Set(directories) : new Set())}
+                  aria-label={anyFolderRowFolded ? 'Expand all folders' : 'Collapse all folders'}
+                  onClick={() => setCollapsed(anyFolderRowFolded ? new Set() : new Set(folders))}
                 />
               }
             >
-              {allExpanded ? (
-                <ChevronsDownUpIcon aria-hidden className="size-3.5" />
-              ) : (
+              {anyFolderRowFolded ? (
                 <ChevronsUpDownIcon aria-hidden className="size-3.5" />
+              ) : (
+                <ChevronsDownUpIcon aria-hidden className="size-3.5" />
               )}
             </TooltipTrigger>
             <TooltipPopup>
-              {allExpanded ? 'Collapse all folders' : 'Expand all folders'}
+              {anyFolderRowFolded ? 'Expand all folders' : 'Collapse all folders'}
             </TooltipPopup>
           </Tooltip>
         ) : null}
