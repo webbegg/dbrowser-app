@@ -45,6 +45,10 @@ import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRe
 import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type {
+  PullRequestSubmitReviewInput,
+  PullRequestSubmitReviewResponse
+} from './pullRequestReview'
+import type {
   PullRequestReplyToReviewThreadInput,
   PullRequestReviewThreadsInput,
   PullRequestReviewThreadsResponse,
@@ -109,6 +113,7 @@ export const IPC_CHANNELS = {
   getPullRequestReviewThreads: 'desktop:get-pull-request-review-threads',
   replyToPullRequestReviewThread: 'desktop:reply-to-pull-request-review-thread',
   setPullRequestReviewThreadResolved: 'desktop:set-pull-request-review-thread-resolved',
+  submitPullRequestReview: 'desktop:submit-pull-request-review',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
@@ -306,6 +311,14 @@ export interface DesktopBridge {
   setPullRequestReviewThreadResolved: (
     input: PullRequestSetReviewThreadResolvedInput
   ) => Promise<PullRequestReviewThreadWriteResponse>
+  /**
+   * Sends one review whole (verdict, summary, inline comments) at the head
+   * the reader saw: a pull request that moved since answers `stale`, a token
+   * that may not write answers `forbidden`.
+   */
+  submitPullRequestReview: (
+    input: PullRequestSubmitReviewInput
+  ) => Promise<PullRequestSubmitReviewResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`

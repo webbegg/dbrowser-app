@@ -96,6 +96,8 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.replyToPullRequestReviewThread, input),
   setPullRequestReviewThreadResolved: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, input),
+  submitPullRequestReview: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.submitPullRequestReview, input),
   openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
   openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
   // Fire-and-forget: keystrokes and resizes need no reply (see registerIpcHandlers).

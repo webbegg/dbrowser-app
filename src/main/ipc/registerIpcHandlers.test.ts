@@ -255,7 +255,8 @@ beforeEach(() => {
     setFilesViewed: vi.fn(async () => ({ ok: true }) as const),
     reviewThreads: vi.fn(async () => THREADS_RESPONSE),
     replyToReviewThread: vi.fn(async () => ({ ok: true }) as const),
-    setReviewThreadResolved: vi.fn(async () => ({ ok: true }) as const)
+    setReviewThreadResolved: vi.fn(async () => ({ ok: true }) as const),
+    submitReview: vi.fn(async () => ({ ok: true, state: 'APPROVED' }) as const)
   }
   openExternal = vi.fn(async () => undefined)
   terminals = {
@@ -1132,6 +1133,41 @@ describe('registerIpcHandlers', () => {
   })
 })
 
+const REVIEW_INPUT = {
+  projectId: PROJECT.id,
+  repository: 'acme/web',
+  number: 7,
+  headSha: 'a'.repeat(40),
+  event: 'COMMENT',
+  body: '',
+  comments: [{ path: 'src/app.ts', line: 4, side: 'right', body: 'Why?' }]
+}
+
+describe('review submit channel', () => {
+  it('submits a review from a checked input only, never with a token', async () => {
+    expect(IPC_CHANNELS.submitPullRequestReview).toBe('desktop:submit-pull-request-review')
+    await expect(
+      invoke(IPC_CHANNELS.submitPullRequestReview, {
+        ...REVIEW_INPUT,
+        token: 'ghp_x',
+        comments: [{ ...REVIEW_INPUT.comments[0], id: 'pending-1' }]
+      })
+    ).resolves.toEqual({ ok: true, state: 'APPROVED' })
+    expect(pullRequests.submitReview).toHaveBeenCalledWith(REVIEW_INPUT)
+    for (const bad of [
+      { ...REVIEW_INPUT, comments: [] },
+      { ...REVIEW_INPUT, event: 'DISMISS' },
+      { ...REVIEW_INPUT, headSha: 'main' },
+      { ...REVIEW_INPUT, repository: 'acme' },
+      { ...REVIEW_INPUT, comments: [{ ...REVIEW_INPUT.comments[0], line: 0 }] },
+      null
+    ]) {
+      await expect(invoke(IPC_CHANNELS.submitPullRequestReview, bad)).rejects.toThrow(TypeError)
+    }
+    expect(pullRequests.submitReview).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('review thread channels', () => {
   it('rejects every review thread channel from a non-app sender without reaching the service', async () => {
     electron.handlers.clear()
@@ -1160,6 +1196,26 @@ describe('review thread channels', () => {
     expect(pullRequests.reviewThreads).not.toHaveBeenCalled()
     expect(pullRequests.replyToReviewThread).not.toHaveBeenCalled()
     expect(pullRequests.setReviewThreadResolved).not.toHaveBeenCalled()
+  })
+
+  it('rejects the review channel from a non-app sender without reaching the service', async () => {
+    electron.handlers.clear()
+    electron.listeners.clear()
+    const trusted = createTrustedIpc({
+      ipcMain: {
+        handle: ((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+          electron.handlers.set(channel, handler)
+        }) as never,
+        on: ((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+          electron.listeners.set(channel, listener)
+        }) as never
+      },
+      isTrusted: () => false,
+      warn: () => undefined
+    })
+    registerIpcHandlers({ ...deps, ipc: trusted })
+    await expect(invoke(IPC_CHANNELS.submitPullRequestReview, REVIEW_INPUT)).rejects.toThrow()
+    expect(pullRequests.submitReview).not.toHaveBeenCalled()
   })
 
   it('rejects malformed thread inputs before the service', async () => {
