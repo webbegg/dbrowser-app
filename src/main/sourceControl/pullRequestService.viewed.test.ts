@@ -1,13 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { Project } from '@shared/contracts/project'
-import type {
-  PullRequestSetFilesViewedInput,
-  PullRequestViewedFilesInput
+import {
+  decodePullRequestSetFilesViewedInput,
+  type PullRequestSetFilesViewedInput,
+  type PullRequestViewedFilesInput
 } from '@shared/contracts/pullRequestViewed'
 import type { GitHubCredential } from './github/gitHubCredentials'
 import { createGitHubViewerCache } from './github/gitHubAuth'
-import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
+import {
+  GitHubApiError,
+  createGitHubGraphQlClient,
+  type GitHubGraphQlClient
+} from './github/gitHubGraphQlClient'
+import { createGitHubRateLimit } from './github/gitHubRateLimit'
 import { parseGitHubRemoteUrl } from './github/gitHubRemote'
 import { createPullRequestService } from './pullRequestService'
 
@@ -343,5 +349,204 @@ describe('PullRequestService.setFilesViewed', () => {
     expect(credentials.get).not.toHaveBeenCalled()
     expect(reads()).toHaveLength(0)
     expect(writes()).toHaveLength(0)
+  })
+})
+
+type Sent = { query: string; variables: Record<string, unknown> }
+
+/** The service over the real GraphQL client, with only `fetch` faked. */
+function setupOverFetch(options: {
+  files: ReadonlyArray<string>
+  head?: string
+  remote?: string
+  /** Answers a mutation; may wait. */
+  mutate?: (sent: Sent) => Response | Promise<Response>
+}): {
+  service: ReturnType<typeof createPullRequestService>
+  fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>
+  credentials: { get: ReturnType<typeof vi.fn>; invalidate: ReturnType<typeof vi.fn> }
+  mutations: () => Sent[]
+} {
+  const sent: Sent[] = []
+  const credentials = { get: vi.fn(async () => CREDENTIAL), invalidate: vi.fn() }
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as Sent
+    sent.push(body)
+    if (body.query.startsWith('mutation')) {
+      return options.mutate
+        ? options.mutate(body)
+        : new Response(JSON.stringify({ data: {} }), { status: 200 })
+    }
+    const page = filesPage(
+      options.files.map((path) => ({ path, viewerViewedState: 'UNVIEWED' })),
+      { head: options.head }
+    )
+    return new Response(JSON.stringify(page), { status: 200 })
+  })
+  const client = createGitHubGraphQlClient({
+    fetch,
+    rateLimit: createGitHubRateLimit({ now: () => NOW }),
+    now: () => NOW
+  })
+  const url = options.remote ?? 'git@github.com:acme/web.git'
+  const service = createPullRequestService({
+    listProjects: async () => [PROJECT],
+    credentials,
+    resolver: {
+      resolve: vi.fn(async () => {
+        const locator = parseGitHubRemoteUrl(url)
+        return locator ? { ...locator, remoteName: 'origin' } : null
+      })
+    },
+    client,
+    rest: { get: vi.fn() },
+    viewer: createGitHubViewerCache({ client, now: () => NOW }),
+    now: () => NOW
+  })
+  return {
+    service,
+    fetch,
+    credentials,
+    mutations: () => sent.filter((body) => body.query.startsWith('mutation'))
+  }
+}
+
+const HOSTILE_PATHS = [
+  '../../etc/passwd',
+  '"}){ x }',
+  '$pullRequestId',
+  'a\\"b',
+  'ünï/💥.ts',
+  ' lead and trail ',
+  'f0_path',
+  '"""block"""',
+  'x\ny'
+]
+
+describe('PullRequestService.setFilesViewed over the GraphQL client', () => {
+  it('carries every path as a variable, never in the document, to the node GitHub named', async () => {
+    const { service, mutations } = setupOverFetch({ files: HOSTILE_PATHS })
+    const input = decodePullRequestSetFilesViewedInput({
+      ...SET,
+      paths: HOSTILE_PATHS,
+      token: 'ghp_evil',
+      pullRequestId: 'PR_evil'
+    })
+    await expect(service.setFilesViewed(input)).resolves.toEqual({ ok: true })
+    expect(mutations()).toHaveLength(1)
+    const [write] = mutations()
+    // Two of the paths are words the document itself uses.
+    for (const path of HOSTILE_PATHS.filter((p) => p !== 'f0_path' && p !== '$pullRequestId')) {
+      expect(write!.query).not.toContain(path)
+    }
+    const lines = write!.query.split('\n')
+    expect(lines[0]).toMatch(/^mutation\(\$pullRequestId: ID!(, \$f\d+_path: String!)+\) \{$/)
+    for (const line of lines.slice(1, -1)) {
+      expect(line).toMatch(
+        /^ {2}f(\d+): markFileAsViewed\(input: \{ pullRequestId: \$pullRequestId, path: \$f\1_path \}\) \{ clientMutationId \}$/
+      )
+    }
+    expect(write!.variables.pullRequestId).toBe('PR_kw7')
+    expect(HOSTILE_PATHS.map((_, index) => write!.variables[`f${index}_path`])).toEqual(
+      HOSTILE_PATHS
+    )
+    expect(write!.query).not.toContain('unmarkFileAsViewed')
+  })
+
+  it('unmarks 100 paths as two documents of 50 uniquely aliased fields, in order', async () => {
+    const files = Array.from({ length: 100 }, (_, index) => `f/${index}.ts`)
+    const { service, mutations } = setupOverFetch({ files })
+    await expect(service.setFilesViewed({ ...SET, paths: files, viewed: false })).resolves.toEqual({
+      ok: true
+    })
+    expect(mutations()).toHaveLength(2)
+    const carried: unknown[] = []
+    for (const write of mutations()) {
+      const aliases = [...write.query.matchAll(/^ {2}(f\d+): unmarkFileAsViewed/gm)].map(
+        (match) => match[1]
+      )
+      expect(aliases).toHaveLength(50)
+      expect(new Set(aliases).size).toBe(50)
+      expect(write.query).not.toMatch(/\bmarkFileAsViewed/)
+      carried.push(...aliases.map((alias) => write.variables[`${alias}_path`]))
+    }
+    expect(carried).toEqual(files)
+  })
+
+  it('sends no mutation for a moved head, an unknown path or a foreign remote', async () => {
+    const moved = setupOverFetch({ files: ['x.ts'], head: MOVED })
+    await expect(moved.service.setFilesViewed({ ...SET, paths: ['x.ts'] })).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'stale' }
+    })
+    expect(moved.mutations()).toHaveLength(0)
+
+    const unknown = setupOverFetch({ files: ['x.ts'] })
+    await expect(
+      unknown.service.setFilesViewed({ ...SET, paths: ['x.ts', 'y.ts'] })
+    ).resolves.toMatchObject({ ok: false, error: { kind: 'failed' } })
+    expect(unknown.mutations()).toHaveLength(0)
+
+    const foreign = setupOverFetch({ files: ['x.ts'], remote: 'git@github.com:acme/other.git' })
+    await expect(
+      foreign.service.setFilesViewed({ ...SET, paths: ['x.ts'] })
+    ).resolves.toMatchObject({ ok: false, error: { kind: 'not_found' } })
+    expect(foreign.credentials.get).not.toHaveBeenCalled()
+    expect(foreign.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'a FORBIDDEN error',
+      (): Response =>
+        new Response(
+          JSON.stringify({ data: { f0: null }, errors: [{ type: 'FORBIDDEN', message: 'nope' }] }),
+          { status: 200 }
+        )
+    ],
+    [
+      'a 403 “Resource not accessible”',
+      (): Response =>
+        new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
+          status: 403
+        })
+    ]
+  ])('reports %s from GitHub as forbidden', async (_label, mutate) => {
+    const { service } = setupOverFetch({ files: ['x.ts'], mutate })
+    await expect(service.setFilesViewed({ ...SET, paths: ['x.ts'] })).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'forbidden' }
+    })
+  })
+
+  it('keeps a 403 rate limit as rate limited', async () => {
+    const { service } = setupOverFetch({
+      files: ['x.ts'],
+      mutate: () =>
+        new Response('{"message":"API rate limit exceeded"}', {
+          status: 403,
+          headers: { 'x-ratelimit-remaining': '0' }
+        })
+    })
+    await expect(service.setFilesViewed({ ...SET, paths: ['x.ts'] })).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'rate_limited' }
+    })
+  })
+
+  it('fails when the second document fails, after the first was sent', async () => {
+    const files = Array.from({ length: 100 }, (_, index) => `f/${index}.ts`)
+    let sent = 0
+    const { service, mutations } = setupOverFetch({
+      files,
+      mutate: () =>
+        ++sent === 2
+          ? new Response('boom', { status: 500 })
+          : new Response('{"data":{}}', { status: 200 })
+    })
+    await expect(service.setFilesViewed({ ...SET, paths: files })).resolves.toMatchObject({
+      ok: false
+    })
+    expect(mutations()).toHaveLength(2)
   })
 })
