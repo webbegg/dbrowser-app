@@ -13,10 +13,17 @@ import type {
   PullRequestDiffSide,
   PullRequestReviewThread
 } from '@shared/contracts/pullRequestReviewThreads'
+import type { PendingReviewComment } from '../../hooks/usePullRequestReview'
 
-/** Every thread pinned to one line of one side. */
+/**
+ * Everything pinned to one line of one side: its threads, the reader's
+ * pending comments (`pullRequestReview.logic`) and whether the comment being
+ * written opens there.
+ */
 export interface ReviewThreadGroup {
   readonly threads: ReadonlyArray<PullRequestReviewThread>
+  readonly pending?: ReadonlyArray<PendingReviewComment>
+  readonly composer?: boolean
 }
 
 export type ReviewThreadAnnotation = DiffLineAnnotation<ReviewThreadGroup>
@@ -143,9 +150,10 @@ export function reviewThreadsVersion(threads: ReadonlyArray<PullRequestReviewThr
 
 /**
  * One file item's version: the diff it shows (`scope` names the pull request
- * and its head), whether it is folded, and where each of its threads sits and
- * what it shows. The viewer keeps a reused item's old `fileDiff` and
- * annotations until this changes.
+ * and its head), whether it is folded, where each of its threads sits and
+ * what it shows, its pending comments and whether the composer is open there.
+ * The viewer keeps a reused item's old `fileDiff` and annotations until this
+ * changes.
  */
 export function reviewItemVersion(
   scope: string,
@@ -159,7 +167,13 @@ export function reviewItemVersion(
       annotations.map((annotation) => [
         annotation.side,
         annotation.lineNumber,
-        reviewThreadsVersion(annotation.metadata.threads)
+        reviewThreadsVersion(annotation.metadata.threads),
+        (annotation.metadata.pending ?? []).map((comment) => [
+          comment.id,
+          comment.startLine ?? null,
+          comment.body
+        ]),
+        annotation.metadata.composer === true
       ])
     ])
   )

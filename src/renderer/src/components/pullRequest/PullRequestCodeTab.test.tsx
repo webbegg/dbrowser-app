@@ -445,6 +445,7 @@ function threadsState(
     loading: false,
     error: null,
     readOnlyReason: null,
+    markReadOnly: vi.fn(),
     refresh: vi.fn(),
     reply: vi.fn(async () => ({ ok: true as const })),
     setResolved: vi.fn(async () => ({ ok: true as const })),
