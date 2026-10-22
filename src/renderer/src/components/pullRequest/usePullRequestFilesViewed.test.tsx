@@ -202,6 +202,29 @@ describe('usePullRequestFilesViewed', () => {
     })
   })
 
+  it('reads the marks again after a failed write, so a part GitHub took shows as taken', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => {
+      for (const path of PATHS) view().setViewed(path, true)
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    const reads = host.reads.length
+    // The first part of the request reached GitHub before the rest failed.
+    host.marks = [
+      { path: 'a.ts', state: 'viewed' },
+      { path: 'b.ts', state: 'viewed' }
+    ]
+    await act(async () =>
+      host.writes[0]!.resolve({ ok: false, error: { kind: 'network', message: 'Offline.' } })
+    )
+    expect(host.reads.slice(reads)).toEqual([{ ...REF, refresh: true }])
+    expect(view().isViewed('a.ts')).toBe(true)
+    expect(view().isViewed('b.ts')).toBe(true)
+    expect(view().isViewed('c.ts')).toBe(false)
+    expect(view().viewedCount).toBe(2)
+  })
+
   it('takes a press back when the pull request moved, and reads the marks again', async () => {
     const host = bridge([])
     await mount(host)

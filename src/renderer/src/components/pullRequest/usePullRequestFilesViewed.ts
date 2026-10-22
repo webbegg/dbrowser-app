@@ -5,7 +5,8 @@
  * it was left. Presses show at once and are held over GitHub's answer until a
  * read that could have seen them comes back (`pullRequestFilesViewed.logic`);
  * presses made within 400 ms travel together. A write GitHub refuses takes its
- * presses back and says why; a token that may not write turns the ticks off.
+ * presses back, says why, and reads the marks again, since part of it may have
+ * landed; a token that may not write turns the ticks off.
  *
  * Ported from the upstream hook; the read goes through the shared
  * per-pull-request store, and each write names the head the reader saw.
@@ -213,7 +214,9 @@ export function usePullRequestFilesViewed(options: {
           const presses = request.paths.map((path) => ({ path, viewed: request.viewed }))
           setOverlay((current) => revertFileViewedOverlay(current, presses, owned))
           if (response.error.kind === 'forbidden') setForbidden(response.error.message)
-          if (response.error.kind === 'stale') void refreshRead()
+          // Part of the write may have landed before it failed (paths travel in batches), and a
+          // stale head means the marks moved: either way, show what GitHub holds now.
+          void refreshRead()
           if (owned.size > 0) {
             toastManager.add({
               type: 'error',
