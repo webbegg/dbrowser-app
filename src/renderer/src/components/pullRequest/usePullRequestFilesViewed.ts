@@ -238,15 +238,16 @@ export function usePullRequestFilesViewed(options: {
     flushRef.current = flush
   }, [flush])
 
-  // Leaving the pull request sends what was pressed and drops the rest.
+  // Leaving the pull request sends what was pressed and drops the rest. The flush is read when
+  // leaving, not when arriving: the head may have loaded or moved since. Passive cleanups run
+  // before the next render's effects, so it is still the flush of the pull request being left.
   useEffect(() => {
-    const flushScope = flushRef.current
     scope.current = scopeKey
     return () => {
       if (flushTimer.current !== null) {
         clearTimeout(flushTimer.current)
         flushTimer.current = null
-        flushScope()
+        flushRef.current()
       }
       queued.current = new Map()
       sentBy.current = new Map()

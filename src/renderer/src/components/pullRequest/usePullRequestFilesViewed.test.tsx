@@ -76,14 +76,20 @@ let root: Root
 let container: HTMLDivElement
 let latest: View | undefined
 
-function Harness(props: {
-  store: ReturnType<typeof createPullRequestViewedStore>
-  send: ReturnType<typeof bridge>['api']['setPullRequestFilesViewed']
+interface HarnessProps {
   readOnly?: boolean
   headSha?: string | null
-}): null {
+  pullRequest?: typeof REF
+}
+
+function Harness(
+  props: HarnessProps & {
+    store: ReturnType<typeof createPullRequestViewedStore>
+    send: ReturnType<typeof bridge>['api']['setPullRequestFilesViewed']
+  }
+): null {
   const view = usePullRequestFilesViewed({
-    ref: REF,
+    ref: props.pullRequest ?? REF,
     headSha: props.headSha === undefined ? HEAD : props.headSha,
     paths: PATHS,
     readOnly: props.readOnly ?? false,
@@ -96,11 +102,15 @@ function Harness(props: {
   return null
 }
 
-async function mount(
-  host: ReturnType<typeof bridge>,
-  props: { readOnly?: boolean; headSha?: string | null } = {}
-): Promise<void> {
-  const store = createPullRequestViewedStore(() => host.api)
+// One store per host, so rendering again with new props keeps what was read.
+const stores = new WeakMap<
+  ReturnType<typeof bridge>,
+  ReturnType<typeof createPullRequestViewedStore>
+>()
+
+async function mount(host: ReturnType<typeof bridge>, props: HarnessProps = {}): Promise<void> {
+  const store = stores.get(host) ?? createPullRequestViewedStore(() => host.api)
+  stores.set(host, store)
   await act(async () =>
     root.render(<Harness store={store} send={host.api.setPullRequestFilesViewed} {...props} />)
   )
@@ -267,5 +277,104 @@ describe('usePullRequestFilesViewed', () => {
     await mount(host)
     await act(async () => vi.advanceTimersByTimeAsync(0))
     expect(host.reads).toEqual([REF, { ...REF, refresh: true }])
+  })
+})
+
+describe('usePullRequestFilesViewed batching and leaving', () => {
+  async function unmount(): Promise<void> {
+    await act(async () => root.unmount())
+    root = createRoot(container)
+  }
+
+  it('sends nothing before 400 ms and the net result of a burst once it passes', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    await act(async () => view().setViewed('a.ts', false))
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(399))
+    expect(host.writes).toHaveLength(0)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(host.writes.map((write) => write.input)).toEqual([
+      { ...REF, paths: ['a.ts'], viewed: true, headSha: HEAD }
+    ])
+  })
+
+  it('waits 400 ms from the last press, so presses 300 ms apart travel together', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(300))
+    await act(async () => view().setViewed('b.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(399))
+    expect(host.writes).toHaveLength(0)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(host.writes.map((write) => write.input.paths)).toEqual([['a.ts', 'b.ts']])
+  })
+
+  it('takes back only the presses a failed request still answers for', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => {
+      view().setViewed('a.ts', true)
+      view().setViewed('b.ts', true)
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    await act(async () => view().setViewed('c.ts', true))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    await act(async () => view().setViewed('b.ts', false))
+    expect(host.writes).toHaveLength(2)
+    await act(async () =>
+      host.writes[0]!.resolve({ ok: false, error: { kind: 'failed', message: 'x' } })
+    )
+    expect(view().isViewed('a.ts')).toBe(false)
+    expect(view().isViewed('b.ts')).toBe(false)
+    expect(view().isViewed('c.ts')).toBe(true)
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    expect(host.writes.at(-1)!.input).toMatchObject({ paths: ['b.ts'], viewed: false })
+  })
+
+  it('sends a press made before switching pull requests to the old one only', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await mount(host, { pullRequest: { ...REF, number: 8 }, headSha: 'b'.repeat(40) })
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(host.writes.map((write) => write.input)).toEqual([
+      { ...REF, paths: ['a.ts'], viewed: true, headSha: HEAD }
+    ])
+    expect(view().isViewed('a.ts')).toBe(false)
+  })
+
+  it('sends a press made just before leaving', async () => {
+    const host = bridge([])
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await unmount()
+    expect(host.writes.map((write) => write.input)).toEqual([
+      { ...REF, paths: ['a.ts'], viewed: true, headSha: HEAD }
+    ])
+  })
+
+  it('sends a press made just before leaving when the head arrived after the tab opened', async () => {
+    const host = bridge([])
+    await mount(host, { headSha: null })
+    await mount(host)
+    await act(async () => view().setViewed('a.ts', true))
+    await unmount()
+    expect(host.writes.map((write) => write.input)).toEqual([
+      { ...REF, paths: ['a.ts'], viewed: true, headSha: HEAD }
+    ])
+  })
+
+  it('sends a press made just before leaving at the head on screen, not the head at opening', async () => {
+    const host = bridge([])
+    await mount(host)
+    await mount(host, { headSha: 'c'.repeat(40) })
+    await act(async () => view().setViewed('a.ts', true))
+    await unmount()
+    expect(host.writes.map((write) => write.input.headSha)).toEqual(['c'.repeat(40)])
   })
 })
