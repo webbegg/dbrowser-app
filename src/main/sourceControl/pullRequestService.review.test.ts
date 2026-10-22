@@ -184,8 +184,11 @@ function setup(
   return { service, credentials, resolver, gets, posts, queries }
 }
 
-const refused = (status: number, message = 'GitHub could not answer.'): GitHubApiError =>
-  new GitHubApiError('failed', message, undefined, status)
+const refused = (
+  status: number,
+  message = 'GitHub could not answer.',
+  detail?: string
+): GitHubApiError => new GitHubApiError('failed', message, undefined, status, [], detail)
 
 describe('PullRequestService.submitReview guards', () => {
   it('refuses an empty comment review before the remote, the credential or GitHub', async () => {
@@ -286,19 +289,58 @@ describe('PullRequestService.submitReview', () => {
     expect(posts).toHaveLength(0)
   })
 
-  it('answers stale when GitHub cannot place the review (422)', async () => {
+  it('answers stale when GitHub cannot place a comment on the lines or the commit (422)', async () => {
+    for (const detail of [
+      'pull_request_review_thread.line must be part of the diff',
+      'Line could not be resolved',
+      'Path could not be resolved',
+      'pull_request_review_thread.start_line must be part of the same hunk as the line.',
+      'commit_id is not part of the pull request',
+      'No commit found for SHA: abc',
+      "Pull request review thread diff hunk can't be blank"
+    ]) {
+      const { service } = setup({
+        post: async () => {
+          throw refused(422, 'GitHub could not answer (HTTP 422).', detail)
+        }
+      })
+      await expect(service.submitReview(REVIEW), detail).resolves.toEqual({
+        ok: false,
+        error: {
+          kind: 'stale',
+          message:
+            'GitHub could not place this review on the lines shown. The pull request may have changed: refresh it and try again.'
+        }
+      })
+    }
+  })
+
+  it('answers with GitHub’s reason when it refuses the review for anything else (422)', async () => {
     const { service } = setup({
       post: async () => {
-        throw refused(422)
+        throw refused(
+          422,
+          'GitHub could not answer (HTTP 422).',
+          'User can only have one pending review per pull request'
+        )
       }
     })
     await expect(service.submitReview(REVIEW)).resolves.toEqual({
       ok: false,
       error: {
-        kind: 'stale',
+        kind: 'refused',
         message:
-          'GitHub could not place this review on the lines shown. The pull request may have changed: refresh it and try again.'
+          'GitHub refused this review: User can only have one pending review per pull request.'
       }
+    })
+    const silent = setup({
+      post: async () => {
+        throw refused(422)
+      }
+    })
+    await expect(silent.service.submitReview(REVIEW)).resolves.toEqual({
+      ok: false,
+      error: { kind: 'refused', message: 'GitHub refused this review.' }
     })
   })
 

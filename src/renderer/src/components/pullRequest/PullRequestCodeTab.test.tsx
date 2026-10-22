@@ -1016,4 +1016,58 @@ describe('PullRequestCodeTab', () => {
     expect(bar?.querySelector('textarea')?.value).toBe('Looks good')
     expect(viewer.options).toMatchObject({ enableLineSelection: false, enableGutterUtility: false })
   })
+
+  it('shows GitHub’s reason when it refuses the review, keeping the comment and the summary', async () => {
+    const selection = { projectId: 'p1', repository: 'owner/refused', number: 45 }
+    const submitPullRequestReview = vi.fn(async () => ({
+      ok: false as const,
+      error: {
+        kind: 'refused' as const,
+        message:
+          'GitHub refused this review: User can only have one pending review per pull request.'
+      }
+    }))
+    vi.stubGlobal('desktopBridge', {
+      getPullRequestDiff: vi.fn(async () => ({
+        ok: true as const,
+        diff: diff([threeLines('a.ts')], { repository: selection.repository, number: 45 }),
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestReviewThreads: vi.fn(async () => ({
+        ok: true as const,
+        threads: { ...selection, threads: [], truncated: false },
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestDetail: vi.fn(async () => ({
+        ok: false as const,
+        error: { kind: 'network' as const, message: 'Offline.' }
+      })),
+      submitPullRequestReview
+    })
+    await act(async () =>
+      root.render(
+        <PullRequestCodeTab
+          selection={selection}
+          pullRequestUrl={URL}
+          refreshToken={0}
+          onOpenGitHub={async () => undefined}
+          onConnectGitHub={() => undefined}
+        />
+      )
+    )
+    const fileId = container.querySelector('[data-file="a.ts"]')?.getAttribute('data-file-id')
+    selectLines(fileId!, { start: 2, end: 2, side: 'additions' })
+    typeInto(container.querySelector('[data-review-composer] textarea'), 'Why?')
+    await click(button('Add comment'))
+    typeInto(container.querySelector('[data-review-submit] textarea'), 'Summary')
+    await click(button('Comment'))
+    expect(submitPullRequestReview).toHaveBeenCalledTimes(1)
+    const bar = container.querySelector('[data-review-submit]')
+    expect(bar?.querySelector('[role="alert"]')?.textContent).toBe(
+      'GitHub refused this review: User can only have one pending review per pull request.'
+    )
+    expect(bar?.querySelector('[data-review-read-only]')).toBeNull()
+    expect(bar?.querySelector('textarea')?.value).toBe('Summary')
+    expect(container.querySelector('[data-pending-comment]')).not.toBeNull()
+  })
 })

@@ -348,3 +348,72 @@ describe('createGitHubRestClient post', () => {
     }
   })
 })
+
+describe('createGitHubRestClient refusal details', () => {
+  const refuse = async (status: number, body: string): Promise<GitHubApiError> => {
+    const { client: instance } = client(async () => new Response(body, { status }))
+    return failure(
+      instance.post(CREDENTIAL, 'repos/acme/web/pulls/7/reviews', { body: {}, maxBytes: 1024 })
+    )
+  }
+
+  it('keeps GitHub’s reason for a refused write beside the unchanged message', async () => {
+    const error = await refuse(
+      422,
+      JSON.stringify({
+        message: 'Unprocessable Entity',
+        errors: ['User can only have one pending review per pull request'],
+        documentation_url: 'https://docs.github.com/rest'
+      })
+    )
+    expect(error.message).toBe('GitHub could not answer (HTTP 422).')
+    expect(error.status).toBe(422)
+    expect(error.detail).toBe('User can only have one pending review per pull request')
+  })
+
+  it('reads errors given as objects, and the message when there are none', async () => {
+    const objects = await refuse(
+      422,
+      JSON.stringify({
+        message: 'Validation Failed',
+        errors: [
+          {
+            resource: 'PullRequestReviewComment',
+            code: 'custom',
+            message: 'Line could not be resolved'
+          },
+          { resource: 'PullRequestReview', code: 'invalid', field: 'commit_id' }
+        ]
+      })
+    )
+    expect(objects.detail).toBe('Line could not be resolved; commit_id invalid')
+    const plain = await refuse(422, JSON.stringify({ message: 'Unprocessable Entity' }))
+    expect(plain.detail).toBe('Unprocessable Entity')
+  })
+
+  it('strips control characters and caps a long reason', async () => {
+    const error = await refuse(
+      422,
+      JSON.stringify({ message: 'x', errors: [`bad\u0000\u001b[31m\nline ${'y'.repeat(400)}`] })
+    )
+    expect([...error.detail!].some((char) => char.charCodeAt(0) < 0x20 || char === '\u007f')).toBe(
+      false
+    )
+    expect(error.detail!.startsWith('bad[31m line yyy')).toBe(true)
+    expect(error.detail!.length).toBeLessThanOrEqual(300)
+  })
+
+  it('leaves no reason for a body that is not GitHub’s JSON', async () => {
+    expect((await refuse(422, '<html>busy</html>')).detail).toBeUndefined()
+  })
+
+  it('keeps the message of other refusals byte for byte', async () => {
+    const { client: instance } = client(
+      async () => new Response(JSON.stringify({ message: 'Server Error' }), { status: 500 })
+    )
+    const error = await failure(
+      instance.get(CREDENTIAL, 'repos/acme/web/pulls/7', { accept: DIFF, maxBytes: 1024 })
+    )
+    expect(error.message).toBe('GitHub could not answer (HTTP 500).')
+  })
+})

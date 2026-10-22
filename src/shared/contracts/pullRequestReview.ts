@@ -46,6 +46,11 @@ export type PullRequestSubmitReviewError =
       readonly kind: 'stale'
       readonly message: string
     }
+  | {
+      /** GitHub refused the review for a reason of its own (a pending review already open, …), named in `message`. */
+      readonly kind: 'refused'
+      readonly message: string
+    }
 
 /** Where the review stands on GitHub once sent. */
 export type PullRequestReviewState =

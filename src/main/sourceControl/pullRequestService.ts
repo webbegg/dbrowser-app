@@ -215,6 +215,9 @@ const REVIEW_AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to review pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const REVIEW_STALE_MESSAGE =
   'This pull request changed since its changes were loaded. Copy any comments you want to keep, then refresh to review the new changes.'
+/** A 422 about where a comment goes (its line, path, range or commit), which a fresh diff may fix. */
+const REVIEW_PLACEMENT_REFUSAL =
+  /\b(?:line|start_line|start_side|position|commit_id)\b|could not be resolved|part of the (?:pull request|diff)|same hunk|diff hunk|no commit found/iu
 const REVIEW_UNPLACED_MESSAGE =
   'GitHub could not place this review on the lines shown. The pull request may have changed: refresh it and try again.'
 const REPLY_BODY_MESSAGE = `Write a reply of up to ${PULL_REQUEST_REVIEW_REPLY_MAX_LENGTH.toLocaleString('en-US')} characters.`
@@ -1283,9 +1286,23 @@ export function createPullRequestService(options: {
           }
         }
       }
-      // A comment on a line the head GitHub holds has no place for.
       if (cause instanceof GitHubApiError && cause.kind === 'failed' && cause.status === 422) {
-        return { ok: false, error: { kind: 'stale', message: REVIEW_UNPLACED_MESSAGE } }
+        // A comment on a line the head GitHub holds has no place for; a fresh diff may fix it.
+        if (cause.detail !== undefined && REVIEW_PLACEMENT_REFUSAL.test(cause.detail)) {
+          return { ok: false, error: { kind: 'stale', message: REVIEW_UNPLACED_MESSAGE } }
+        }
+        // Anything else (a pending review already open on GitHub, …) a refresh would not fix.
+        const reason = cause.detail?.replace(/[.\s]+$/u, '')
+        return {
+          ok: false,
+          error: {
+            kind: 'refused',
+            message:
+              reason === undefined || reason.length === 0
+                ? 'GitHub refused this review.'
+                : `GitHub refused this review: ${reason}.`
+          }
+        }
       }
       if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
         return notFoundIn(remote, input.number)
