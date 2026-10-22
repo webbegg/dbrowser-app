@@ -9,9 +9,11 @@
  * Each file header carries a "Viewed" tick kept on GitHub
  * (`usePullRequestFilesViewed`); a viewed file starts folded, as on GitHub,
  * until the reader opens it, and one changed since it was viewed says so.
- * Upstream's tab also pages slices, scopes by commit and carries review
- * threads and pending comments. Those land with T6–T7 and attach to `items`
- * (annotations).
+ * Review conversations (`usePullRequestReviewThreads`) sit under their line
+ * as annotations; those the diff has no line for (outdated, outside the
+ * hunks) are listed above it, and each file header counts its own.
+ * Upstream's tab also pages slices, scopes by commit and carries pending
+ * comments; pending comments land with T7.
  *
  * `PullRequestCodeTabView` draws a state it is handed; `PullRequestCodeTab`
  * connects it to the diff read.
@@ -25,14 +27,20 @@ import {
   ExternalLinkIcon,
   FolderTreeIcon,
   KeyRoundIcon,
+  MessageSquareIcon,
   Rows3Icon,
   TriangleAlertIcon
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { PullRequestDiff, PullRequestDiffError } from '@shared/contracts'
+import type { PullRequestReviewThread } from '@shared/contracts/pullRequestReviewThreads'
 import { useLocalStorage } from '../../hooks/useLocalStorage'
 import { usePullRequestDiff } from '../../hooks/usePullRequestDiff'
+import {
+  usePullRequestReviewThreads,
+  type PullRequestReviewThreadsView
+} from '../../hooks/usePullRequestReviewThreads'
 import { useTheme } from '../../hooks/useTheme'
 import { resolveDiffThemeName } from '../../lib/diffRendering'
 import { ipcErrorMessage } from '../../projectsStore'
@@ -55,6 +63,13 @@ import {
 } from './pullRequestCodeTab.logic'
 import { pullRequestErrorPresentation, type PullRequestSelection } from './pullRequestDetail.logic'
 import { PullRequestDiffStat } from './pullRequestPresentation'
+import { PullRequestReviewThreadCard } from './PullRequestReviewThreadCard'
+import {
+  placeReviewThreads,
+  reviewThreadsVersion,
+  type ReviewThreadAnnotation,
+  type ReviewThreadGroup
+} from './pullRequestReviewThreads.logic'
 import {
   usePullRequestFilesViewed,
   type PullRequestFilesViewedView
@@ -66,6 +81,9 @@ const FILE_TREE_STORAGE_KEY = 'dbrowser:pull-request-code.file-tree-open'
 const LAYOUT_STORAGE_KEY = 'dbrowser:pull-request-code.layout'
 const FAILED_TITLE = 'Could not load the changes'
 const TOO_LARGE_TITLE = 'Too large to show here'
+
+const NO_THREADS: ReadonlyArray<PullRequestReviewThread> = []
+const NO_ANNOTATIONS: ReviewThreadAnnotation[] = []
 
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
 const isDiffLayout = (value: unknown): value is DiffLayout =>
@@ -146,15 +164,28 @@ function ViewedToggle({
 function FileHeaderMetadata({
   file,
   viewed,
+  conversations,
   onViewedChange
 }: {
   file: CodeTabFile
   viewed: PullRequestFilesViewedView | null
+  /** The file's review conversations, when it has any. */
+  conversations: { readonly total: number; readonly unresolved: number } | undefined
   onViewedChange: (file: CodeTabFile, viewed: boolean) => void
 }): React.JSX.Element {
   const status = codeTabStatusLabel(file.status)
   return (
     <span className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+      {conversations ? (
+        <span
+          data-thread-count
+          className="inline-flex shrink-0 items-center gap-1 tabular-nums"
+          aria-label={`${conversations.total} ${conversations.total === 1 ? 'conversation' : 'conversations'}, ${conversations.unresolved} open`}
+        >
+          <MessageSquareIcon aria-hidden className="size-3" />
+          {conversations.unresolved > 0 ? conversations.unresolved : conversations.total}
+        </span>
+      ) : null}
       {viewed?.isStale(file.path) ? (
         <span data-viewed-stale className="shrink-0 text-warning-foreground">
           Changed since viewed
@@ -272,18 +303,72 @@ function Notice({
   )
 }
 
+/** Conversations the diff on screen has no line for, folded behind their count. */
+function OffDiffThreads({
+  threads,
+  actions,
+  onOpenGitHub,
+  onOpenSettings
+}: {
+  threads: ReadonlyArray<PullRequestReviewThread>
+  actions: PullRequestReviewThreadsView
+  onOpenGitHub: (url: string) => Promise<void>
+  onOpenSettings: () => void
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const unresolved = threads.filter((thread) => !thread.isResolved).length
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon
+  return (
+    <section data-off-diff-threads className="shrink-0 border-b border-border/60">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-4 py-2 text-left text-xs text-muted-foreground hover:text-foreground"
+        onClick={() => setOpen(!open)}
+      >
+        <Chevron aria-hidden className="size-3.5" />
+        <MessageSquareIcon aria-hidden className="size-3.5" />
+        {threads.length === 1
+          ? '1 conversation not on a line of this diff'
+          : `${threads.length} conversations not on a line of this diff`}
+        {unresolved > 0 ? ` (${unresolved} open)` : ''}
+      </button>
+      {open ? (
+        <div className="max-h-80 overflow-auto pb-2">
+          {threads.map((thread) => (
+            <PullRequestReviewThreadCard
+              key={thread.id}
+              thread={thread}
+              actions={actions}
+              showLocation
+              onOpenGitHub={onOpenGitHub}
+              onOpenSettings={onOpenSettings}
+            />
+          ))}
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
 function DiffBody({
   diff,
   layout,
   treeOpen,
   number,
-  viewed
+  viewed,
+  threads,
+  onOpenGitHub,
+  onOpenSettings
 }: {
   diff: PullRequestDiff
   layout: DiffLayout
   treeOpen: boolean
   number: number
   viewed: PullRequestFilesViewedView | null
+  threads: PullRequestReviewThreadsView | null
+  onOpenGitHub: (url: string) => Promise<void>
+  onOpenSettings: () => void
 }): React.JSX.Element {
   const { resolvedTheme } = useTheme()
   // The viewer caches parses and highlighting by key: the head and the theme are part of it.
@@ -291,6 +376,8 @@ function DiffBody({
   const files = useMemo(() => buildCodeTabFiles(diff, scope), [diff, scope])
   const filesById = useMemo(() => new Map(files.map((file) => [file.id, file])), [files])
   const treeEntries = useMemo(() => codeTabTreeEntries(files), [files])
+  const threadList = threads?.threads ?? NO_THREADS
+  const placed = useMemo(() => placeReviewThreads(files, threadList), [files, threadList])
   /** Folds the reader chose; any other file is folded exactly when it is marked viewed. */
   const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const isFolded = useCallback(
@@ -298,26 +385,52 @@ function DiffBody({
     [folds, viewed]
   )
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
-  const [viewer, setViewer] = useState<CodeViewHandle<undefined, undefined> | null>(null)
+  const [viewer, setViewer] = useState<CodeViewHandle<ReviewThreadGroup, undefined> | null>(null)
   /** A file picked before the viewer could scroll; it is scrolled to once the viewer is there. */
   const pendingReveal = useRef<string | null>(null)
-  const attachViewer = useCallback((handle: CodeViewHandle<undefined, undefined> | null) => {
-    setViewer(handle)
-    if (handle === null || pendingReveal.current === null) return
-    handle.scrollTo({ type: 'item', id: pendingReveal.current, align: 'start' })
-    pendingReveal.current = null
-  }, [])
+  const attachViewer = useCallback(
+    (handle: CodeViewHandle<ReviewThreadGroup, undefined> | null) => {
+      setViewer(handle)
+      if (handle === null || pendingReveal.current === null) return
+      handle.scrollTo({ type: 'item', id: pendingReveal.current, align: 'start' })
+      pendingReveal.current = null
+    },
+    []
+  )
 
-  // One item per file; review threads and pending comments attach here as annotations.
-  const items = useMemo<CodeViewDiffItem<undefined>[]>(
+  // What a file's conversations show is the costly part of its version, and none of it moves
+  // when the file is folded, so it is hashed apart from the fold.
+  const threadVersions = useMemo(
     () =>
-      files.map((file) => ({
-        id: file.id,
-        type: 'diff' as const,
-        fileDiff: file.fileDiff,
-        collapsed: isFolded(file)
-      })),
-    [files, isFolded]
+      new Map(
+        files.map((file) => [
+          file.id,
+          reviewThreadsVersion(
+            (placed.annotations.get(file.id) ?? NO_ANNOTATIONS).flatMap(
+              (annotation) => annotation.metadata.threads
+            )
+          )
+        ])
+      ),
+    [files, placed]
+  )
+
+  // One item per file, its review threads as annotations. The viewer redraws an item only when
+  // its version changes, so the fold and the threads are both part of it.
+  const items = useMemo<CodeViewDiffItem<ReviewThreadGroup>[]>(
+    () =>
+      files.map((file) => {
+        const collapsed = isFolded(file)
+        return {
+          id: file.id,
+          type: 'diff' as const,
+          fileDiff: file.fileDiff,
+          annotations: placed.annotations.get(file.id) ?? NO_ANNOTATIONS,
+          collapsed,
+          version: (threadVersions.get(file.id) ?? 0) * 2 + (collapsed ? 1 : 0)
+        }
+      }),
+    [files, isFolded, placed, threadVersions]
   )
 
   // Stable: the viewer memoizes each header's portal on these callbacks.
@@ -341,7 +454,7 @@ function DiffBody({
   )
 
   const renderHeaderPrefix = useCallback(
-    (item: CodeViewItem<undefined>) => {
+    (item: CodeViewItem<ReviewThreadGroup>) => {
       const collapsed = item.collapsed === true
       const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon
       return (
@@ -365,13 +478,35 @@ function DiffBody({
 
   // The viewed tick sits beside GitHub's counts.
   const renderHeaderMetadata = useCallback(
-    (item: CodeViewItem<undefined>) => {
+    (item: CodeViewItem<ReviewThreadGroup>) => {
       const file = filesById.get(item.id)
       return file ? (
-        <FileHeaderMetadata file={file} viewed={viewed} onViewedChange={changeViewed} />
+        <FileHeaderMetadata
+          file={file}
+          viewed={viewed}
+          conversations={placed.counts.get(file.path)}
+          onViewedChange={changeViewed}
+        />
       ) : null
     },
-    [changeViewed, filesById, viewed]
+    [changeViewed, filesById, placed, viewed]
+  )
+
+  // A new identity redraws the cards on screen, which is how a read-only token reaches them.
+  const renderAnnotation = useCallback(
+    (annotation: { readonly metadata?: ReviewThreadGroup }) =>
+      threads === null
+        ? null
+        : (annotation.metadata?.threads ?? NO_THREADS).map((thread) => (
+            <PullRequestReviewThreadCard
+              key={thread.id}
+              thread={thread}
+              actions={threads}
+              onOpenGitHub={onOpenGitHub}
+              onOpenSettings={onOpenSettings}
+            />
+          )),
+    [onOpenGitHub, onOpenSettings, threads]
   )
 
   const revealFile = (path: string): void => {
@@ -405,17 +540,28 @@ function DiffBody({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div className="relative min-h-0 min-w-0 flex-1">
-        {/* The viewer virtualizes against its own scroll container, so it owns the scrolling. */}
-        <StyledDiffCodeView<undefined>
-          className="h-full overflow-auto [scrollbar-gutter:stable]"
-          viewerRef={attachViewer}
-          items={items}
-          options={options}
-          renderHeaderPrefix={renderHeaderPrefix}
-          renderHeaderMetadata={renderHeaderMetadata}
-          unsafeCSSExtra={REPLACE_FILE_COUNTS_CSS}
-        />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {threads !== null && placed.unplaced.length > 0 ? (
+          <OffDiffThreads
+            threads={placed.unplaced}
+            actions={threads}
+            onOpenGitHub={onOpenGitHub}
+            onOpenSettings={onOpenSettings}
+          />
+        ) : null}
+        <div className="relative min-h-0 min-w-0 flex-1">
+          {/* The viewer virtualizes against its own scroll container, so it owns the scrolling. */}
+          <StyledDiffCodeView<ReviewThreadGroup>
+            className="h-full overflow-auto [scrollbar-gutter:stable]"
+            viewerRef={attachViewer}
+            items={items}
+            options={options}
+            renderHeaderPrefix={renderHeaderPrefix}
+            renderHeaderMetadata={renderHeaderMetadata}
+            renderAnnotation={renderAnnotation}
+            unsafeCSSExtra={REPLACE_FILE_COUNTS_CSS}
+          />
+        </div>
       </div>
       {treeOpen ? (
         <aside className="flex w-[min(16rem,40%)] min-w-40 shrink-0 border-l border-border/60">
@@ -441,7 +587,8 @@ export function PullRequestCodeTabView({
   onRetry,
   onOpenGitHub,
   onConnectGitHub,
-  viewed = null
+  viewed = null,
+  threads = null
 }: {
   diff: PullRequestDiff | null
   error: PullRequestDiffError | null
@@ -455,6 +602,8 @@ export function PullRequestCodeTabView({
   onConnectGitHub: () => void
   /** The viewed ticks; without them the headers show none. */
   viewed?: PullRequestFilesViewedView | null
+  /** The review conversations; without them the diff shows none. */
+  threads?: PullRequestReviewThreadsView | null
 }): React.JSX.Element {
   const [treeOpen, setTreeOpen] = useLocalStorage(FILE_TREE_STORAGE_KEY, false, isBoolean)
   const [layout, setLayout] = useLocalStorage<DiffLayout>(
@@ -525,6 +674,14 @@ export function PullRequestCodeTabView({
       ) : null}
       {error ? <Notice>{error.message} Showing the last changes loaded.</Notice> : null}
       {viewed?.error ? <Notice>{viewed.error} Viewed marks may be out of date.</Notice> : null}
+      {threads?.error ? (
+        <Notice>{threads.error} Review conversations may be missing.</Notice>
+      ) : null}
+      {threads?.truncated ? (
+        <Notice action={<OpenOnGitHubButton size="xs" onOpen={openFilesOnGitHub} />}>
+          Only the first 500 review conversations are shown.
+        </Notice>
+      ) : null}
       {/* Folds, the selected file and the tree's folders belong to one pull request. */}
       <DiffBody
         key={JSON.stringify([diff.projectId, diff.repository, diff.number])}
@@ -533,6 +690,9 @@ export function PullRequestCodeTabView({
         treeOpen={treeOpen}
         number={number}
         viewed={viewed}
+        threads={threads}
+        onOpenGitHub={onOpenGitHub}
+        onOpenSettings={onConnectGitHub}
       />
     </div>
   )
@@ -549,7 +709,7 @@ export function PullRequestCodeTab({
 }: {
   selection: PullRequestSelection
   pullRequestUrl: string
-  /** Bumped by the panel's refresh: the diff and the viewed marks are read again too. */
+  /** Bumped by the panel’s refresh: the diff, the viewed marks and the conversations are read again too. */
   refreshToken: number
   /** The viewer's access to the repository is read-only, so files cannot be marked viewed. */
   readOnly?: boolean
@@ -564,15 +724,18 @@ export function PullRequestCodeTab({
     paths,
     readOnly
   })
+  const threads = usePullRequestReviewThreads(selection)
   const { refresh } = view
   const refreshViewed = viewed.refresh
+  const refreshThreads = threads.refresh
   const answeredToken = useRef(refreshToken)
   useEffect(() => {
     if (answeredToken.current === refreshToken) return
     answeredToken.current = refreshToken
     void refresh()
     refreshViewed()
-  }, [refresh, refreshToken, refreshViewed])
+    refreshThreads()
+  }, [refresh, refreshThreads, refreshToken, refreshViewed])
 
   return (
     <PullRequestCodeTabView
@@ -586,6 +749,7 @@ export function PullRequestCodeTab({
       onOpenGitHub={onOpenGitHub}
       onConnectGitHub={onConnectGitHub}
       viewed={viewed}
+      threads={threads}
     />
   )
 }
