@@ -45,6 +45,13 @@ import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRe
 import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type {
+  PullRequestReplyToReviewThreadInput,
+  PullRequestReviewThreadsInput,
+  PullRequestReviewThreadsResponse,
+  PullRequestReviewThreadWriteResponse,
+  PullRequestSetReviewThreadResolvedInput
+} from './pullRequestReviewThreads'
+import type {
   PullRequestSetFilesViewedInput,
   PullRequestSetFilesViewedResponse,
   PullRequestViewedFilesInput,
@@ -99,6 +106,9 @@ export const IPC_CHANNELS = {
   getPullRequestDiff: 'desktop:get-pull-request-diff',
   getPullRequestViewedFiles: 'desktop:get-pull-request-viewed-files',
   setPullRequestFilesViewed: 'desktop:set-pull-request-files-viewed',
+  getPullRequestReviewThreads: 'desktop:get-pull-request-review-threads',
+  replyToPullRequestReviewThread: 'desktop:reply-to-pull-request-review-thread',
+  setPullRequestReviewThreadResolved: 'desktop:set-pull-request-review-thread-resolved',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
@@ -278,6 +288,24 @@ export interface DesktopBridge {
   setPullRequestFilesViewed: (
     input: PullRequestSetFilesViewedInput
   ) => Promise<PullRequestSetFilesViewedResponse>
+  /**
+   * The review conversations of a pull request with their first comments.
+   * Same input and cache as `getPullRequestDetail`.
+   */
+  getPullRequestReviewThreads: (
+    input: PullRequestReviewThreadsInput
+  ) => Promise<PullRequestReviewThreadsResponse>
+  /**
+   * Replies to one conversation of the pull request; a token that may not
+   * write answers `forbidden`.
+   */
+  replyToPullRequestReviewThread: (
+    input: PullRequestReplyToReviewThreadInput
+  ) => Promise<PullRequestReviewThreadWriteResponse>
+  /** Resolves one conversation, or opens it again; `forbidden` as for a reply. */
+  setPullRequestReviewThreadResolved: (
+    input: PullRequestSetReviewThreadResolvedInput
+  ) => Promise<PullRequestReviewThreadWriteResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`
