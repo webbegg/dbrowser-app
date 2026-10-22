@@ -109,7 +109,7 @@ function setup(options: Setup = {}): {
     credentials,
     resolver,
     client,
-    rest: options.rest ?? { get },
+    rest: options.rest ?? { get, post: vi.fn() },
     viewer: createGitHubViewerCache({ client, now: () => NOW }),
     now: () => NOW,
     ...(options.diffCacheMaxBytes === undefined

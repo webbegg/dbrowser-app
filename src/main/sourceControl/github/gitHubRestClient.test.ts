@@ -307,3 +307,44 @@ describe('createGitHubRestClient', () => {
     }
   })
 })
+
+describe('createGitHubRestClient post', () => {
+  it('posts a JSON body to a path, with the token, version, user agent and JSON types', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response('{"id":1}', { status: 200 })
+    )
+    const { client: instance } = client(fetch)
+
+    await expect(
+      instance.post(CREDENTIAL, 'repos/acme/web/pulls/7/reviews', {
+        body: { event: 'APPROVE', body: '' },
+        maxBytes: 1024
+      })
+    ).resolves.toEqual({ body: '{"id":1}', truncated: false })
+
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe('https://api.github.com/repos/acme/web/pulls/7/reviews')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBe('{"event":"APPROVE","body":""}')
+    expect(init?.headers).toMatchObject({
+      Authorization: 'bearer ghp_secret',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'dbrowser',
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    })
+  })
+
+  it('keeps the status of a refused write, 403 and 422 alike', async () => {
+    for (const status of [403, 422]) {
+      const { client: instance } = client(
+        async () => new Response(JSON.stringify({ message: 'no' }), { status })
+      )
+      const error = await failure(
+        instance.post(CREDENTIAL, 'repos/acme/web/pulls/7/reviews', { body: {}, maxBytes: 1024 })
+      )
+      expect(error.kind).toBe('failed')
+      expect(error.status).toBe(status)
+    }
+  })
+})
