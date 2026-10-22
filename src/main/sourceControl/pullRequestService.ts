@@ -17,7 +17,8 @@
  * `diff` reads its changes the same way: the unified diff up to a size cap,
  * or GitHub's paged file list when the diff is too large to serve, all within
  * one four-minute budget. `viewedFiles` and `setFilesViewed` read and write
- * the reader's viewed marks, a write only at the head the reader saw.
+ * the reader's viewed marks, a write only at the head the reader saw and
+ * after the writes sent before it for the same pull request.
  *
  * Background reads (window focus, the interval) may use the cache and do not
  * spend the quota's reserve; everything else is a read the reader asked for.
@@ -860,7 +861,7 @@ export function createPullRequestService(options: {
     )
   }
 
-  const setFilesViewed = async (
+  const writeFilesViewed = async (
     input: PullRequestSetFilesViewedInput
   ): Promise<PullRequestSetFilesViewedResponse> => {
     const target: PullRequestViewedFilesInput = {
@@ -936,6 +937,23 @@ export function createPullRequestService(options: {
       // Even a batch that failed part way may have marked some files.
       cachedViewed.forget(key)
     }
+  }
+
+  // The last write queued per pull request. A mark and an unmark of one file sent together would
+  // otherwise reach GitHub in no particular order; each waits for the one sent before it.
+  const viewedWrites = new Map<string, Promise<unknown>>()
+  const setFilesViewed = (
+    input: PullRequestSetFilesViewedInput
+  ): Promise<PullRequestSetFilesViewedResponse> => {
+    const key = JSON.stringify([input.projectId, input.repository.toLowerCase(), input.number])
+    const previous = viewedWrites.get(key) ?? Promise.resolve()
+    const written = previous.then(() => writeFilesViewed(input))
+    const settled = written.catch(() => undefined)
+    viewedWrites.set(key, settled)
+    void settled.then(() => {
+      if (viewedWrites.get(key) === settled) viewedWrites.delete(key)
+    })
+    return written
   }
 
   return { list, detail, diff, viewedFiles, setFilesViewed }

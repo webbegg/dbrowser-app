@@ -549,4 +549,34 @@ describe('PullRequestService.setFilesViewed over the GraphQL client', () => {
     })
     expect(mutations()).toHaveLength(2)
   })
+
+  it('applies the writes for one pull request one after another, in the order they were sent', async () => {
+    const held: Array<() => void> = []
+    const { service, mutations } = setupOverFetch({
+      files: ['x.ts'],
+      mutate: () =>
+        new Promise<Response>((resolve) =>
+          held.push(() => resolve(new Response('{"data":{}}', { status: 200 })))
+        )
+    })
+    const mark = service.setFilesViewed({ ...SET, paths: ['x.ts'], viewed: true })
+    const unmark = service.setFilesViewed({ ...SET, paths: ['x.ts'], viewed: false })
+    // Another pull request does not wait behind this one.
+    const other = service.setFilesViewed({ ...SET, number: 8, paths: ['x.ts'], viewed: true })
+    await vi.waitFor(() => expect(mutations()).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(mutations()).toHaveLength(2)
+    expect(mutations().map((write) => write.query.includes('unmarkFileAsViewed'))).toEqual([
+      false,
+      false
+    ])
+
+    for (const release of held.splice(0)) release()
+    await expect(mark).resolves.toEqual({ ok: true })
+    await expect(other).resolves.toEqual({ ok: true })
+    await vi.waitFor(() => expect(mutations()).toHaveLength(3))
+    expect(mutations()[2]!.query).toContain('unmarkFileAsViewed')
+    for (const release of held.splice(0)) release()
+    await expect(unmark).resolves.toEqual({ ok: true })
+  })
 })
