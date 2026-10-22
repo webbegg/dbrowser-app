@@ -623,3 +623,294 @@ describe('PullRequestService review thread writes over the GraphQL client', () =
     await expect(reply).resolves.toEqual({ ok: true })
   })
 })
+
+const SECRET = 'ghp_secret'
+
+describe('PullRequestService review thread reply bounds', () => {
+  it('sends a 65,536-character body and refuses 65,537 before any credential or call', async () => {
+    const ok = setup()
+    await expect(
+      ok.service.replyToReviewThread({ ...REPLY, body: 'x'.repeat(65_536) })
+    ).resolves.toEqual({ ok: true })
+    expect(ok.writes()).toHaveLength(1)
+    expect((ok.writes()[0]!.variables.body as string).length).toBe(65_536)
+
+    const bad = setup()
+    await expect(
+      bad.service.replyToReviewThread({ ...REPLY, body: 'x'.repeat(65_537) })
+    ).resolves.toMatchObject({ ok: false, error: { kind: 'failed' } })
+    for (const body of ['', ' ', '\n\t  \r\n', '  ']) {
+      await expect(bad.service.replyToReviewThread({ ...REPLY, body })).resolves.toMatchObject({
+        ok: false
+      })
+    }
+    expect(bad.credentials.get).not.toHaveBeenCalled()
+    expect(bad.reads()).toHaveLength(0)
+    expect(bad.writes()).toHaveLength(0)
+  })
+
+  it('carries GraphQL injection strings in the thread id and body only as variables', async () => {
+    const hostile = 'PRRT_1"){ deleteRepository(input:{repositoryId:"R"}) { x } }#'
+    const { service, writes, reads } = setup({ read: () => threadsPage([{ id: hostile }]) })
+    await expect(
+      service.replyToReviewThread({ ...REPLY, threadId: hostile, body: hostile })
+    ).resolves.toEqual({ ok: true })
+    expect(writes()[0]!.document).not.toContain('deleteRepository')
+    expect(writes()[0]!.variables).toEqual({ threadId: hostile, body: hostile })
+    expect(reads().every((read) => !read.document.includes('deleteRepository'))).toBe(true)
+  })
+})
+
+describe('PullRequestService review thread write guards', () => {
+  it('refuses a thread id of another pull request: two reads, no mutation, and the cache answers afterwards', async () => {
+    const { service, reads, writes } = setup({
+      read: () => threadsPage([{ id: 'PRRT_1' }])
+    })
+    await expect(
+      service.replyToReviewThread({ ...REPLY, threadId: 'PRRT_OF_PR_8' })
+    ).resolves.toEqual({
+      ok: false,
+      error: { kind: 'failed', message: 'This conversation is not part of this pull request.' }
+    })
+    await expect(
+      service.setReviewThreadResolved({ ...RESOLVE, threadId: 'PRRT_OF_PR_8' })
+    ).resolves.toMatchObject({ ok: false })
+    expect(writes()).toHaveLength(0)
+    const before = reads().length
+    await service.reviewThreads(INPUT)
+    expect(reads().length).toBe(before)
+  })
+
+  it('refuses a repository that is not the remote, in any write, with no credential read and no call', async () => {
+    const { service, credentials, reads, writes } = setup({ remote: 'git@github.com:evil/web.git' })
+    await expect(service.replyToReviewThread(REPLY)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'not_found' }
+    })
+    await expect(service.setReviewThreadResolved(RESOLVE)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'not_found' }
+    })
+    await expect(
+      service.setReviewThreadResolved({ ...RESOLVE, repository: 'acme/web2' })
+    ).resolves.toMatchObject({ ok: false })
+    expect(credentials.get).not.toHaveBeenCalled()
+    expect(reads()).toHaveLength(0)
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('makes no call at all without a credential', async () => {
+    const { service, reads, writes } = setup({ credential: null })
+    await expect(service.replyToReviewThread(REPLY)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'auth_required' }
+    })
+    await expect(
+      service.setReviewThreadResolved({ ...RESOLVE, resolved: false })
+    ).resolves.toMatchObject({ ok: false, error: { kind: 'auth_required' } })
+    expect(reads()).toHaveLength(0)
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('refuses resolving a thread GitHub already resolved and reopening an open one', async () => {
+    const { service, writes } = setup({
+      read: () =>
+        threadsPage([
+          { id: 'PRRT_1', isResolved: true, viewerCanResolve: false, viewerCanUnresolve: true },
+          { id: 'PRRT_2', isResolved: false, viewerCanResolve: true, viewerCanUnresolve: false }
+        ])
+    })
+    await expect(
+      service.setReviewThreadResolved({ ...RESOLVE, threadId: 'PRRT_1', resolved: true })
+    ).resolves.toMatchObject({ ok: false })
+    await expect(
+      service.setReviewThreadResolved({ ...RESOLVE, threadId: 'PRRT_2', resolved: false })
+    ).resolves.toMatchObject({ ok: false })
+    expect(writes()).toHaveLength(0)
+  })
+})
+
+describe('PullRequestService review thread writes refused over the GraphQL client', () => {
+  const variants: Array<[string, () => Response]> = [
+    ['plain 403', () => new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 })],
+    [
+      '403 resource not accessible',
+      () =>
+        new Response(
+          JSON.stringify({ message: 'Resource not accessible by personal access token' }),
+          { status: 403 }
+        )
+    ],
+    [
+      '200 FORBIDDEN type',
+      () =>
+        new Response(
+          JSON.stringify({ data: null, errors: [{ type: 'FORBIDDEN', message: 'nope' }] }),
+          { status: 200 }
+        )
+    ],
+    [
+      '200 untyped resource not accessible',
+      () =>
+        new Response(
+          JSON.stringify({
+            data: null,
+            errors: [{ message: 'Resource not accessible by integration' }]
+          }),
+          { status: 200 }
+        )
+    ]
+  ]
+  for (const [name, answer] of variants) {
+    it(`maps ${name} to forbidden for reply and resolve, and never echoes the token`, async () => {
+      const { service } = setupOverFetch({ threads: [{ id: 'PRRT_1' }], mutate: answer })
+      const reply = await service.replyToReviewThread(REPLY)
+      const resolve = await service.setReviewThreadResolved(RESOLVE)
+      expect(reply).toMatchObject({ ok: false, error: { kind: 'forbidden' } })
+      expect(resolve).toMatchObject({ ok: false, error: { kind: 'forbidden' } })
+      expect(JSON.stringify([reply, resolve])).not.toContain(SECRET)
+    })
+  }
+})
+
+describe('PullRequestService review thread write order', () => {
+  it('a failed write does not block the next write for the same pull request', async () => {
+    let n = 0
+    const { service, writes } = setup({
+      write: () => {
+        n += 1
+        if (n === 1) throw new GitHubApiError('network', 'offline')
+        return { data: {} }
+      }
+    })
+    const first = service.replyToReviewThread(REPLY)
+    const second = service.setReviewThreadResolved(RESOLVE)
+    await expect(first).resolves.toMatchObject({ ok: false })
+    await expect(second).resolves.toEqual({ ok: true })
+    expect(writes()).toHaveLength(2)
+  })
+
+  it('a thrown (non-API) error in a write does not block the queue', async () => {
+    let n = 0
+    const { service, writes } = setup({
+      write: () => {
+        n += 1
+        if (n === 1) throw new Error('boom')
+        return { data: {} }
+      }
+    })
+    const first = service.replyToReviewThread(REPLY)
+    const second = service.replyToReviewThread({ ...REPLY, body: 'again' })
+    await expect(first).resolves.toMatchObject({ ok: false, error: { kind: 'failed' } })
+    await expect(second).resolves.toEqual({ ok: true })
+    expect(writes().map((w) => w.variables.body)).toEqual([REPLY.body, 'again'])
+  })
+
+  it('reply, resolve, unresolve on one PR reach GitHub in the order sent', async () => {
+    const held: Array<() => void> = []
+    const order: string[] = []
+    const { service } = setup({
+      write: (call) =>
+        new Promise((resolve) => {
+          order.push(
+            call.document.includes('unresolve')
+              ? 'unresolve'
+              : call.document.includes('resolveReviewThread')
+                ? 'resolve'
+                : 'reply'
+          )
+          held.push(() => resolve({ data: {} }))
+        })
+    })
+    const a = service.replyToReviewThread(REPLY)
+    const b = service.setReviewThreadResolved(RESOLVE)
+    const c = service.setReviewThreadResolved({ ...RESOLVE, resolved: false })
+    for (let i = 0; i < 3; i += 1) {
+      await vi.waitFor(() => expect(held.length).toBe(1))
+      held.shift()!()
+    }
+    await Promise.all([a, b, c])
+    expect(order).toEqual(['reply', 'resolve', 'unresolve'])
+  })
+
+  it('writes for different pull requests run concurrently', async () => {
+    const held: Array<() => void> = []
+    const { service, writes } = setup({
+      write: () => new Promise((resolve) => held.push(() => resolve({ data: {} })))
+    })
+    const a = service.replyToReviewThread(REPLY)
+    const b = service.replyToReviewThread({ ...REPLY, number: 8 })
+    await vi.waitFor(() => expect(writes()).toHaveLength(2))
+    held.forEach((release) => release())
+    await expect(Promise.all([a, b])).resolves.toEqual([{ ok: true }, { ok: true }])
+  })
+})
+
+describe('PullRequestService review thread cache after a write', () => {
+  it('a read started before a write lands is not stored; the next read is fresh and post-write', async () => {
+    let resolvedOnGitHub = false
+    const heldReads: Array<() => void> = []
+    let holdReads = false
+    const { service, reads } = setup({
+      read: () => {
+        const answer = threadsPage([{ id: 'PRRT_1', isResolved: resolvedOnGitHub }])
+        if (!holdReads) return answer
+        return new Promise((resolve) => heldReads.push(() => resolve(answer)))
+      },
+      write: () => {
+        resolvedOnGitHub = true
+        return { data: {} }
+      }
+    })
+    await service.reviewThreads(INPUT)
+    holdReads = true
+    const stale = service.reviewThreads({ ...INPUT, refresh: true })
+    await vi.waitFor(() => expect(heldReads).toHaveLength(1))
+    holdReads = false
+    await expect(service.setReviewThreadResolved(RESOLVE)).resolves.toEqual({ ok: true })
+    heldReads.shift()!()
+    const staleAnswer = await stale
+    expect(staleAnswer.ok && staleAnswer.threads.threads[0]!.isResolved).toBe(false)
+    const count = reads().length
+    const after = await service.reviewThreads(INPUT)
+    expect(reads().length).toBe(count + 1)
+    expect(after.ok && after.threads.threads[0]!.isResolved).toBe(true)
+  })
+
+  it('a failed write also forgets the cache (it may have landed)', async () => {
+    const { service, reads } = setup({
+      write: () => {
+        throw new GitHubApiError('network', 'reset')
+      }
+    })
+    await service.reviewThreads(INPUT)
+    await service.replyToReviewThread(REPLY)
+    const count = reads().length
+    await service.reviewThreads(INPUT)
+    expect(reads().length).toBe(count + 1)
+  })
+})
+
+describe('PullRequestService review thread writes and viewed marks share one queue', () => {
+  it('a viewed write sent after a held reply waits for it', async () => {
+    const held: Array<() => void> = []
+    const { service, mutations } = setupOverFetch({
+      threads: [{ id: 'PRRT_1' }],
+      mutate: () =>
+        new Promise<Response>((resolve) =>
+          held.push(() => resolve(new Response('{"data":{}}', { status: 200 })))
+        )
+    })
+    const reply = service.replyToReviewThread(REPLY)
+    const mark = service.setFilesViewed({ ...INPUT, paths: ['x.ts'], viewed: true, headSha: HEAD })
+    await vi.waitFor(() => expect(mutations()).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(mutations()).toHaveLength(1)
+    expect(mutations()[0]!.query).toContain('addPullRequestReviewThreadReply')
+    held.shift()!()
+    await expect(reply).resolves.toEqual({ ok: true })
+    await vi.waitFor(() => expect(mutations()).toHaveLength(2))
+    held.shift()!()
+    await expect(mark).resolves.toEqual({ ok: true })
+  })
+})

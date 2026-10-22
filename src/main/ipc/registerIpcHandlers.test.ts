@@ -38,6 +38,7 @@ import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
 import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
+import { createTrustedIpc } from './trustedIpc'
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
 
@@ -1128,5 +1129,59 @@ describe('registerIpcHandlers', () => {
     expect(mcp.setActiveProject).toHaveBeenNthCalledWith(2, null)
     expect(warn).toHaveBeenCalledTimes(2)
     warn.mockRestore()
+  })
+})
+
+describe('review thread channels', () => {
+  it('rejects every review thread channel from a non-app sender without reaching the service', async () => {
+    electron.handlers.clear()
+    electron.listeners.clear()
+    const trusted = createTrustedIpc({
+      ipcMain: {
+        handle: ((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+          electron.handlers.set(channel, handler)
+        }) as never,
+        on: ((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+          electron.listeners.set(channel, listener)
+        }) as never
+      },
+      isTrusted: () => false,
+      warn: () => undefined
+    })
+    registerIpcHandlers({ ...deps, ipc: trusted })
+    const good = { projectId: PROJECT.id, repository: 'acme/web', number: 7, threadId: 'PRRT_1' }
+    await expect(invoke(IPC_CHANNELS.getPullRequestReviewThreads, good)).rejects.toThrow()
+    await expect(
+      invoke(IPC_CHANNELS.replyToPullRequestReviewThread, { ...good, body: 'x' })
+    ).rejects.toThrow()
+    await expect(
+      invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, { ...good, resolved: true })
+    ).rejects.toThrow()
+    expect(pullRequests.reviewThreads).not.toHaveBeenCalled()
+    expect(pullRequests.replyToReviewThread).not.toHaveBeenCalled()
+    expect(pullRequests.setReviewThreadResolved).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed thread inputs before the service', async () => {
+    const base = { projectId: PROJECT.id, repository: 'acme/web', number: 7, threadId: 'PRRT_1' }
+    for (const bad of [
+      { ...base, threadId: 'a'.repeat(201) },
+      { ...base, threadId: 'PRRT_1\n' },
+      { ...base, threadId: 'PRRT/../1' },
+      { ...base, threadId: ['PRRT_1'] },
+      { ...base, body: 42 },
+      { ...base, body: { toString: () => 'x' } },
+      { ...base, number: 7.5 },
+      { ...base, repository: 'acme/web/extra' },
+      'string',
+      [base]
+    ]) {
+      await expect(invoke(IPC_CHANNELS.replyToPullRequestReviewThread, bad)).rejects.toThrow()
+    }
+    for (const bad of [{ ...base, resolved: 1 }, { ...base, resolved: null }, { ...base }]) {
+      await expect(invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, bad)).rejects.toThrow()
+    }
+    expect(pullRequests.replyToReviewThread).not.toHaveBeenCalled()
+    expect(pullRequests.setReviewThreadResolved).not.toHaveBeenCalled()
   })
 })
