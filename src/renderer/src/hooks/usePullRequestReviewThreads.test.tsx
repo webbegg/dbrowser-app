@@ -11,6 +11,7 @@ import type {
   PullRequestReviewThreadWriteResponse,
   PullRequestSetReviewThreadResolvedInput
 } from '@shared/contracts/pullRequestReviewThreads'
+import { createPullRequestReadStore } from './pullRequestReadStore'
 import {
   REVIEW_THREADS_READ_ONLY_MESSAGE,
   createPullRequestReviewThreadsStore,
@@ -85,6 +86,26 @@ function bridge(): {
       reply: (input) => new Promise((resolve) => state.replies.push({ input, resolve })),
       setResolved: (input) => new Promise((resolve) => state.resolves.push({ input, resolve }))
     }
+  }
+}
+
+function threadAt(id: string, isResolved: boolean): PullRequestReviewThread {
+  return {
+    id,
+    path: 'a.ts',
+    line: 1,
+    startLine: null,
+    originalLine: 1,
+    side: 'right',
+    isResolved,
+    isOutdated: false,
+    viewerCanReply: true,
+    viewerCanResolve: !isResolved,
+    viewerCanUnresolve: isResolved,
+    comments: [
+      { id: `${id}_c`, author: null, body: 'Hm.', createdAt: '2026-10-20T00:00:00Z', url: null }
+    ],
+    commentCount: 1
   }
 }
 
@@ -246,5 +267,168 @@ describe('usePullRequestReviewThreads', () => {
       fake.replies[0]!.resolve({ ok: false, error: { kind: 'forbidden', message: 'No.' } })
     )
     expect(latest?.readOnlyReason).toBeNull()
+  })
+})
+
+describe('usePullRequestReviewThreads after a write', () => {
+  it('shows what GitHub holds after a write even when a refresh was already in flight', async () => {
+    // GitHub's state: T1 open until the resolve lands.
+    let resolvedOnGitHub = false
+    const reads: PullRequestReviewThreadsInput[] = []
+    const held: Array<() => void> = []
+    let hold = false
+    const store = createPullRequestReviewThreadsStore(() => ({
+      getPullRequestReviewThreads: (input): Promise<PullRequestReviewThreadsResponse> => {
+        reads.push(input)
+        // The answer reflects GitHub at the moment the read started.
+        const answer: PullRequestReviewThreadsResponse = {
+          ok: true,
+          threads: { ...REF, threads: [threadAt('T1', resolvedOnGitHub)], truncated: false },
+          fetchedAt: '2026-10-21T10:00:00Z'
+        }
+        if (!hold) return Promise.resolve(answer)
+        return new Promise((resolve) => held.push(() => resolve(answer)))
+      }
+    }))
+    const pendingWrites: Array<(response: PullRequestReviewThreadWriteResponse) => void> = []
+    const send = {
+      reply: async () => ({ ok: true }) as const,
+      setResolved: () =>
+        new Promise<PullRequestReviewThreadWriteResponse>((resolve) => pendingWrites.push(resolve))
+    }
+    function Harness(): null {
+      const view = usePullRequestReviewThreads(REF, { store, send })
+      useEffect(() => {
+        latest = view
+      })
+      return null
+    }
+    await act(async () => root.render(<Harness />))
+    expect(latest?.threads[0]?.isResolved).toBe(false)
+
+    // The reader clicks refresh (a slow read), then Resolve.
+    hold = true
+    act(() => latest?.refresh())
+    let result: Promise<unknown> | undefined
+    act(() => {
+      result = latest?.setResolved('T1', true)
+    })
+    // The resolve lands on GitHub and main answers ok before the slow read returns.
+    resolvedOnGitHub = true
+    hold = false
+    await act(async () => pendingWrites.shift()!({ ok: true }))
+    await expect(result).resolves.toEqual({ ok: true })
+    // The slow read, started before the write, now returns the old state.
+    await act(async () => held.shift()!())
+    await act(async () => undefined)
+    // Expected: a read started after the write, and the thread shown resolved.
+    expect(reads.length).toBeGreaterThanOrEqual(3)
+    expect(latest?.threads[0]?.isResolved).toBe(true)
+  })
+
+  it('shows both of two quick resolves once each write has answered', async () => {
+    const onGitHub = new Map([
+      ['T1', false],
+      ['T2', false]
+    ])
+    const reads: PullRequestReviewThreadsInput[] = []
+    const held: Array<() => void> = []
+    let hold = false
+    const store = createPullRequestReviewThreadsStore(() => ({
+      getPullRequestReviewThreads: (input): Promise<PullRequestReviewThreadsResponse> => {
+        reads.push(input)
+        const answer: PullRequestReviewThreadsResponse = {
+          ok: true,
+          threads: {
+            ...REF,
+            threads: [threadAt('T1', onGitHub.get('T1')!), threadAt('T2', onGitHub.get('T2')!)],
+            truncated: false
+          },
+          fetchedAt: '2026-10-21T10:00:00Z'
+        }
+        if (!hold) return Promise.resolve(answer)
+        return new Promise((resolve) => held.push(() => resolve(answer)))
+      }
+    }))
+    const pendingWrites: Array<(response: PullRequestReviewThreadWriteResponse) => void> = []
+    const send = {
+      reply: async () => ({ ok: true }) as const,
+      setResolved: () =>
+        new Promise<PullRequestReviewThreadWriteResponse>((resolve) => pendingWrites.push(resolve))
+    }
+    function Harness(): null {
+      const view = usePullRequestReviewThreads(REF, { store, send })
+      useEffect(() => {
+        latest = view
+      })
+      return null
+    }
+    await act(async () => root.render(<Harness />))
+    let a: Promise<unknown> | undefined
+    let b: Promise<unknown> | undefined
+    act(() => {
+      a = latest?.setResolved('T1', true)
+      b = latest?.setResolved('T2', true)
+    })
+    // T1 lands; its re-read (slow: many threads) starts.
+    onGitHub.set('T1', true)
+    hold = true
+    await act(async () => pendingWrites.shift()!({ ok: true }))
+    await a
+    // T2 lands while that read is still running.
+    onGitHub.set('T2', true)
+    hold = false
+    await act(async () => pendingWrites.shift()!({ ok: true }))
+    await b
+    await act(async () => held.shift()!())
+    await act(async () => undefined)
+    expect(latest?.threads.map((t) => t.isResolved)).toEqual([true, true])
+  })
+})
+
+describe('createPullRequestReadStore', () => {
+  it('still joins a read in flight for a load or a refresh; only a reread starts its own', async () => {
+    const held: Array<() => void> = []
+    const requests: Array<{ refresh?: boolean }> = []
+    const store = createPullRequestReadStore<
+      { kind: 'failed'; message: string },
+      { ok: true; fetchedAt: string; value: number },
+      {
+        value: number | null
+        fetchedAt: string | null
+        error: { kind: 'failed'; message: string } | null
+        loading: boolean
+        refreshing: boolean
+      }
+    >({
+      maxEntries: 4,
+      empty: { value: null, fetchedAt: null, error: null, loading: false, refreshing: false },
+      hasAnswer: (entry) => entry.value !== null,
+      request: (input) => {
+        requests.push(input)
+        const value = requests.length
+        return new Promise((resolve) =>
+          held.push(() => resolve({ ok: true, fetchedAt: `t${value}`, value }))
+        )
+      },
+      answer: (response) => ({ value: response.value }),
+      failed: (message) => ({ kind: 'failed', message }),
+      logLabel: 'test read'
+    })
+    const state = store.getState()
+    const load = state.load(REF)
+    const joinedLoad = state.load(REF)
+    const refresh = state.refresh(REF)
+    const joinedRefresh = state.refresh(REF)
+    expect(requests).toEqual([REF, { ...REF, refresh: true }])
+    const reread = state.reread(REF)
+    expect(requests).toEqual([REF, { ...REF, refresh: true }, { ...REF, refresh: true }])
+    // The reread answers first; the older refresh landing after it is dropped.
+    held[2]!()
+    await reread
+    held[1]!()
+    held[0]!()
+    await Promise.all([load, joinedLoad, refresh, joinedRefresh])
+    expect(store.getState().view(REF).value).toBe(3)
   })
 })

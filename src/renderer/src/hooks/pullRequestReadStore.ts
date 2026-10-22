@@ -3,7 +3,8 @@
  * diff and the viewed files. An answer that lands after the reader moved on
  * fills the entry it belongs to and never the one on screen. A read already
  * in flight is not asked for twice; `refresh` skips main's short cache and
- * wins over an older read still in flight. Only the last `maxEntries` are
+ * wins over an older read still in flight. `reread` is for after a write: it
+ * never joins a read in flight, which may have started before the write. Only the last `maxEntries` are
  * kept, besides any still on screen or being read, and an entry on screen
  * that goes missing is read again.
  */
@@ -37,6 +38,11 @@ export interface PullRequestReadState<Entry> {
   load: (ref: PullRequestReadRef) => Promise<void>
   /** Reads again, bypassing the cache. */
   refresh: (ref: PullRequestReadRef) => Promise<void>
+  /**
+   * Reads again, bypassing the cache, with a read of its own that never joins
+   * one in flight; an older read landing after it is dropped.
+   */
+  reread: (ref: PullRequestReadRef) => Promise<void>
   /** The entry as the screen should show it. */
   view: (ref: PullRequestReadRef) => Entry
   /** Marks a pull request as on screen, so its entry is never dropped; returns the release. */
@@ -154,12 +160,12 @@ export function createPullRequestReadStore<
       } as Partial<Entry>)
     }
 
-    const read = (ref: PullRequestReadRef, refresh: boolean): Promise<void> => {
+    const read = (ref: PullRequestReadRef, refresh: boolean, fresh = false): Promise<void> => {
       const key = pullRequestReadKey(ref)
       const current = inFlight.get(key)
       // A plain read is answered by whatever is already in flight; a refresh
-      // only by another refresh.
-      if (current && (!refresh || current.refresh)) return current.promise
+      // only by another refresh; a fresh read by nothing but itself.
+      if (!fresh && current && (!refresh || current.refresh)) return current.promise
       const promise = ask(ref, refresh).finally(() => {
         if (inFlight.get(key)?.promise === promise) inFlight.delete(key)
       })
@@ -171,6 +177,7 @@ export function createPullRequestReadStore<
       entries: {},
       load: (ref) => read(ref, false),
       refresh: (ref) => read(ref, true),
+      reread: (ref) => read(ref, true, true),
       view: (ref) => get().entries[pullRequestReadKey(ref)] ?? unread,
       watch: (ref) => {
         const key = pullRequestReadKey(ref)

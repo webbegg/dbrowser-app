@@ -176,8 +176,9 @@ export function usePullRequestReviewThreads(
       } catch (cause) {
         response = { ok: false, error: { kind: 'failed', message: ipcErrorMessage(cause) } }
       }
-      // Part of a failed write may have landed: either way, show what GitHub holds now.
-      void store.getState().refresh({ projectId, repository, number })
+      // Part of a failed write may have landed: either way, show what GitHub holds now, from a
+      // read of its own: one already in flight may have started before the write.
+      void store.getState().reread({ projectId, repository, number })
       if (response.ok) {
         sentDrafts.delete(threadId)
         return { ok: true }
