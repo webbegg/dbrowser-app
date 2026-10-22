@@ -115,6 +115,10 @@ function setup(
     post?: (call: Call) => Promise<{ body: string; truncated: boolean }>
     /** Answers a GraphQL mutation (a thread write); throws to fail it. */
     mutate?: () => Promise<unknown>
+    /** Fails the read of the pull request's head. */
+    headError?: Error
+    /** Answers a read of the detail, by how many were asked for; the default answers at once. */
+    readDetail?: (reads: number) => Promise<unknown>
   } = {}
 ): {
   service: ReturnType<typeof createPullRequestService>
@@ -141,6 +145,7 @@ function setup(
   const rest: GitHubRestClient = {
     get: vi.fn(async (_credential, path) => {
       gets.push({ path })
+      if (options.headError) throw options.headError
       return {
         body: JSON.stringify({
           head: { sha: options.head ?? HEAD },
@@ -158,11 +163,13 @@ function setup(
         : { body: JSON.stringify({ id: 80, state: 'COMMENTED' }), truncated: false }
     })
   }
+  let detailReads = 0
   const query = vi.fn<GitHubGraphQlClient['query']>(async (_credential, document) => {
     queries.push({ document })
     if (document.startsWith('mutation')) return options.mutate ? options.mutate() : { data: {} }
     if (document.includes('reviewThreads')) return threadsPage()
-    return detailPage()
+    detailReads += 1
+    return options.readDetail ? options.readDetail(detailReads) : detailPage()
   })
   const client: GitHubGraphQlClient = { query }
   const service = createPullRequestService({
@@ -296,7 +303,11 @@ describe('PullRequestService.submitReview', () => {
   })
 
   it('answers forbidden for a token that may not write', async () => {
-    for (const cause of [refused(403), refused(422, 'Resource not accessible by integration')]) {
+    for (const cause of [
+      refused(403),
+      refused(422, 'Resource not accessible by integration'),
+      new GitHubApiError('failed', 'GitHub could not answer.', undefined, 200, ['FORBIDDEN'])
+    ]) {
       const { service } = setup({
         post: async () => {
           throw cause
@@ -311,6 +322,29 @@ describe('PullRequestService.submitReview', () => {
         }
       })
     }
+  })
+
+  it('answers forbidden, sending nothing, when the token may not even read the head', async () => {
+    const { service, posts } = setup({
+      headError: refused(403, 'Resource not accessible by personal access token')
+    })
+    await expect(service.submitReview(REVIEW)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'forbidden' }
+    })
+    expect(posts).toHaveLength(0)
+  })
+
+  it('carries a comment path only in the request body, never in the URL', async () => {
+    const { service, posts } = setup()
+    const path = '../../etc/%2e%2e/passwd'
+    await service.submitReview({
+      ...REVIEW,
+      comments: [{ path, line: 1, side: 'left', body: 'x' }]
+    })
+    expect(posts).toHaveLength(1)
+    expect(posts[0]!.path).toBe('repos/acme/web/pulls/7/reviews')
+    expect((posts[0]!.body as { comments: Array<{ path: string }> }).comments[0]!.path).toBe(path)
   })
 
   it('drops a token GitHub refused, and reports the refusal', async () => {
@@ -343,6 +377,29 @@ describe('PullRequestService.submitReview', () => {
     await service.reviewThreads(TARGET)
     await service.detail(TARGET)
     expect([threadReads(), detailReads()]).toEqual([2, 2])
+  })
+
+  it('does not keep a detail read that started before the review and ends after it', async () => {
+    let releaseFirst: (() => void) | undefined
+    const { service, queries } = setup({
+      readDetail: async (reads) => {
+        if (reads === 1) await new Promise<void>((resolve) => (releaseFirst = resolve))
+        return detailPage()
+      }
+    })
+    const detailReads = (): number =>
+      queries.filter(
+        (query) => !query.document.includes('reviewThreads') && query.document.startsWith('query')
+      ).length
+    const early = service.detail(TARGET)
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined())
+    await expect(
+      service.submitReview({ ...REVIEW, event: 'APPROVE', body: '', comments: [] })
+    ).resolves.toEqual({ ok: true, state: 'COMMENTED' })
+    releaseFirst!()
+    await early
+    await service.detail(TARGET)
+    expect(detailReads()).toBe(2)
   })
 
   it('reads them afresh after a review that failed too, since it may have landed', async () => {
@@ -402,6 +459,41 @@ describe('PullRequestService.submitReview shares the pull request’s write queu
     await expect(review).resolves.toEqual({ ok: true, state: 'COMMENTED' })
     await mark
     expect(viewedReads()).toBe(1)
+  })
+
+  it('a review that throws does not hold the writes sent after it', async () => {
+    const { service, queries } = setup({
+      post: async () => {
+        throw new Error('boom')
+      }
+    })
+    await expect(service.submitReview(REVIEW)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: 'failed' }
+    })
+    await expect(
+      service.replyToReviewThread({ ...TARGET, threadId: 'PRRT_1', body: 'Ok' })
+    ).resolves.toEqual({ ok: true })
+    await service.setFilesViewed({
+      ...TARGET,
+      paths: ['src/app.ts'],
+      viewed: true,
+      headSha: HEAD
+    })
+    expect(queries.filter((query) => query.document.includes('viewerViewedState'))).toHaveLength(1)
+  })
+
+  it('a thread write that fails does not hold the review sent after it', async () => {
+    const { service, posts } = setup({
+      mutate: async () => {
+        throw new Error('kaput')
+      }
+    })
+    const reply = service.replyToReviewThread({ ...TARGET, threadId: 'PRRT_1', body: 'Ok' })
+    const review = service.submitReview(REVIEW)
+    await expect(reply).resolves.toMatchObject({ ok: false })
+    await expect(review).resolves.toMatchObject({ ok: true })
+    expect(posts).toHaveLength(1)
   })
 
   it('a review held on one pull request does not hold another', async () => {

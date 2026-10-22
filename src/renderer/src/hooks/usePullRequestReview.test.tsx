@@ -7,6 +7,10 @@ import type {
   PullRequestSubmitReviewInput,
   PullRequestSubmitReviewResponse
 } from '@shared/contracts/pullRequestReview'
+import type {
+  PullRequestReviewThread,
+  PullRequestReviewThreadsResponse
+} from '@shared/contracts/pullRequestReviewThreads'
 import {
   REVIEW_COMPOSER_BOX,
   createPullRequestReviewStore,
@@ -14,7 +18,12 @@ import {
   type PullRequestReviewStore,
   type PullRequestReviewView
 } from './usePullRequestReview'
-import { REVIEW_THREADS_READ_ONLY_MESSAGE } from './usePullRequestReviewThreads'
+import {
+  REVIEW_THREADS_READ_ONLY_MESSAGE,
+  createPullRequestReviewThreadsStore,
+  usePullRequestReviewThreads,
+  type PullRequestReviewThreadsView
+} from './usePullRequestReviewThreads'
 
 const REF = { projectId: 'p1', repository: 'owner/repo', number: 7 }
 const OTHER = { ...REF, number: 8 }
@@ -115,6 +124,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('usePullRequestReview', () => {
@@ -282,5 +292,224 @@ describe('usePullRequestReview', () => {
     expect(latest?.commentDisabledReason).toBe(
       'The head commit of these changes is unknown. Refresh to review them.'
     )
+  })
+
+  it('keeps a comment added while the review was sending, and clears what was sent', async () => {
+    const f = fake()
+    await render(f)
+    comment(1, 'Sent')
+    act(() => latest?.setBody('Summary'))
+    let result: Promise<unknown> | undefined
+    act(() => {
+      result = latest?.submit('COMMENT')
+    })
+    comment(5, 'Added while sending')
+    await act(async () => f.sent[0]!.resolve({ ok: true, state: 'COMMENTED' }))
+    await result
+    expect(latest?.comments.map((entry) => entry.body)).toEqual(['Added while sending'])
+    expect(latest?.body).toBe('')
+  })
+
+  it('clears the draft of the pull request the review was for, not the one the reader moved to', async () => {
+    const f = fake()
+    await render(f)
+    comment(3, 'On #7')
+    let result: Promise<unknown> | undefined
+    act(() => {
+      result = latest?.submit('COMMENT')
+    })
+    await render(f, { pullRequest: OTHER })
+    comment(4, 'On #8')
+    await act(async () => f.sent[0]!.resolve({ ok: true, state: 'COMMENTED' }))
+    await result
+    expect(latest?.comments.map((entry) => entry.body)).toEqual(['On #8'])
+    await render(f)
+    expect(latest?.comments).toEqual([])
+  })
+
+  it('sends comments written after a head change at the new head', async () => {
+    const f = fake()
+    await render(f)
+    comment(3, 'Old head')
+    await render(f, { headSha: MOVED })
+    comment(1, 'New head')
+    act(() => void latest?.submit('COMMENT'))
+    expect(f.sent.map((entry) => entry.input)).toEqual([
+      {
+        ...REF,
+        headSha: MOVED,
+        event: 'COMMENT',
+        body: '',
+        comments: [{ path: 'a.ts', side: 'right', line: 1, body: 'New head' }]
+      }
+    ])
+  })
+
+  it('keeps everything and says why when the review could not be handed to main', async () => {
+    const f = fake()
+    f.send = async () => {
+      throw new Error('Error invoking remote method: TypeError: Invalid review')
+    }
+    await render(f)
+    comment(3, 'Kept')
+    let result: unknown
+    await act(async () => {
+      result = await latest?.submit('COMMENT')
+    })
+    expect(result).toMatchObject({ ok: false })
+    expect(latest?.comments.map((entry) => entry.body)).toEqual(['Kept'])
+    expect(latest?.error).not.toBeNull()
+  })
+})
+
+function thread(id: string): PullRequestReviewThread {
+  return {
+    id,
+    path: 'a.ts',
+    line: 1,
+    startLine: null,
+    originalLine: 1,
+    side: 'right',
+    isResolved: false,
+    isOutdated: false,
+    viewerCanReply: true,
+    viewerCanResolve: true,
+    viewerCanUnresolve: true,
+    comments: [
+      { id: `${id}_c`, author: null, body: 'Hm.', createdAt: '2026-10-20T00:00:00Z', url: null }
+    ],
+    commentCount: 1
+  }
+}
+
+function threadsAnswer(threads: PullRequestReviewThread[]): PullRequestReviewThreadsResponse {
+  return {
+    ok: true,
+    threads: { ...REF, threads, truncated: false },
+    fetchedAt: '2026-10-22T00:00:00Z'
+  }
+}
+
+describe('usePullRequestReview with the conversations of the pull request', () => {
+  let threadsLatest: PullRequestReviewThreadsView | undefined
+
+  /** The review beside the real conversations hook, as the Code tab wires them. */
+  async function renderBoth(options: {
+    threadsStore: ReturnType<typeof createPullRequestReviewThreadsStore>
+    send: (input: PullRequestSubmitReviewInput) => Promise<PullRequestSubmitReviewResponse>
+  }): Promise<void> {
+    const store = createPullRequestReviewStore()
+    const detailStore = { getState: () => ({ reread: async () => undefined }) }
+    function Both(): null {
+      const threads = usePullRequestReviewThreads(REF, { store: options.threadsStore })
+      const review = usePullRequestReview(REF, {
+        headSha: HEAD,
+        threads,
+        store,
+        send: options.send,
+        threadsStore: options.threadsStore,
+        detailStore
+      })
+      useEffect(() => {
+        latest = review
+        threadsLatest = threads
+      })
+      return null
+    }
+    await act(async () => root.render(<Both />))
+  }
+
+  it('shows the conversations read after the review, not an older refresh landing later', async () => {
+    const reads: Array<(response: PullRequestReviewThreadsResponse) => void> = []
+    const threadsStore = createPullRequestReviewThreadsStore(() => ({
+      getPullRequestReviewThreads: () => new Promise((resolve) => reads.push(resolve))
+    }))
+    await renderBoth({ threadsStore, send: async () => ({ ok: true, state: 'COMMENTED' }) })
+    await act(async () => reads[0]!(threadsAnswer([thread('T1')])))
+    // A refresh that started before the review.
+    act(() => void threadsStore.getState().refresh(REF))
+    comment(3, 'New')
+    await act(async () => {
+      await latest?.submit('COMMENT')
+    })
+    expect(reads).toHaveLength(3)
+    await act(async () => reads[2]!(threadsAnswer([thread('T1'), thread('T2')])))
+    await act(async () => reads[1]!(threadsAnswer([thread('T1')])))
+    expect(threadsLatest?.threads.map((entry) => entry.id)).toEqual(['T1', 'T2'])
+    expect(latest?.comments).toEqual([])
+  })
+
+  it('turns the conversations and the review read-only together when the token cannot write', async () => {
+    const sent: PullRequestSubmitReviewInput[] = []
+    const threadsStore = createPullRequestReviewThreadsStore(() => ({
+      getPullRequestReviewThreads: async () => threadsAnswer([thread('T1')])
+    }))
+    await renderBoth({
+      threadsStore,
+      send: async (input) => {
+        sent.push(input)
+        return {
+          ok: false,
+          error: { kind: 'forbidden', message: 'GitHub did not let this token.' }
+        }
+      }
+    })
+    act(() => latest?.setBody('LGTM?'))
+    await act(async () => {
+      await latest?.submit('APPROVE')
+    })
+    expect(threadsLatest?.readOnlyReason).toBe(REVIEW_THREADS_READ_ONLY_MESSAGE)
+    expect(latest?.commentDisabledReason).toBe(REVIEW_THREADS_READ_ONLY_MESSAGE)
+    expect(latest?.body).toBe('LGTM?')
+    await act(async () => {
+      await latest?.submit('COMMENT')
+    })
+    expect(sent).toHaveLength(1)
+    await expect(threadsLatest?.reply('T1', 'x')).resolves.toEqual({
+      ok: false,
+      message: REVIEW_THREADS_READ_ONLY_MESSAGE
+    })
+  })
+
+  it('keeps the draft in memory: nothing is saved, and the bridge is only asked to send', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const calls: string[] = []
+    vi.stubGlobal(
+      'desktopBridge',
+      new Proxy(
+        {},
+        {
+          get: (_target, name) => () => {
+            calls.push(String(name))
+            return Promise.resolve({ ok: true, state: 'COMMENTED' })
+          }
+        }
+      )
+    )
+    const store = createPullRequestReviewStore()
+    const reread = { getState: () => ({ reread: async () => undefined }) }
+    function WindowBridge(): null {
+      const review = usePullRequestReview(REF, {
+        headSha: HEAD,
+        threads: { readOnlyReason: null, markReadOnly: () => undefined },
+        store,
+        threadsStore: reread,
+        detailStore: reread
+      })
+      useEffect(() => {
+        latest = review
+      })
+      return null
+    }
+    await act(async () => root.render(<WindowBridge />))
+    comment(3, 'Draft')
+    act(() => latest?.setText(REVIEW_COMPOSER_BOX, 'Typing'))
+    act(() => latest?.setBody('Summary draft'))
+    expect(calls).toEqual([])
+    await act(async () => {
+      await latest?.submit('COMMENT')
+    })
+    expect(calls).toEqual(['submitPullRequestReview'])
+    expect(setItem).not.toHaveBeenCalled()
   })
 })
