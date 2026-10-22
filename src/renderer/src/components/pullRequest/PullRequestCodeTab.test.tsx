@@ -533,6 +533,26 @@ describe('PullRequestCodeTabView review threads', () => {
     expect(version('b.ts')).not.toBe(beforeFold)
   })
 
+  it('gives every file a new version when the diff moves to a new head', async () => {
+    const files = [threeLines('a.ts'), threeLines('b.ts')]
+    await render({ diff: diff(files), threads: threadsState([]) })
+    const before = { a: version('a.ts'), b: version('b.ts') }
+    await render({ diff: diff(files, { headSha: 'c'.repeat(40) }), threads: threadsState([]) })
+    expect(version('a.ts')).not.toBe(before.a)
+    expect(version('b.ts')).not.toBe(before.b)
+  })
+
+  it('gives a file a new version when a thread moves to another line', async () => {
+    const files = diff([threeLines('a.ts')])
+    await render({ diff: files, threads: threadsState([reviewThread('T1', { line: 2 })]) })
+    const before = version('a.ts')
+    await render({ diff: files, threads: threadsState([reviewThread('T1', { line: 3 })]) })
+    expect(version('a.ts')).not.toBe(before)
+    expect(
+      container.querySelector('[data-annotation="additions:3"] [data-review-thread="T1"]')
+    ).not.toBeNull()
+  })
+
   it('replies and resolves from a card under the line', async () => {
     const threads = threadsState([reviewThread('T1')])
     await render({ diff: diff([threeLines('a.ts')]), threads })

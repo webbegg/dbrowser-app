@@ -66,7 +66,7 @@ import { PullRequestDiffStat } from './pullRequestPresentation'
 import { PullRequestReviewThreadCard } from './PullRequestReviewThreadCard'
 import {
   placeReviewThreads,
-  reviewThreadsVersion,
+  reviewItemVersion,
   type ReviewThreadAnnotation,
   type ReviewThreadGroup
 } from './pullRequestReviewThreads.logic'
@@ -398,39 +398,24 @@ function DiffBody({
     []
   )
 
-  // What a file's conversations show is the costly part of its version, and none of it moves
-  // when the file is folded, so it is hashed apart from the fold.
-  const threadVersions = useMemo(
-    () =>
-      new Map(
-        files.map((file) => [
-          file.id,
-          reviewThreadsVersion(
-            (placed.annotations.get(file.id) ?? NO_ANNOTATIONS).flatMap(
-              (annotation) => annotation.metadata.threads
-            )
-          )
-        ])
-      ),
-    [files, placed]
-  )
-
-  // One item per file, its review threads as annotations. The viewer redraws an item only when
-  // its version changes, so the fold and the threads are both part of it.
+  // One item per file, its review threads as annotations. The viewer redraws a reused item only
+  // when its version changes (ids are paths, the same across heads), so the diff's scope, the
+  // fold and where each thread sits are all part of it.
   const items = useMemo<CodeViewDiffItem<ReviewThreadGroup>[]>(
     () =>
       files.map((file) => {
         const collapsed = isFolded(file)
+        const annotations = placed.annotations.get(file.id) ?? NO_ANNOTATIONS
         return {
           id: file.id,
           type: 'diff' as const,
           fileDiff: file.fileDiff,
-          annotations: placed.annotations.get(file.id) ?? NO_ANNOTATIONS,
+          annotations,
           collapsed,
-          version: (threadVersions.get(file.id) ?? 0) * 2 + (collapsed ? 1 : 0)
+          version: reviewItemVersion(scope, collapsed, annotations)
         }
       }),
-    [files, isFolded, placed, threadVersions]
+    [files, isFolded, placed, scope]
   )
 
   // Stable: the viewer memoizes each header's portal on these callbacks.

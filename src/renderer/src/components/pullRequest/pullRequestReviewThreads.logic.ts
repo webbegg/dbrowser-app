@@ -119,6 +119,11 @@ export function reviewThreadsVersion(threads: ReadonlyArray<PullRequestReviewThr
     JSON.stringify(
       threads.map((thread) => [
         thread.id,
+        thread.path,
+        thread.side,
+        thread.line,
+        thread.startLine,
+        thread.originalLine,
         thread.isResolved,
         thread.isOutdated,
         thread.viewerCanReply,
@@ -133,6 +138,30 @@ export function reviewThreadsVersion(threads: ReadonlyArray<PullRequestReviewThr
         ])
       ])
     )
+  )
+}
+
+/**
+ * One file item's version: the diff it shows (`scope` names the pull request
+ * and its head), whether it is folded, and where each of its threads sits and
+ * what it shows. The viewer keeps a reused item's old `fileDiff` and
+ * annotations until this changes.
+ */
+export function reviewItemVersion(
+  scope: string,
+  collapsed: boolean,
+  annotations: ReadonlyArray<ReviewThreadAnnotation>
+): number {
+  return fnv1a32(
+    JSON.stringify([
+      scope,
+      collapsed,
+      annotations.map((annotation) => [
+        annotation.side,
+        annotation.lineNumber,
+        reviewThreadsVersion(annotation.metadata.threads)
+      ])
+    ])
   )
 }
 

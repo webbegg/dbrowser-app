@@ -1,12 +1,14 @@
-import type { FileDiffMetadata, Hunk } from '@pierre/diffs'
+import { parsePatchFiles, type FileDiffMetadata, type Hunk } from '@pierre/diffs'
 import { describe, expect, it } from 'vitest'
 
 import type { PullRequestReviewThread } from '@shared/contracts/pullRequestReviewThreads'
 import {
   isLineInFileDiff,
   placeReviewThreads,
+  reviewItemVersion,
   reviewThreadLocation,
-  reviewThreadsVersion
+  reviewThreadsVersion,
+  type ReviewThreadAnnotation
 } from './pullRequestReviewThreads.logic'
 
 function hunk(patch: Partial<Hunk>): Hunk {
@@ -155,5 +157,73 @@ describe('reviewThreadLocation', () => {
     expect(
       reviewThreadLocation(thread({ id: 'a', line: null, originalLine: null, isOutdated: true }))
     ).toBe('src/app.ts (outdated)')
+  })
+})
+
+const MOVE_PATCH = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,4 +1,6 @@
++zero
++half
+ one
+-two
++deux
+ three
+ four
+`
+
+function movedThread(patch: Partial<PullRequestReviewThread> = {}): PullRequestReviewThread {
+  return {
+    id: 'T1',
+    path: 'a.ts',
+    line: 3,
+    startLine: null,
+    originalLine: 3,
+    side: 'right',
+    isResolved: false,
+    isOutdated: false,
+    viewerCanReply: true,
+    viewerCanResolve: true,
+    viewerCanUnresolve: true,
+    comments: [
+      { id: 'c1', author: null, body: 'Hm.', createdAt: '2026-10-20T00:00:00Z', url: null }
+    ],
+    commentCount: 1,
+    ...patch
+  }
+}
+
+describe('a thread that moves to another line or side', () => {
+  const fileDiff = parsePatchFiles(MOVE_PATCH)[0]!.files[0]!
+  const files = [{ id: 'a', path: 'a.ts', fileDiff }]
+  it('places the moved thread at its new line', () => {
+    const before = placeReviewThreads(files, [movedThread({ line: 3 })])
+    const after = placeReviewThreads(files, [movedThread({ line: 4 })])
+    expect(before.annotations.get('a')![0]!.lineNumber).toBe(3)
+    expect(after.annotations.get('a')![0]!.lineNumber).toBe(4)
+  })
+  it('gives a different version so the viewer redraws the annotation (CodeView skips equal versions)', () => {
+    expect(reviewThreadsVersion([movedThread({ line: 4 })])).not.toBe(
+      reviewThreadsVersion([movedThread({ line: 3 })])
+    )
+  })
+  it('gives a different version when a thread moves side', () => {
+    expect(reviewThreadsVersion([movedThread({ side: 'left' })])).not.toBe(
+      reviewThreadsVersion([movedThread({ side: 'right' })])
+    )
+  })
+})
+
+describe('reviewItemVersion', () => {
+  it('changes with the diff on screen, the fold, and where a thread sits', () => {
+    const placedAt = (line: number): ReviewThreadAnnotation[] =>
+      placeReviewThreads(FILES, [thread({ id: 'a', line })]).annotations.get('app')!
+    const base = reviewItemVersion('repo#7:head-1', false, placedAt(12))
+    expect(reviewItemVersion('repo#7:head-1', false, placedAt(12))).toBe(base)
+    expect(reviewItemVersion('repo#7:head-2', false, placedAt(12))).not.toBe(base)
+    expect(reviewItemVersion('repo#7:head-1', true, placedAt(12))).not.toBe(base)
+    expect(reviewItemVersion('repo#7:head-1', false, placedAt(13))).not.toBe(base)
+    expect(reviewItemVersion('repo#7:head-1', false, [])).not.toBe(base)
   })
 })
