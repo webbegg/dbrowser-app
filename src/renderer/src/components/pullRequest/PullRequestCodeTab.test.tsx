@@ -5,24 +5,49 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PullRequestDiff, PullRequestDiffError, PullRequestDiffFile } from '@shared/contracts'
-import { PullRequestCodeTabView } from './PullRequestCodeTab'
+import { PullRequestCodeTab, PullRequestCodeTabView } from './PullRequestCodeTab'
+import type { PullRequestFilesViewedView } from './usePullRequestFilesViewed'
 
 // The real viewer is a virtualized custom element; this stand-in draws each
-// item's header metadata, which is where the Code tab puts its notices.
-vi.mock('../diffs/StyledDiffCodeView', () => ({
-  StyledDiffCodeView: (props: {
-    items: ReadonlyArray<CodeViewItem<undefined>>
-    renderHeaderMetadata?: (item: CodeViewItem<undefined>) => ReactNode
-  }) => (
-    <div data-testid="code-view">
-      {props.items.map((item) => (
-        <div key={item.id} data-file={item.type === 'diff' ? item.fileDiff.name : ''}>
-          {props.renderHeaderMetadata?.(item)}
-        </div>
-      ))}
-    </div>
-  )
+// item's header prefix and metadata, which is where the Code tab puts its
+// controls and notices, and hands its handle over once `viewer.ready` says so.
+const viewer = vi.hoisted(() => ({
+  ready: true,
+  scrollTo: vi.fn(),
+  attach: undefined as undefined | (() => void)
 }))
+
+vi.mock('../diffs/StyledDiffCodeView', async () => {
+  const { useEffect } = await import('react')
+  return {
+    StyledDiffCodeView: (props: {
+      items: ReadonlyArray<CodeViewItem<undefined>>
+      viewerRef?: (handle: unknown) => void
+      renderHeaderPrefix?: (item: CodeViewItem<undefined>) => ReactNode
+      renderHeaderMetadata?: (item: CodeViewItem<undefined>) => ReactNode
+    }) => {
+      const { viewerRef } = props
+      useEffect(() => {
+        viewer.attach = () => viewerRef?.({ scrollTo: viewer.scrollTo })
+        if (viewer.ready) viewer.attach()
+      }, [viewerRef])
+      return (
+        <div data-testid="code-view">
+          {props.items.map((item) => (
+            <div
+              key={item.id}
+              data-file={item.type === 'diff' ? item.fileDiff.name : ''}
+              data-collapsed={String(item.collapsed === true)}
+            >
+              <span data-prefix>{props.renderHeaderPrefix?.(item)}</span>
+              <span data-metadata>{props.renderHeaderMetadata?.(item)}</span>
+            </div>
+          ))}
+        </div>
+      )
+    }
+  }
+})
 
 let root: Root
 let container: HTMLDivElement
@@ -33,6 +58,8 @@ beforeEach(() => {
   document.body.append(container)
   root = createRoot(container)
   window.localStorage.clear()
+  viewer.ready = true
+  viewer.scrollTo.mockClear()
 })
 
 afterEach(async () => {
@@ -83,6 +110,8 @@ async function render(state: {
   diff?: PullRequestDiff | null
   error?: PullRequestDiffError | null
   loading?: boolean
+  number?: number
+  viewed?: PullRequestFilesViewedView
 }): Promise<Handlers> {
   const handlers: Handlers = {
     onRetry: vi.fn<() => void>(),
@@ -96,7 +125,8 @@ async function render(state: {
         error={state.error ?? null}
         loading={state.loading ?? false}
         refreshing={false}
-        number={7}
+        number={state.number ?? 7}
+        {...(state.viewed ? { viewed: state.viewed } : {})}
         pullRequestUrl={URL}
         {...handlers}
       />
@@ -161,7 +191,7 @@ describe('PullRequestCodeTabView', () => {
       ])
     })
     const header = (path: string): Element | null =>
-      container.querySelector(`[data-file="${path}"]`)
+      container.querySelector(`[data-file="${path}"] [data-metadata]`)
     expect(header('src/app.ts')?.textContent).toBe('+5-2')
     expect(header('logo.png')?.textContent).toBe('Binary file not shown.Added')
     expect(header('data.json')?.textContent).toBe(
@@ -208,5 +238,169 @@ describe('PullRequestCodeTabView', () => {
       'src',
       'b.tsMModified'
     ])
+  })
+
+  const treeButton = (label: string): HTMLButtonElement | undefined =>
+    [...container.querySelectorAll('aside li button')].find((row) =>
+      row.textContent?.startsWith(label)
+    ) as HTMLButtonElement | undefined
+
+  it('scrolls to a file picked in the tree before the viewer was ready once it is', async () => {
+    viewer.ready = false
+    await render({ diff: diff([file({ path: 'a.ts' }), file({ path: 'b.ts' })]) })
+    await click(button('Show file tree'))
+    await click(treeButton('b.ts'))
+    expect(viewer.scrollTo).not.toHaveBeenCalled()
+    expect(treeButton('b.ts')?.getAttribute('aria-current')).toBe('true')
+
+    await act(async () => viewer.attach?.())
+    expect(viewer.scrollTo).toHaveBeenCalledTimes(1)
+    expect(viewer.scrollTo).toHaveBeenCalledWith({ type: 'item', id: 'b.ts', align: 'start' })
+    // Only once: the viewer handing itself over again does not scroll back.
+    await act(async () => viewer.attach?.())
+    expect(viewer.scrollTo).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens a folded file and scrolls to it when it is picked in the tree', async () => {
+    await render({ diff: diff([file({ path: 'a.ts' }), file({ path: 'b.ts' })]) })
+    await click(container.querySelector('[data-file="b.ts"] [aria-label="Collapse diff"]'))
+    expect(container.querySelector('[data-file="b.ts"]')?.getAttribute('data-collapsed')).toBe(
+      'true'
+    )
+    await click(button('Show file tree'))
+    await click(treeButton('b.ts'))
+    expect(container.querySelector('[data-file="b.ts"]')?.getAttribute('data-collapsed')).toBe(
+      'false'
+    )
+    expect(viewer.scrollTo).toHaveBeenCalledWith({ type: 'item', id: 'b.ts', align: 'start' })
+  })
+
+  it('starts each pull request with its own folds and selection', async () => {
+    const shared = [file({ path: 'src/a.ts' }), file({ path: 'src/b.ts' })]
+    await render({ diff: diff(shared) })
+    await click(container.querySelector('[data-file="src/a.ts"] [aria-label="Collapse diff"]'))
+    await click(button('Show file tree'))
+    await click(treeButton('b.ts'))
+    await click(treeButton('src'))
+    expect(treeButton('b.ts')).toBeUndefined()
+
+    // Another pull request whose diff is already cached shows at once, with none of that.
+    await render({ diff: diff(shared, { number: 8 }), number: 8 })
+    expect(container.querySelector('[data-file="src/a.ts"]')?.getAttribute('data-collapsed')).toBe(
+      'false'
+    )
+    expect(treeButton('b.ts')?.getAttribute('aria-current')).toBeNull()
+  })
+})
+
+/** A viewed-files state as the hook would hand it over. */
+function viewedState(
+  viewed: ReadonlyArray<string>,
+  patch: Partial<PullRequestFilesViewedView> = {}
+): PullRequestFilesViewedView & { setViewed: ReturnType<typeof vi.fn> } {
+  const marks = new Set(viewed)
+  return {
+    isViewed: (path) => marks.has(path),
+    isStale: () => false,
+    setViewed: vi.fn(),
+    viewedCount: marks.size,
+    disabledReason: null,
+    error: null,
+    refresh: () => undefined,
+    ...patch
+  } as PullRequestFilesViewedView & { setViewed: ReturnType<typeof vi.fn> }
+}
+
+describe('PullRequestCodeTabView viewed files', () => {
+  const collapsed = (path: string): string | null | undefined =>
+    container.querySelector(`[data-file="${path}"]`)?.getAttribute('data-collapsed')
+  const checkbox = (path: string): HTMLElement | null =>
+    container.querySelector(`[data-file="${path}"] [role="checkbox"]`)
+
+  it('folds viewed files by default, ticks them, and counts them in the toolbar', async () => {
+    await render({
+      diff: diff([file({ path: 'a.ts' }), file({ path: 'b.ts' })]),
+      viewed: viewedState(['a.ts'])
+    })
+    expect(collapsed('a.ts')).toBe('true')
+    expect(collapsed('b.ts')).toBe('false')
+    expect(checkbox('a.ts')?.getAttribute('aria-checked')).toBe('true')
+    expect(checkbox('b.ts')?.getAttribute('aria-checked')).toBe('false')
+    expect(container.textContent).toContain('1 of 2 viewed')
+  })
+
+  it('marks a file viewed from its header', async () => {
+    const viewed = viewedState([])
+    await render({ diff: diff([file({ path: 'a.ts' })]), viewed })
+    await click(checkbox('a.ts'))
+    expect(viewed.setViewed).toHaveBeenCalledWith('a.ts', true)
+  })
+
+  it('keeps a viewed file open once the reader opens it', async () => {
+    await render({ diff: diff([file({ path: 'a.ts' })]), viewed: viewedState(['a.ts']) })
+    await click(container.querySelector('[data-file="a.ts"] [aria-label="Expand diff"]'))
+    expect(collapsed('a.ts')).toBe('false')
+  })
+
+  it('says when a viewed file changed since', async () => {
+    await render({
+      diff: diff([file({ path: 'a.ts' })]),
+      viewed: viewedState([], { isStale: (path) => path === 'a.ts' })
+    })
+    expect(container.querySelector('[data-file="a.ts"] [data-viewed-stale]')?.textContent).toBe(
+      'Changed since viewed'
+    )
+    expect(collapsed('a.ts')).toBe('false')
+  })
+
+  it('turns the tick off with the reason when files cannot be marked', async () => {
+    const viewed = viewedState([], { disabledReason: 'Read-only access.' })
+    await render({ diff: diff([file({ path: 'a.ts' })]), viewed })
+    const box = checkbox('a.ts')
+    expect(box?.getAttribute('aria-disabled') ?? box?.getAttribute('data-disabled')).not.toBeNull()
+    await click(box)
+    expect(viewed.setViewed).not.toHaveBeenCalled()
+    expect(
+      container
+        .querySelector('[data-file="a.ts"] [data-viewed-disabled]')
+        ?.getAttribute('aria-label')
+    ).toContain('Read-only access.')
+  })
+
+  it('says when the marks could not be read', async () => {
+    await render({
+      diff: diff([file({ path: 'a.ts' })]),
+      viewed: viewedState([], { error: 'Offline.' })
+    })
+    expect(container.textContent).toContain('Offline. Viewed marks may be out of date.')
+  })
+})
+
+describe('PullRequestCodeTab', () => {
+  it('reads the diff again, past main’s cache, when the header’s refresh bumps its token', async () => {
+    const getPullRequestDiff = vi.fn(async (input: { number: number }) => ({
+      ok: true as const,
+      diff: diff([file({ path: 'a.ts' })], { number: input.number }),
+      fetchedAt: '2026-10-21T00:00:00.000Z'
+    }))
+    vi.stubGlobal('desktopBridge', { getPullRequestDiff })
+    const selection = { projectId: 'p1', repository: 'owner/refresh', number: 41 }
+    const tab = (refreshToken: number): React.JSX.Element => (
+      <PullRequestCodeTab
+        selection={selection}
+        pullRequestUrl={URL}
+        refreshToken={refreshToken}
+        onOpenGitHub={async () => undefined}
+        onConnectGitHub={() => undefined}
+      />
+    )
+    await act(async () => root.render(tab(0)))
+    expect(getPullRequestDiff).toHaveBeenCalledTimes(1)
+    expect(getPullRequestDiff).toHaveBeenLastCalledWith(selection)
+    await act(async () => root.render(tab(0)))
+    expect(getPullRequestDiff).toHaveBeenCalledTimes(1)
+    await act(async () => root.render(tab(1)))
+    expect(getPullRequestDiff).toHaveBeenCalledTimes(2)
+    expect(getPullRequestDiff).toHaveBeenLastCalledWith({ ...selection, refresh: true })
   })
 })

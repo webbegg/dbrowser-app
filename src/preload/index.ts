@@ -86,6 +86,10 @@ const bridge: DesktopBridge = {
   openPullRequestUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openPullRequestUrl, url),
   getPullRequestDetail: (input) => ipcRenderer.invoke(IPC_CHANNELS.getPullRequestDetail, input),
   getPullRequestDiff: (input) => ipcRenderer.invoke(IPC_CHANNELS.getPullRequestDiff, input),
+  getPullRequestViewedFiles: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.getPullRequestViewedFiles, input),
+  setPullRequestFilesViewed: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.setPullRequestFilesViewed, input),
   openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
   openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
   // Fire-and-forget: keystrokes and resizes need no reply (see registerIpcHandlers).

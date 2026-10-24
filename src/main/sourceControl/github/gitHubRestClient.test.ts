@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GitHubApiError } from './gitHubGraphQlClient'
-import { GitHubBodyTimeoutError } from './gitHubHttp'
+import { GitHubAbortedError, GitHubBodyTimeoutError } from './gitHubHttp'
 import { slowFetch } from './slowFetch.testing'
 import { createGitHubRateLimit } from './gitHubRateLimit'
 import { createGitHubRestClient, type GitHubRestClient } from './gitHubRestClient'
@@ -57,42 +57,133 @@ describe('createGitHubRestClient timeouts', () => {
       ...(bodyTimeout === undefined ? {} : { bodyTimeout })
     })
 
-  it('reads a body slower than the header timeout while it keeps arriving', async () => {
-    const answer = await read(slowFetch({ chunks: 8, intervalMs: 20 }), {
-      idleMs: 50,
-      totalMs: 2_000
+  describe('on a controlled clock', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
     })
-    expect(answer).toEqual({ body: 'x'.repeat(8 * 1024), truncated: false })
-  })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
 
-  it('fails a body that stalls longer than the idle timeout as a body timeout', async () => {
-    const error = await failure(
-      read(slowFetch({ chunks: 3, intervalMs: 120 }), { idleMs: 40, totalMs: 2_000 })
-    )
-    expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
-    expect(error.kind).toBe('network')
-    expect(error.status).toBe(200)
-  })
+    /** Runs the clock `ms` forward, then hands back how the read ended. */
+    async function after<T>(pending: Promise<T>, ms: number): Promise<T> {
+      const outcome = pending.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error })
+      )
+      await vi.advanceTimersByTimeAsync(ms)
+      const settled = await Promise.race([outcome, Promise.resolve(null)])
+      if (settled === null) throw new Error(`the read had not ended after ${ms} ms`)
+      if ('error' in settled) throw settled.error
+      return settled.value
+    }
 
-  it('fails a body that takes longer than the body total as a body timeout', async () => {
-    const error = await failure(
-      read(slowFetch({ chunks: 40, intervalMs: 10 }), { idleMs: 50, totalMs: 100 })
-    )
-    expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
-  })
+    it('reads a body slower than the header timeout while it keeps arriving', async () => {
+      // 8 chunks 49 ms apart: every wait is under the 50 ms idle limit, the whole is past 60 ms.
+      const answer = await after(
+        read(slowFetch({ chunks: 8, intervalMs: 49 }), { idleMs: 50, totalMs: 2_000 }),
+        1_000
+      )
+      expect(answer).toEqual({ body: 'x'.repeat(8 * 1024), truncated: false })
+    })
 
-  it('still fails headers slower than the header timeout as a network error', async () => {
-    const error = await failure(
-      read(slowFetch({ headerMs: 200, chunks: 1, intervalMs: 0 }), { idleMs: 50, totalMs: 2_000 })
-    )
-    expect(error.kind).toBe('network')
-    expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+    it('fails a body that stalls one tick past the idle timeout as a body timeout', async () => {
+      const error = await failure(
+        after(read(slowFetch({ chunks: 3, intervalMs: 51 }), { idleMs: 50, totalMs: 2_000 }), 1_000)
+      )
+      expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
+      expect(error.kind).toBe('network')
+      expect(error.status).toBe(200)
+    })
+
+    it('fails a body that takes longer than the body total as a body timeout', async () => {
+      const error = await failure(
+        after(read(slowFetch({ chunks: 40, intervalMs: 10 }), { idleMs: 50, totalMs: 100 }), 1_000)
+      )
+      expect(error).toBeInstanceOf(GitHubBodyTimeoutError)
+    })
+
+    it('still fails headers slower than the header timeout as a network error', async () => {
+      const error = await failure(
+        after(
+          read(slowFetch({ headerMs: 61, chunks: 1, intervalMs: 0 }), {
+            idleMs: 50,
+            totalMs: 2_000
+          }),
+          1_000
+        )
+      )
+      expect(error.kind).toBe('network')
+      expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+    })
   })
 
   it('keeps one timeout over the headers and the body when no body timeout is asked', async () => {
     const error = await failure(read(slowFetch({ chunks: 8, intervalMs: 20 })))
     expect(error.kind).toBe('network')
     expect(error).not.toBeInstanceOf(GitHubBodyTimeoutError)
+  })
+})
+
+describe('createGitHubRestClient stop signal', () => {
+  const read = (
+    fetch: typeof globalThis.fetch,
+    signal: AbortSignal,
+    bodyTimeout?: { idleMs: number; totalMs: number }
+  ): Promise<{ body: string; truncated: boolean }> =>
+    createGitHubRestClient({
+      fetch,
+      rateLimit: createGitHubRateLimit({ now: () => NOW }),
+      now: () => NOW,
+      timeoutMs: 5_000
+    }).get(CREDENTIAL, 'repos/acme/web/pulls/7', {
+      accept: DIFF,
+      maxBytes: 1024 * 1024,
+      signal,
+      ...(bodyTimeout === undefined ? {} : { bodyTimeout })
+    })
+
+  it('stops waiting for headers once the signal aborts', async () => {
+    const stop = new AbortController()
+    const pending = failure(
+      read(slowFetch({ headerMs: 5_000, chunks: 1, intervalMs: 0 }), stop.signal)
+    )
+    stop.abort()
+    const error = await pending
+    expect(error).toBeInstanceOf(GitHubAbortedError)
+    expect(error.kind).toBe('network')
+  })
+
+  it.each([
+    ['with', { idleMs: 5_000, totalMs: 10_000 }],
+    ['without', undefined]
+  ])('stops a body mid-read %s body limits', async (_label, bodyTimeout) => {
+    const stop = new AbortController()
+    const fetch = slowFetch({ chunks: 100, intervalMs: 5 })
+    const pending = failure(read(fetch, stop.signal, bodyTimeout))
+    setTimeout(() => stop.abort(), 20)
+    const error = await pending
+    expect(error).toBeInstanceOf(GitHubAbortedError)
+    expect(error.status).toBe(200)
+  })
+
+  it('stops a body that ignores the abort', async () => {
+    const stop = new AbortController()
+    // A stream that never sends and never errors, whatever the signal does.
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) }), {
+        status: 200
+      })
+    const pending = failure(read(fetch, stop.signal))
+    setTimeout(() => stop.abort(), 5)
+    await expect(pending).resolves.toBeInstanceOf(GitHubAbortedError)
+  })
+
+  it('does not send a request whose signal already aborted', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    const error = await failure(read(fetch, AbortSignal.abort()))
+    expect(error).toBeInstanceOf(GitHubAbortedError)
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 

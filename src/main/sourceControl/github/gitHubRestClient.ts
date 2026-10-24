@@ -27,6 +27,8 @@ export interface GitHubRestClient {
       readonly interactive?: boolean
       /** For a large body: the timeout covers the headers, and the body gets these limits. */
       readonly bodyTimeout?: GitHubBodyTimeout
+      /** Stops the read when it aborts, with a `GitHubAbortedError`. */
+      readonly signal?: AbortSignal
     }
   ): Promise<{ readonly body: string; readonly truncated: boolean }>
 }
@@ -44,7 +46,8 @@ export function createGitHubRestClient(options: GitHubTransportOptions): GitHubR
         graphql: false,
         maxBytes: getOptions.maxBytes,
         interactive: getOptions.interactive !== false,
-        ...(getOptions.bodyTimeout === undefined ? {} : { bodyTimeout: getOptions.bodyTimeout })
+        ...(getOptions.bodyTimeout === undefined ? {} : { bodyTimeout: getOptions.bodyTimeout }),
+        ...(getOptions.signal === undefined ? {} : { signal: getOptions.signal })
       })
       return { body: answer.body, truncated: answer.truncated }
     }

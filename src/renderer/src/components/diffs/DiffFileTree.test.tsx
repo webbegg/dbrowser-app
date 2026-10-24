@@ -57,4 +57,33 @@ describe('DiffFileTree', () => {
     expect(labels()).toEqual(['src', 'lib', 'b.tsRRenamed', 'logo.pngMModified'])
     expect(folder?.getAttribute('aria-expanded')).toBe('false')
   })
+
+  it('offers to collapse again once every folder on screen is open, hidden chain links aside', async () => {
+    await act(async () =>
+      root.render(
+        <DiffFileTree
+          ariaLabel="Files"
+          entries={[
+            { path: 'apps/web/src/a.ts', status: 'modified' },
+            { path: 'apps/web/src/b.ts', status: 'modified' }
+          ]}
+          onSelectFile={() => undefined}
+        />
+      )
+    )
+    const toggleAll = (): HTMLButtonElement | null =>
+      container.querySelector('button[aria-label$="all folders"]')
+    expect(toggleAll()?.getAttribute('aria-label')).toBe('Collapse all folders')
+    await act(async () => toggleAll()?.click())
+    expect(labels()).toEqual(['apps/web/src'])
+    expect(toggleAll()?.getAttribute('aria-label')).toBe('Expand all folders')
+
+    // Opening the one folder row by hand leaves nothing folded on screen.
+    const folder = [...container.querySelectorAll('li button')].find(
+      (button) => button.textContent === 'apps/web/src'
+    )
+    await act(async () => (folder as HTMLButtonElement).click())
+    expect(labels()).toEqual(['apps/web/src', 'a.tsMModified', 'b.tsMModified'])
+    expect(toggleAll()?.getAttribute('aria-label')).toBe('Collapse all folders')
+  })
 })

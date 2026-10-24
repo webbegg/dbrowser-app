@@ -138,6 +138,26 @@ describe('createGitHubGraphQlClient', () => {
     expect((await failure(garbled.query(CREDENTIAL, 'q'))).kind).toBe('failed')
   })
 
+  it('keeps the GraphQL error types of a failure, so a caller can tell a refusal apart', async () => {
+    const { client: instance } = client(async () =>
+      reply(200, {
+        data: { f0: null },
+        errors: [
+          { type: 'FORBIDDEN', message: 'Resource not accessible by personal access token' },
+          { message: 'untyped' }
+        ]
+      })
+    )
+    const error = await failure(instance.query(CREDENTIAL, 'mutation { f0: x }'))
+    expect(error.kind).toBe('failed')
+    expect(error.types).toEqual(['FORBIDDEN'])
+    expect(error.message).toBe(
+      'GitHub could not answer: Resource not accessible by personal access token; untyped'
+    )
+    const { client: plain } = client(async () => reply(500, { message: 'boom' }))
+    expect((await failure(plain.query(CREDENTIAL, 'q'))).types).toEqual([])
+  })
+
   it('stops reading an answer larger than a list holds and fails it', async () => {
     let pulled = 0
     const chunk = new TextEncoder().encode(' '.repeat(64 * 1024))

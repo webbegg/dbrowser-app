@@ -168,3 +168,18 @@ export function visibleDiffFileTreeRows(
       : [])
   ])
 }
+
+/** Every folder row's path, nested ones included: what "collapse all" folds. */
+export function diffFileTreeFolderPaths(nodes: ReadonlyArray<DiffFileTreeNode>): string[] {
+  return nodes.flatMap((node) =>
+    node.kind === 'directory' ? [node.path, ...diffFileTreeFolderPaths(node.children)] : []
+  )
+}
+
+/** Whether a folder row on screen is folded; a folded folder hidden under another does not count. */
+export function hasFoldedFolderRow(
+  rows: ReadonlyArray<DiffFileTreeRow>,
+  collapsed: ReadonlySet<string>
+): boolean {
+  return rows.some(({ node }) => node.kind === 'directory' && collapsed.has(node.path))
+}

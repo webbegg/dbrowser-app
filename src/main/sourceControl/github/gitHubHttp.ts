@@ -3,12 +3,13 @@
  * and REST clients: bearer token, API version 2022-11-28, `User-Agent:
  * dbrowser`, a 30 s timeout over the headers and the body (or, for a large
  * body, over the headers alone, with the body watched for stalls and its own
- * deadline), a body read up to a byte cap and no further, the `x-ratelimit-*` headers fed to the rate
+ * deadline), an optional outside signal that stops the request and its body,
+ * a body read up to a byte cap and no further, the `x-ratelimit-*` headers fed to the rate
  * limiter, and every failure turned into a `GitHubApiError` with a kind the
  * page can act on. The token goes into the Authorization header only; no
  * message ever carries it.
  */
-import { classifyGitHubAnswer } from './gitHubApi'
+import { classifyGitHubAnswer, graphQlErrorTypes } from './gitHubApi'
 import type { GitHubCredential } from './gitHubCredentials'
 import { retryAtFromHeaders, type GitHubRateLimit } from './gitHubRateLimit'
 
@@ -21,13 +22,22 @@ export class GitHubApiError extends Error {
   readonly retryAt: number | undefined
   /** The HTTP status GitHub answered with, when it answered. */
   readonly status: number | undefined
+  /** The GraphQL error types GitHub named (`FORBIDDEN`, …); empty otherwise. */
+  readonly types: ReadonlyArray<string>
 
-  constructor(kind: GitHubApiErrorKind, message: string, retryAt?: number, status?: number) {
+  constructor(
+    kind: GitHubApiErrorKind,
+    message: string,
+    retryAt?: number,
+    status?: number,
+    types: ReadonlyArray<string> = []
+  ) {
     super(message)
     this.name = 'GitHubApiError'
     this.kind = kind
     this.retryAt = retryAt
     this.status = status
+    this.types = types
   }
 }
 
@@ -44,6 +54,17 @@ export class GitHubBodyTimeoutError extends GitHubApiError {
       status
     )
     this.name = 'GitHubBodyTimeoutError'
+  }
+}
+
+/**
+ * The caller stopped the read with its `signal` (a deadline over several
+ * requests, say) before GitHub finished answering. A `network` error.
+ */
+export class GitHubAbortedError extends GitHubApiError {
+  constructor(status?: number) {
+    super('network', 'The read stopped before GitHub finished answering.', undefined, status)
+    this.name = 'GitHubAbortedError'
   }
 }
 
@@ -80,6 +101,8 @@ export interface GitHubRequest {
    * `GitHubBodyTimeoutError`. Unset, one timeout covers the headers and the body.
    */
   readonly bodyTimeout?: GitHubBodyTimeout
+  /** Stops the request and its body when it aborts; the read then fails with a `GitHubAbortedError`. */
+  readonly signal?: AbortSignal
 }
 
 export interface GitHubAnswerBody {
@@ -102,6 +125,7 @@ function headersOf(response: Response): Record<string, string> {
 }
 
 class BodyTimedOut extends Error {}
+class ReadAborted extends Error {}
 
 /**
  * Reads a body as UTF-8 up to `maxBytes`, cancelling the rest rather than
@@ -111,26 +135,49 @@ class BodyTimedOut extends Error {}
 async function readCapped(
   response: Response,
   maxBytes: number,
-  limits?: GitHubBodyTimeout
+  limits?: GitHubBodyTimeout,
+  signal?: AbortSignal
 ): Promise<{ text: string; truncated: boolean }> {
   if (response.body === null) return { text: '', truncated: false }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   const deadline = limits === undefined ? 0 : Date.now() + limits.totalMs
   const next = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
-    if (limits === undefined) return reader.read()
+    if (limits === undefined && signal === undefined) return reader.read()
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => undefined)
+      throw new ReadAborted()
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
-    const wait = Math.max(0, Math.min(limits.idleMs, deadline - Date.now()))
-    const expired = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new BodyTimedOut()), wait)
-    })
+    let onAbort: (() => void) | undefined
+    const stops: Array<Promise<never>> = []
+    if (limits !== undefined) {
+      const wait = Math.max(0, Math.min(limits.idleMs, deadline - Date.now()))
+      stops.push(
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new BodyTimedOut()), wait)
+        })
+      )
+    }
+    if (signal !== undefined) {
+      // A body that ignores the abort still stops being waited for.
+      stops.push(
+        new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new ReadAborted())
+          signal.addEventListener('abort', onAbort, { once: true })
+        })
+      )
+    }
     try {
-      return await Promise.race([reader.read(), expired])
+      return await Promise.race([reader.read(), ...stops])
     } catch (cause) {
-      if (cause instanceof BodyTimedOut) await reader.cancel().catch(() => undefined)
+      if (cause instanceof BodyTimedOut || cause instanceof ReadAborted) {
+        await reader.cancel().catch(() => undefined)
+      }
       throw cause
     } finally {
       clearTimeout(timer)
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort)
     }
   }
   let received = 0
@@ -164,11 +211,15 @@ export async function sendGitHubRequest(
     )
   }
 
+  if (request.signal?.aborted) throw new GitHubAbortedError()
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS
   const headersOnly = request.bodyTimeout !== undefined
   const controller = headersOnly ? new AbortController() : null
   const headerTimer =
     controller === null ? undefined : setTimeout(() => controller.abort(), timeoutMs)
+  const ownSignal = controller?.signal ?? AbortSignal.timeout(timeoutMs)
+  const signal =
+    request.signal === undefined ? ownSignal : AbortSignal.any([ownSignal, request.signal])
   let response: Response
   let read: { text: string; truncated: boolean }
   try {
@@ -182,16 +233,21 @@ export async function sendGitHubRequest(
         ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' })
       },
       ...(request.body === undefined ? {} : { body: request.body }),
-      signal: controller?.signal ?? AbortSignal.timeout(timeoutMs)
+      signal
     })
   } catch {
+    if (request.signal?.aborted) throw new GitHubAbortedError()
     throw new GitHubApiError('network', 'Could not reach GitHub. Check your connection.')
   } finally {
     clearTimeout(headerTimer)
   }
   try {
-    read = await readCapped(response, request.maxBytes, request.bodyTimeout)
+    read = await readCapped(response, request.maxBytes, request.bodyTimeout, request.signal)
   } catch (cause) {
+    if (cause instanceof ReadAborted || request.signal?.aborted) {
+      controller?.abort()
+      throw new GitHubAbortedError(response.status)
+    }
     if (cause instanceof BodyTimedOut) {
       controller?.abort()
       throw new GitHubBodyTimeoutError(response.status)
@@ -238,7 +294,8 @@ export async function sendGitHubRequest(
           ? `GitHub could not answer: ${answer.messages.join('; ')}`
           : `GitHub could not answer (HTTP ${response.status}).`,
         undefined,
-        response.status
+        response.status,
+        request.graphql ? graphQlErrorTypes(read.text) : []
       )
   }
   options.rateLimit.recordSuccess(scope)

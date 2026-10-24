@@ -15,7 +15,10 @@
  * `detail` reads one pull request in full, for the detail view, only from the
  * repository the project's remote names, with the same cache and errors.
  * `diff` reads its changes the same way: the unified diff up to a size cap,
- * or GitHub's paged file list when the diff is too large to serve.
+ * or GitHub's paged file list when the diff is too large to serve, all within
+ * one four-minute budget. `viewedFiles` and `setFilesViewed` read and write
+ * the reader's viewed marks, a write only at the head the reader saw and
+ * after the writes sent before it for the same pull request.
  *
  * Background reads (window focus, the interval) may use the cache and do not
  * spend the quota's reserve; everything else is a read the reader asked for.
@@ -31,6 +34,14 @@ import type {
   PullRequestDiffResponse
 } from '@shared/contracts/pullRequestDiff'
 import type { PullRequestListEntry } from '@shared/contracts/pullRequest'
+import {
+  PULL_REQUEST_VIEWED_MAX_PATHS,
+  type PullRequestFileViewed,
+  type PullRequestSetFilesViewedInput,
+  type PullRequestSetFilesViewedResponse,
+  type PullRequestViewedFilesInput,
+  type PullRequestViewedFilesResponse
+} from '@shared/contracts/pullRequestViewed'
 import type {
   PullRequestListError,
   PullRequestListInput,
@@ -41,7 +52,11 @@ import type {
 import type { GitHubViewerCache } from './github/gitHubAuth'
 import type { GitHubCredential, GitHubCredentials } from './github/gitHubCredentials'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
-import { GitHubBodyTimeoutError, type GitHubBodyTimeout } from './github/gitHubHttp'
+import {
+  GitHubAbortedError,
+  GitHubBodyTimeoutError,
+  type GitHubBodyTimeout
+} from './github/gitHubHttp'
 import {
   decodePullRequestDetail,
   pullRequestDetailGraphQlQuery
@@ -59,6 +74,11 @@ import {
   decodePullRequestRefs,
   parseUnifiedDiff
 } from './github/gitHubPullRequestDiff'
+import {
+  buildSetFilesViewedMutation,
+  decodePullRequestFilesViewedPage,
+  pullRequestFilesViewedGraphQlQuery
+} from './github/gitHubPullRequestViewed'
 import type { GitHubRemote } from './github/gitHubRemote'
 import type { GitHubRepositoryResolver } from './github/gitHubRepositoryResolver'
 import type { GitHubRestClient } from './github/gitHubRestClient'
@@ -84,6 +104,16 @@ const FILES_MAX_BYTES = 32 * 1024 * 1024
  * take three minutes in all.
  */
 const LARGE_BODY_TIMEOUT: GitHubBodyTimeout = { idleMs: 30_000, totalMs: 180_000 }
+/**
+ * One diff read in all: the pull request's JSON, the diff and every page of
+ * the file list. Past it the read stops with `DIFF_DEADLINE_MESSAGE` rather
+ * than running on for each page's own limits.
+ */
+const DIFF_READ_BUDGET_MS = 240_000
+/** GitHub lists 3000 files at most; the marks come a hundred a page. */
+const VIEWED_MAX_PAGES = 30
+/** Aliased fields per viewed mutation; a larger request is sent as several documents. */
+const VIEWED_WRITE_BATCH = 50
 /** Diffs are large, so only the latest few are kept, and only while their patches fit the budget. */
 const DIFF_CACHE_ENTRIES = 4
 /** Characters of patches and paths held across cached diffs; an answer larger than this is not kept. */
@@ -98,6 +128,13 @@ export interface PullRequestService {
   detail(input: PullRequestDetailInput): Promise<PullRequestDetailResponse>
   /** One pull request's changes, file by file; `refresh` skips the cache. */
   diff(input: PullRequestDiffInput): Promise<PullRequestDiffResponse>
+  /** Which files the reader marked viewed; `refresh` skips the cache. */
+  viewedFiles(input: PullRequestViewedFilesInput): Promise<PullRequestViewedFilesResponse>
+  /**
+   * Marks or unmarks files as viewed, only at the head the reader saw and only
+   * for files of the pull request. Batched as aliased mutations.
+   */
+  setFilesViewed(input: PullRequestSetFilesViewedInput): Promise<PullRequestSetFilesViewedResponse>
 }
 
 interface WorkspaceRepository {
@@ -111,10 +148,18 @@ const DETAIL_AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to open pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const DIFF_AUTH_REQUIRED_MESSAGE =
   'Connect GitHub to read pull request changes: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+const VIEWED_AUTH_REQUIRED_MESSAGE =
+  'Connect GitHub to mark files as viewed: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+const VIEWED_STALE_MESSAGE =
+  'This pull request changed since its changes were loaded. Refresh to see the new changes.'
+const VIEWED_UNKNOWN_PATH_MESSAGE = 'Some of these files are not part of this pull request.'
+const VIEWED_BATCH_MESSAGE = `Mark between 1 and ${PULL_REQUEST_VIEWED_MAX_PATHS} files at a time.`
 const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project.'
 const TOO_LARGE_MESSAGE = "This pull request's changes are too large to show here."
 const LIST_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. The list reads again once it resets.'
 const READ_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. Try again once it resets.'
+const DIFF_DEADLINE_MESSAGE =
+  'GitHub took too long to send the changes. Try again, or read them on GitHub.'
 
 /** Even a page of the file list went past its cap. */
 class DiffTooLargeError extends Error {}
@@ -127,15 +172,23 @@ class DiffTooLargeError extends Error {}
  * finishing after it neither replaces the refresh as the read in flight nor
  * overwrites the answer the refresh stored.
  */
+interface ReadCache<R> {
+  (key: string, refresh: boolean, read: () => Promise<R>): Promise<R>
+  /** Drops the answer for `key`; a read already running for it no longer stores its answer. */
+  forget(key: string): void
+}
+
 function createReadCache<R extends { readonly ok: boolean }>(options: {
   readonly now: () => number
   readonly ttlMs: number
   readonly maxEntries?: number
   readonly maxWeight?: number
   readonly weigh?: (response: R) => number
-}): (key: string, refresh: boolean, read: () => Promise<R>) => Promise<R> {
+}): ReadCache<R> {
   const held = new Map<string, { response: R; at: number; sequence: number; weight: number }>()
   const inFlight = new Map<string, Promise<R>>()
+  /** Reads started at or before a `forget` answer from before it, so they are not stored. */
+  const forgotten = new Map<string, number>()
   const maxEntries = options.maxEntries ?? Number.POSITIVE_INFINITY
   const maxWeight = options.maxWeight ?? Number.POSITIVE_INFINITY
   let started = 0
@@ -146,7 +199,7 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
     total -= entry.weight
     held.delete(key)
   }
-  return (key, refresh, read) => {
+  const cached = (key: string, refresh: boolean, read: () => Promise<R>): Promise<R> => {
     const entry = held.get(key)
     if (!refresh && entry !== undefined && options.now() - entry.at < options.ttlMs) {
       return Promise.resolve(entry.response)
@@ -156,7 +209,11 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
     const sequence = ++started
     const run = read().then((response) => {
       // An answer stored by a read that started later is newer than this one.
-      if (response.ok && sequence >= (held.get(key)?.sequence ?? 0)) {
+      if (
+        response.ok &&
+        sequence >= (held.get(key)?.sequence ?? 0) &&
+        sequence > (forgotten.get(key) ?? 0)
+      ) {
         for (const [cachedKey, cached] of held) {
           if (options.now() - cached.at >= options.ttlMs) drop(cachedKey)
         }
@@ -181,6 +238,13 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
     void run.then(settle, settle)
     return run
   }
+  return Object.assign(cached, {
+    forget: (key: string): void => {
+      drop(key)
+      inFlight.delete(key)
+      forgotten.set(key, started)
+    }
+  })
 }
 
 /** The characters a diff answer holds in its patches and paths, close to its bytes in memory for ASCII. */
@@ -257,6 +321,17 @@ function errorResponse(
   return { ok: false, error: { kind: 'failed', message: fallback } }
 }
 
+/** GitHub refused a write the token may not make: FORBIDDEN, a plain 403, or its wording for both. */
+function isForbidden(cause: unknown): boolean {
+  return (
+    cause instanceof GitHubApiError &&
+    cause.kind === 'failed' &&
+    (cause.status === 403 ||
+      cause.types.includes('FORBIDDEN') ||
+      /resource not accessible/iu.test(cause.message))
+  )
+}
+
 function toEntry(
   item: GitHubPullRequestSearchItem,
   project: Project,
@@ -303,6 +378,8 @@ export function createPullRequestService(options: {
   readonly cacheTtlMs?: number
   /** The diff cache's budget in characters of patches and paths. */
   readonly diffCacheMaxBytes?: number
+  /** How long one diff read may take across all its requests. */
+  readonly diffReadBudgetMs?: number
 }): PullRequestService {
   const now = options.now ?? Date.now
   const ttlMs = options.cacheTtlMs ?? CACHE_TTL_MS
@@ -550,7 +627,8 @@ export function createPullRequestService(options: {
   /** GitHub's paged file list, a hundred files a page, up to its 3000-file limit or the byte budget. */
   const readFiles = async (
     credential: GitHubCredential,
-    path: string
+    path: string,
+    signal: AbortSignal
   ): Promise<{ files: PullRequestDiffFile[]; complete: boolean }> => {
     const files: PullRequestDiffFile[] = []
     let bytes = 0
@@ -558,7 +636,12 @@ export function createPullRequestService(options: {
       const answer = await options.rest.get(
         credential,
         `${path}/files?per_page=${FILES_PAGE_SIZE}&page=${page}`,
-        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES, bodyTimeout: LARGE_BODY_TIMEOUT }
+        {
+          accept: JSON_ACCEPT,
+          maxBytes: FILES_PAGE_MAX_BYTES,
+          bodyTimeout: LARGE_BODY_TIMEOUT,
+          signal
+        }
       )
       // A page cut at the cap is a JSON prefix: nothing of it can be read.
       if (answer.truncated) throw new DiffTooLargeError()
@@ -598,12 +681,20 @@ export function createPullRequestService(options: {
     }
     const path = `repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.name)}/pulls/${input.number}`
     return cachedDiff(readKey(credential, input, remote), input.refresh === true, async () => {
+      // One stop for every request of this read; the transport ends whichever is running.
+      const deadline = new AbortController()
+      const timer = setTimeout(
+        () => deadline.abort(),
+        options.diffReadBudgetMs ?? DIFF_READ_BUDGET_MS
+      )
+      const signal = deadline.signal
       try {
         const refs = decodePullRequestRefs(
           (
             await options.rest.get(credential, path, {
               accept: JSON_ACCEPT,
-              maxBytes: REFS_MAX_BYTES
+              maxBytes: REFS_MAX_BYTES,
+              signal
             })
           ).body
         )
@@ -615,7 +706,8 @@ export function createPullRequestService(options: {
           const answer = await options.rest.get(credential, path, {
             accept: DIFF_ACCEPT,
             maxBytes: DIFF_MAX_BYTES,
-            bodyTimeout: LARGE_BODY_TIMEOUT
+            bodyTimeout: LARGE_BODY_TIMEOUT,
+            signal
           })
           // A diff cut at the cap ends mid-file; the file list serves whole files instead.
           if (!answer.truncated) files = parseUnifiedDiff(answer.body)
@@ -635,7 +727,7 @@ export function createPullRequestService(options: {
         if (files === null) {
           source = 'files'
           try {
-            ;({ files, complete } = await readFiles(credential, path))
+            ;({ files, complete } = await readFiles(credential, path, signal))
           } catch (cause) {
             // A file list failing too reports the diff's refusal, the one that explains the page.
             if (refusal !== null && cause instanceof GitHubApiError && cause.kind === 'failed') {
@@ -665,6 +757,9 @@ export function createPullRequestService(options: {
           fetchedAt: new Date(now()).toISOString()
         }
       } catch (cause) {
+        if (cause instanceof GitHubAbortedError && signal.aborted) {
+          return { ok: false, error: { kind: 'network', message: DIFF_DEADLINE_MESSAGE } }
+        }
         if (cause instanceof DiffTooLargeError) {
           return { ok: false, error: { kind: 'too_large', message: TOO_LARGE_MESSAGE } }
         }
@@ -680,9 +775,186 @@ export function createPullRequestService(options: {
           'Pull request diff failed.',
           READ_RATE_LIMITED_MESSAGE
         )
+      } finally {
+        clearTimeout(timer)
       }
     })
   }
 
-  return { list, detail, diff }
+  const cachedViewed = createReadCache<PullRequestViewedFilesResponse>({ now, ttlMs })
+
+  /** Every page of the reader's marks, up to GitHub's 3000 files. */
+  const readViewed = async (
+    credential: GitHubCredential,
+    input: PullRequestViewedFilesInput,
+    remote: GitHubRemote
+  ): Promise<PullRequestViewedFilesResponse> => {
+    try {
+      const files: PullRequestFileViewed[] = []
+      const seen = new Set<string>()
+      let first: { nodeId: string; headSha: string } | null = null
+      let after: string | null = null
+      let truncated = false
+      for (let page = 1; ; page += 1) {
+        const body = await options.client.query(
+          credential,
+          pullRequestFilesViewedGraphQlQuery(),
+          { owner: remote.owner, name: remote.name, number: input.number, after },
+          { interactive: true }
+        )
+        const decoded = decodePullRequestFilesViewedPage(body)
+        if (decoded === null) return notFoundIn(remote, input.number)
+        first ??= { nodeId: decoded.nodeId, headSha: decoded.headSha }
+        files.push(...decoded.files)
+        const next = decoded.nextCursor
+        if (next === null) break
+        // A cursor handed back twice would page forever.
+        if (seen.has(next) || page >= VIEWED_MAX_PAGES) {
+          truncated = true
+          break
+        }
+        seen.add(next)
+        after = next
+      }
+      return {
+        ok: true,
+        viewed: {
+          projectId: input.projectId,
+          repository: remote.repository,
+          number: input.number,
+          nodeId: first.nodeId,
+          headSha: first.headSha,
+          files,
+          truncated
+        },
+        fetchedAt: new Date(now()).toISOString()
+      }
+    } catch (cause) {
+      if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
+        options.credentials.invalidate()
+      }
+      if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
+        return notFoundIn(remote, input.number)
+      }
+      return errorResponse(
+        cause,
+        'Could not read which files are viewed.',
+        'Pull request viewed files failed.',
+        READ_RATE_LIMITED_MESSAGE
+      )
+    }
+  }
+
+  const viewedFiles = async (
+    input: PullRequestViewedFilesInput
+  ): Promise<PullRequestViewedFilesResponse> => {
+    const remote = await projectRemote(input)
+    if (remote === null) {
+      return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
+    }
+    const credential = await options.credentials.get()
+    if (credential === null) {
+      return { ok: false, error: { kind: 'auth_required', message: VIEWED_AUTH_REQUIRED_MESSAGE } }
+    }
+    return cachedViewed(readKey(credential, input, remote), input.refresh === true, () =>
+      readViewed(credential, input, remote)
+    )
+  }
+
+  const writeFilesViewed = async (
+    input: PullRequestSetFilesViewedInput
+  ): Promise<PullRequestSetFilesViewedResponse> => {
+    const target: PullRequestViewedFilesInput = {
+      projectId: input.projectId,
+      repository: input.repository,
+      number: input.number
+    }
+    const remote = await projectRemote(target)
+    if (remote === null) {
+      return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
+    }
+    if (input.paths.length === 0 || input.paths.length > PULL_REQUEST_VIEWED_MAX_PATHS) {
+      return { ok: false, error: { kind: 'failed', message: VIEWED_BATCH_MESSAGE } }
+    }
+    const credential = await options.credentials.get()
+    if (credential === null) {
+      return { ok: false, error: { kind: 'auth_required', message: VIEWED_AUTH_REQUIRED_MESSAGE } }
+    }
+    const key = readKey(credential, target, remote)
+    const read = (): Promise<PullRequestViewedFilesResponse> =>
+      readViewed(credential, target, remote)
+    // The cached head may be older than the one on screen, so a mismatch is checked past the cache.
+    let current = await cachedViewed(key, false, read)
+    if (current.ok && current.viewed.headSha !== input.headSha) {
+      current = await cachedViewed(key, true, read)
+    }
+    if (!current.ok) return current
+    // A mark is about the code the reader saw; GitHub would put it on whatever the head is now.
+    if (current.viewed.headSha !== input.headSha) {
+      return { ok: false, error: { kind: 'stale', message: VIEWED_STALE_MESSAGE } }
+    }
+    if (!current.viewed.truncated) {
+      const known = new Set(current.viewed.files.map((file) => file.path))
+      if (input.paths.some((path) => !known.has(path))) {
+        return { ok: false, error: { kind: 'failed', message: VIEWED_UNKNOWN_PATH_MESSAGE } }
+      }
+    }
+    try {
+      for (let start = 0; start < input.paths.length; start += VIEWED_WRITE_BATCH) {
+        const mutation = buildSetFilesViewedMutation(
+          current.viewed.nodeId,
+          input.paths.slice(start, start + VIEWED_WRITE_BATCH),
+          input.viewed
+        )
+        await options.client.query(credential, mutation.query, mutation.variables, {
+          interactive: true
+        })
+      }
+      return { ok: true }
+    } catch (cause) {
+      if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
+        options.credentials.invalidate()
+      }
+      if (isForbidden(cause)) {
+        return {
+          ok: false,
+          error: {
+            kind: 'forbidden',
+            message: `GitHub did not let this token mark files as viewed in ${remote.repository}. Marking files needs a token that can write to pull requests.`
+          }
+        }
+      }
+      if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
+        return notFoundIn(remote, input.number)
+      }
+      return errorResponse(
+        cause,
+        'Could not update which files are viewed.',
+        'Pull request viewed files update failed.',
+        READ_RATE_LIMITED_MESSAGE
+      )
+    } finally {
+      // Even a batch that failed part way may have marked some files.
+      cachedViewed.forget(key)
+    }
+  }
+
+  // The last write queued per pull request. A mark and an unmark of one file sent together would
+  // otherwise reach GitHub in no particular order; each waits for the one sent before it.
+  const viewedWrites = new Map<string, Promise<unknown>>()
+  const setFilesViewed = (
+    input: PullRequestSetFilesViewedInput
+  ): Promise<PullRequestSetFilesViewedResponse> => {
+    const key = JSON.stringify([input.projectId, input.repository.toLowerCase(), input.number])
+    const previous = viewedWrites.get(key) ?? Promise.resolve()
+    const written = previous.then(() => writeFilesViewed(input))
+    const settled = written.catch(() => undefined)
+    viewedWrites.set(key, settled)
+    void settled.then(() => {
+      if (viewedWrites.get(key) === settled) viewedWrites.delete(key)
+    })
+    return written
+  }
+
+  return { list, detail, diff, viewedFiles, setFilesViewed }
 }

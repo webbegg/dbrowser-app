@@ -103,6 +103,43 @@ function importedPaths(
   return imported
 }
 
+/** A binary min-heap of indexes, so the lowest ready path is taken in log time. */
+function createIndexHeap(): { push(index: number): void; pop(): number | undefined } {
+  const heap: number[] = []
+  return {
+    push(index) {
+      heap.push(index)
+      let child = heap.length - 1
+      while (child > 0) {
+        const parent = (child - 1) >> 1
+        if (heap[parent]! <= heap[child]!) break
+        ;[heap[parent], heap[child]] = [heap[child]!, heap[parent]!]
+        child = parent
+      }
+    },
+    pop() {
+      if (heap.length === 0) return undefined
+      const top = heap[0]!
+      const last = heap.pop()!
+      if (heap.length > 0) {
+        heap[0] = last
+        let parent = 0
+        for (;;) {
+          const left = parent * 2 + 1
+          const right = left + 1
+          let lowest = parent
+          if (left < heap.length && heap[left]! < heap[lowest]!) lowest = left
+          if (right < heap.length && heap[right]! < heap[lowest]!) lowest = right
+          if (lowest === parent) break
+          ;[heap[parent], heap[lowest]] = [heap[lowest]!, heap[parent]!]
+          parent = lowest
+        }
+      }
+      return top
+    }
+  }
+}
+
 /**
  * Source files with what they import ahead of what imports them.
  *
@@ -110,22 +147,49 @@ function importedPaths(
  * change always reads the same way and files of one directory stay together. A cycle leaves nothing
  * ready: the lowest path still standing is taken anyway, which is the alphabetical order the tier
  * would have had without a graph.
+ *
+ * Each path's imports are read once: a path waits on a count of the imports still standing, the
+ * ready ones sit in a heap by their alphabetical rank, and a cursor over that order finds the lowest
+ * path left when a cycle stops the heap. O((files + imports) log files), where scanning every
+ * remaining path for every step was quadratic in the files on the render thread.
  */
-function orderByImports(
+export function orderByImports(
   paths: ReadonlyArray<string>,
   imports: ReadonlyMap<string, ReadonlySet<string>>
 ): Array<string> {
-  const remaining = new Set(paths)
+  const sorted = [...new Set(paths)].sort((left, right) => left.localeCompare(right))
+  const rank = new Map(sorted.map((path, index) => [path, index]))
+  const waiting = new Array<number>(sorted.length).fill(0)
+  const importers: number[][] = sorted.map(() => [])
+  sorted.forEach((path, index) => {
+    for (const dependency of imports.get(path) ?? []) {
+      const target = rank.get(dependency)
+      // An import of a path outside the set is already met, as is one of the path itself.
+      if (target === undefined || target === index) continue
+      waiting[index]! += 1
+      importers[target]!.push(index)
+    }
+  })
+  const ready = createIndexHeap()
+  waiting.forEach((count, index) => {
+    if (count === 0) ready.push(index)
+  })
+  const taken = new Array<boolean>(sorted.length).fill(false)
   const ordered: Array<string> = []
-  const sorted = [...paths].sort((left, right) => left.localeCompare(right))
-  while (remaining.size > 0) {
-    const candidates = sorted.filter((path) => remaining.has(path))
-    const next =
-      candidates.find((path) =>
-        [...(imports.get(path) ?? [])].every((dependency) => !remaining.has(dependency))
-      ) ?? candidates[0]!
-    remaining.delete(next)
-    ordered.push(next)
+  let lowest = 0
+  while (ordered.length < sorted.length) {
+    let next = ready.pop()
+    if (next === undefined) {
+      while (taken[lowest]) lowest += 1
+      next = lowest
+    }
+    if (taken[next]) continue
+    taken[next] = true
+    ordered.push(sorted[next]!)
+    for (const importer of importers[next]!) {
+      waiting[importer]! -= 1
+      if (waiting[importer] === 0 && !taken[importer]) ready.push(importer)
+    }
   }
   return ordered
 }

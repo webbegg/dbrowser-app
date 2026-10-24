@@ -3,7 +3,8 @@
  * The one styled adapter around the `@pierre/diffs` viewer: the app's
  * stylesheet inside its shadow root, the item metrics its virtualizer places
  * rows by (they must match the stylesheet), and the worker pool it
- * highlights in. Every diff surface renders through this component.
+ * highlights in, with the window's own JavaScript engine for whatever it
+ * highlights without the pool. Every diff surface renders through this component.
  */
 import {
   CodeView,
@@ -15,6 +16,7 @@ import {
 import type { Ref } from 'react'
 
 import { DIFF_SURFACE_THEME_UNSAFE_CSS } from '../../lib/diffRendering'
+import { WINDOW_HIGHLIGHTER } from '../../lib/syntaxHighlighting'
 import { DiffWorkerPoolProvider } from './DiffWorkerPoolProvider'
 
 /** The app's diff stylesheet, shared by single-file renderers so their separators match. */
@@ -202,7 +204,7 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
 
 export type StyledDiffCodeViewOptions<LAnnotation> = Omit<
   NonNullable<CodeViewProps<LAnnotation, undefined>['options']>,
-  'unsafeCSS' | 'itemMetrics' | 'layout'
+  'unsafeCSS' | 'itemMetrics' | 'layout' | 'preferredHighlighter'
 >
 
 type StyledDiffCodeViewProps<LAnnotation> = (
@@ -240,6 +242,8 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
         }
         options={{
           ...options,
+          // Used whenever the pool is not: the window's CSP refuses WASM.
+          preferredHighlighter: WINDOW_HIGHLIGHTER,
           unsafeCSS: unsafeCSSExtra
             ? `${DIFF_VIEW_UNSAFE_CSS}\n${unsafeCSSExtra}`
             : DIFF_VIEW_UNSAFE_CSS,

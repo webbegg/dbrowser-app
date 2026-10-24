@@ -2,7 +2,7 @@
 import type { FileDiffMetadata } from '@pierre/diffs'
 import { describe, expect, it } from 'vitest'
 
-import { orderDiffFiles } from './pullRequestFileOrder.logic'
+import { orderByImports, orderDiffFiles } from './pullRequestFileOrder.logic'
 
 /** Only the path and the patch's own lines matter here; the viewer fills the rest in. */
 function file(name: string, additionLines: ReadonlyArray<string> = []): FileDiffMetadata {
@@ -161,5 +161,103 @@ describe('orderDiffFiles', () => {
       file('yarn.lock')
     ]
     expect(order(files)).toEqual(order(files.toReversed()))
+  })
+})
+
+/** The first, quadratic form of `orderByImports`, kept as the reference the fast one must match. */
+function referenceOrderByImports(
+  paths: ReadonlyArray<string>,
+  imports: ReadonlyMap<string, ReadonlySet<string>>
+): Array<string> {
+  const remaining = new Set(paths)
+  const ordered: Array<string> = []
+  const sorted = [...paths].sort((left, right) => left.localeCompare(right))
+  while (remaining.size > 0) {
+    const candidates = sorted.filter((path) => remaining.has(path))
+    const next =
+      candidates.find((path) =>
+        [...(imports.get(path) ?? [])].every((dependency) => !remaining.has(dependency))
+      ) ?? candidates[0]!
+    remaining.delete(next)
+    ordered.push(next)
+  }
+  return ordered
+}
+
+/** A small deterministic generator, so a failing graph can be replayed. */
+function random(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+    return state / 2_147_483_648
+  }
+}
+
+describe('orderByImports', () => {
+  it('matches the reference order on random graphs, cycles and missing paths included', () => {
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const next = random(seed)
+      const size = 1 + Math.floor(next() * 40)
+      const paths = Array.from(
+        { length: size },
+        (_, index) => `src/${(index * 7919) % 97}-${index}.ts`
+      )
+      const imports = new Map<string, ReadonlySet<string>>()
+      for (const path of paths) {
+        const targets = new Set<string>()
+        const count = Math.floor(next() * 4)
+        for (let edge = 0; edge < count; edge += 1) {
+          // Now and then a dependency that is not one of the paths, which counts as met.
+          targets.add(next() < 0.1 ? 'elsewhere.ts' : paths[Math.floor(next() * size)]!)
+        }
+        targets.delete(path)
+        imports.set(path, targets)
+      }
+      expect(orderByImports(paths, imports), `seed ${seed}`).toEqual(
+        referenceOrderByImports(paths, imports)
+      )
+    }
+  })
+
+  it('looks up each file’s imports a bounded number of times, however long the chain', () => {
+    const paths = Array.from({ length: 3000 }, (_, index) => `m${String(index).padStart(4, '0')}`)
+    let lookups = 0
+    const imports = new (class extends Map<string, ReadonlySet<string>> {
+      override get(key: string): ReadonlySet<string> | undefined {
+        lookups += 1
+        return super.get(key)
+      }
+    })(
+      paths.map((path, index) => [
+        path,
+        new Set(index + 1 < paths.length ? [paths[index + 1]!] : [])
+      ])
+    )
+    expect(orderByImports(paths, imports)).toEqual(paths.toReversed())
+    // The quadratic form looked them up about n²/2 times (4.5 million here).
+    expect(lookups).toBeLessThanOrEqual(2 * paths.length)
+  })
+
+  it('orders 3000 changed files that import one another in a chain within a time bound', () => {
+    // Each file imports the one after it, so only the last is ever ready: the worst case for a
+    // scan from the lowest path on every step.
+    const paths = Array.from(
+      { length: 3000 },
+      (_, index) => `src/m${String(index).padStart(4, '0')}.ts`
+    )
+    const files = paths.map((path, index) =>
+      file(
+        path,
+        index + 1 < paths.length
+          ? [`import { x } from './m${String(index + 1).padStart(4, '0')}'`]
+          : []
+      )
+    )
+    const started = performance.now()
+    const ordered = order(files)
+    const elapsed = performance.now() - started
+    expect(ordered).toEqual(paths.toReversed())
+    // A loose guard on a shared machine; the lookup count above is what proves the order is near-linear.
+    expect(elapsed).toBeLessThan(1_500)
   })
 })

@@ -21,6 +21,7 @@ import {
   type Project,
   type PullRequestDetailResponse,
   type PullRequestDiffResponse,
+  type PullRequestViewedFilesResponse,
   type PullRequestListResponse,
   type ServerProvider,
   type TerminalSnapshot
@@ -154,6 +155,11 @@ const DIFF_RESPONSE: PullRequestDiffResponse = {
   error: { kind: 'too_large', message: "This pull request's changes are too large to show here." }
 }
 
+const VIEWED_RESPONSE: PullRequestViewedFilesResponse = {
+  ok: false,
+  error: { kind: 'auth_required', message: 'Connect GitHub to mark files as viewed.' }
+}
+
 const LIST_RESPONSE: PullRequestListResponse = {
   ok: true,
   result: {
@@ -237,7 +243,9 @@ beforeEach(() => {
   pullRequests = {
     list: vi.fn(async () => LIST_RESPONSE),
     detail: vi.fn(async () => DETAIL_RESPONSE),
-    diff: vi.fn(async () => DIFF_RESPONSE)
+    diff: vi.fn(async () => DIFF_RESPONSE),
+    viewedFiles: vi.fn(async () => VIEWED_RESPONSE),
+    setFilesViewed: vi.fn(async () => ({ ok: true }) as const)
   }
   openExternal = vi.fn(async () => undefined)
   terminals = {
@@ -687,6 +695,53 @@ describe('registerIpcHandlers', () => {
     ).rejects.toThrow('Invalid pull request number')
     await expect(invoke(IPC_CHANNELS.getPullRequestDiff, 'acme/web#7')).rejects.toThrow(TypeError)
     expect(pullRequests.diff).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads viewed files from a checked input only', async () => {
+    expect(IPC_CHANNELS.getPullRequestViewedFiles).toBe('desktop:get-pull-request-viewed-files')
+    await expect(
+      invoke(IPC_CHANNELS.getPullRequestViewedFiles, {
+        projectId: PROJECT.id,
+        repository: 'acme/web',
+        number: 7,
+        refresh: true,
+        token: 'ignored'
+      })
+    ).resolves.toEqual(VIEWED_RESPONSE)
+    expect(pullRequests.viewedFiles).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7,
+      refresh: true
+    })
+    await expect(invoke(IPC_CHANNELS.getPullRequestViewedFiles, null)).rejects.toThrow(TypeError)
+    expect(pullRequests.viewedFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks files viewed from a checked input only, never with a token', async () => {
+    expect(IPC_CHANNELS.setPullRequestFilesViewed).toBe('desktop:set-pull-request-files-viewed')
+    const input = {
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7,
+      paths: ['src/app.ts'],
+      viewed: true,
+      headSha: 'a'.repeat(40)
+    }
+    await expect(
+      invoke(IPC_CHANNELS.setPullRequestFilesViewed, { ...input, token: 'ghp_x' })
+    ).resolves.toEqual({ ok: true })
+    expect(pullRequests.setFilesViewed).toHaveBeenCalledWith(input)
+    for (const bad of [
+      { ...input, paths: [] },
+      { ...input, paths: Array.from({ length: 101 }, (_, index) => `f${index}`) },
+      { ...input, viewed: 'true' },
+      { ...input, headSha: 'HEAD' },
+      { ...input, repository: 'acme' }
+    ]) {
+      await expect(invoke(IPC_CHANNELS.setPullRequestFilesViewed, bad)).rejects.toThrow(TypeError)
+    }
+    expect(pullRequests.setFilesViewed).toHaveBeenCalledTimes(1)
   })
 
   it('opens, closes and lists terminals from checked input only', async () => {
