@@ -41,6 +41,7 @@ import type {
 } from './preview'
 import type { PreviewPickEvent } from './pick'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
+import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
@@ -87,6 +88,7 @@ export const IPC_CHANNELS = {
   listPullRequests: 'desktop:list-pull-requests',
   refreshPullRequests: 'desktop:refresh-pull-requests',
   openPullRequestUrl: 'desktop:open-pull-request-url',
+  getPullRequestDetail: 'desktop:get-pull-request-detail',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
@@ -239,6 +241,12 @@ export interface DesktopBridge {
   refreshPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
   /** Opens a pull request in the default browser; only `https://github.com/` URLs. */
   openPullRequestUrl: (url: string) => Promise<void>
+  /**
+   * One pull request in full (body, SHAs, reviewers, checks) from the
+   * project's GitHub repository; answers within 30 s come from a cache unless
+   * `refresh` is set.
+   */
+  getPullRequestDetail: (input: PullRequestDetailInput) => Promise<PullRequestDetailResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`

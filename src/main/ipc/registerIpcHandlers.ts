@@ -12,6 +12,7 @@ import {
   decodeSetProjectEnvFileValueInput,
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
+  decodePullRequestDetailInput,
   decodePullRequestListInput,
   decodeProviderRefreshInput,
   decodeSetupTerminalOpenInput,
@@ -40,6 +41,7 @@ import {
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
   type ProjectEnvSnapshot,
+  type PullRequestDetailResponse,
   type PullRequestListResponse,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
@@ -79,7 +81,7 @@ export interface IpcHandlerDependencies {
   /** `shell.openPath`: resolves with an error message, or `''` on success. */
   readonly openPath: (path: string) => Promise<string>
   readonly gitHubAuth: GitHubAuth
-  readonly pullRequests: Pick<PullRequestService, 'list'>
+  readonly pullRequests: Pick<PullRequestService, 'list' | 'detail'>
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
@@ -372,6 +374,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
         { ...decodePullRequestListInput(input), background: false },
         { refresh: true }
       )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestDetail,
+    (_event, input: unknown): Promise<PullRequestDetailResponse> =>
+      deps.pullRequests.detail(decodePullRequestDetailInput(input))
   )
 
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {

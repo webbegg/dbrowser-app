@@ -23,6 +23,18 @@ import {
   type PullRequestReviewDecision,
   type PullRequestState
 } from '@shared/contracts/pullRequest'
+import {
+  isRecord,
+  nonNegative,
+  toActor,
+  toChecksState,
+  toLabels,
+  toMergeability,
+  toReviewDecisionWithReviews,
+  toReviewRequestLogins,
+  toState,
+  trimmed
+} from './gitHubPullRequestFields'
 
 /** GitHub's ceiling on a `search` page: `first: 101` is an error, `first: 100` is not. */
 export const PULL_REQUEST_SEARCH_MAX_ROWS = 100
@@ -197,125 +209,6 @@ export interface GitHubPullRequestSearchPage {
   /** Rows the search returned, counted before decoding, so a skipped row cannot hide a page. */
   readonly rawCount: number
   readonly hasNextPage: boolean
-}
-
-type Raw = Record<string, unknown>
-
-function isRecord(value: unknown): value is Raw {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function trimmed(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const text = value.trim()
-  return text.length > 0 ? text : null
-}
-
-function nodesOf(value: unknown): unknown[] {
-  return isRecord(value) && Array.isArray(value.nodes) ? value.nodes : []
-}
-
-function toActor(raw: unknown): PullRequestActor | null {
-  if (!isRecord(raw)) return null
-  const login = trimmed(raw.login)
-  return login === null
-    ? null
-    : { login, name: trimmed(raw.name), avatarUrl: trimmed(raw.avatarUrl) }
-}
-
-function toState(raw: Raw): PullRequestState {
-  if (trimmed(raw.mergedAt) !== null) return 'merged'
-  const state = typeof raw.state === 'string' ? raw.state.trim().toUpperCase() : ''
-  if (state === 'MERGED') return 'merged'
-  if (state === 'CLOSED') return 'closed'
-  return 'open'
-}
-
-function toMergeability(value: unknown): PullRequestMergeability {
-  switch (typeof value === 'string' ? value.trim().toUpperCase() : '') {
-    case 'MERGEABLE':
-      return 'mergeable'
-    case 'CONFLICTING':
-      return 'conflicting'
-    default:
-      return 'unknown'
-  }
-}
-
-function toReviewDecision(value: unknown): PullRequestReviewDecision | null {
-  switch (typeof value === 'string' ? value.trim().toUpperCase() : '') {
-    case 'APPROVED':
-      return 'approved'
-    case 'CHANGES_REQUESTED':
-      return 'changes-requested'
-    case 'REVIEW_REQUIRED':
-      return 'review-required'
-    default:
-      return null
-  }
-}
-
-/**
- * GitHub's own `reviewDecision` counts only reviews that satisfy the branch
- * rules, so an approval from a bot or from anyone without the required
- * permission leaves it empty. When GitHub reports no verdict, the latest
- * review per reviewer decides, changes requested outranking approval.
- */
-function toReviewDecisionWithReviews(
-  value: unknown,
-  latestReviews: unknown
-): PullRequestReviewDecision | null {
-  const summarized = toReviewDecision(value)
-  if (summarized === 'approved' || summarized === 'changes-requested') return summarized
-  const states = new Set(
-    nodesOf(latestReviews).map((review) =>
-      isRecord(review) && typeof review.state === 'string' ? review.state.trim().toUpperCase() : ''
-    )
-  )
-  if (states.has('CHANGES_REQUESTED')) return 'changes-requested'
-  if (states.has('APPROVED')) return 'approved'
-  return summarized
-}
-
-/** GitHub's one-word rollup (`SUCCESS`, `FAILURE`, `PENDING`, …) as a row's checks glyph. */
-function toChecksState(commits: unknown): PullRequestChecksState | null {
-  const [last] = nodesOf(commits).slice(-1)
-  const commit = isRecord(last) ? last.commit : null
-  const rollup = isRecord(commit) ? commit.statusCheckRollup : null
-  const state = isRecord(rollup) ? trimmed(rollup.state)?.toUpperCase() : undefined
-  switch (state) {
-    case 'SUCCESS':
-      return 'passing'
-    case 'FAILURE':
-    case 'ERROR':
-      return 'failing'
-    case 'PENDING':
-    case 'EXPECTED':
-      return 'pending'
-    default:
-      return null
-  }
-}
-
-function toLabels(raw: unknown): ReadonlyArray<PullRequestLabel> {
-  return nodesOf(raw).flatMap((label) => {
-    if (!isRecord(label)) return []
-    const name = trimmed(label.name)
-    return name === null ? [] : [{ name, color: trimmed(label.color) }]
-  })
-}
-
-/** User review requests only; a team slug cannot be compared with the viewer's login. */
-function toReviewRequestLogins(raw: unknown): ReadonlyArray<string> {
-  return nodesOf(raw).flatMap((request) => {
-    const reviewer = isRecord(request) ? request.requestedReviewer : null
-    const login = isRecord(reviewer) ? trimmed(reviewer.login) : null
-    return login === null ? [] : [login]
-  })
-}
-
-function nonNegative(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0
 }
 
 /** Null for a node that is not a pull request, or one whose fields do not decode. */
