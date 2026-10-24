@@ -81,6 +81,7 @@ import {
   isPullRequestListSort,
   isPullRequestListState,
   isPullRequestReviewFilter,
+  CLEARED_PULL_REQUEST_LIST_FILTERS,
   pullRequestListPreferences,
   readPullRequestListPreferences,
   writePullRequestListPreferences,
@@ -583,6 +584,7 @@ function PullRequestsRoute(): React.JSX.Element {
         loadingMore={false}
         refreshing={false}
         onClearQuery={() => updateListScope({ q: undefined })}
+        onClearFilters={() => updateListScope(CLEARED_PULL_REQUEST_LIST_FILTERS)}
         onLoadMore={() => undefined}
         onRefresh={refreshFromHost}
       />
@@ -639,6 +641,7 @@ function PullRequestsRoute(): React.JSX.Element {
         loadingMore={false}
         refreshing={refreshing}
         onClearQuery={() => updateListScope({ q: undefined })}
+        onClearFilters={() => updateListScope(CLEARED_PULL_REQUEST_LIST_FILTERS)}
         onLoadMore={() => undefined}
         onRefresh={refreshFromHost}
       />

@@ -11,9 +11,13 @@
  * offer to ask for it again. A workspace with no project to read from leaves the button out,
  * since pressing it could only ask nobody.
  *
+ * GitHub search leaves out repositories the token cannot see without saying so, so an empty
+ * answer is as likely a token without access to a private repository as a narrow filter; both
+ * states with a host's answer say so, and a filtered one offers to clear every filter at once.
+ *
  * The in-flight search state (a loading ghost list) arrives with the pull request list itself.
  */
-import { PlusIcon, SearchIcon } from 'lucide-react'
+import { FilterXIcon, PlusIcon, SearchIcon } from 'lucide-react'
 
 import { openCommandPalette } from '../../commandPaletteBus'
 import { Button } from '../ui/button'
@@ -24,6 +28,22 @@ import { RefreshIcon } from '../ui/refresh-icon'
  * Drawn at the weight of the icons beside it rather than as an illustration with its own
  * palette, so an empty page reads as the same surface with nothing on it.
  */
+const TOKEN_ACCESS_HINT =
+  'A private repository shows up here only when your GitHub token has access to it. Check the token’s repository access in Settings → Source control.'
+
+function TokenAccessHint() {
+  return <EmptyDescription className="text-xs">{TOKEN_ACCESS_HINT}</EmptyDescription>
+}
+
+function ClearFiltersButton({ onClearFilters }: { onClearFilters: () => void }) {
+  return (
+    <Button size="sm" variant="outline" onClick={onClearFilters}>
+      <FilterXIcon className="size-3.5" />
+      Clear all filters
+    </Button>
+  )
+}
+
 function BranchMark({ joined }: { joined: boolean }) {
   return (
     <svg
@@ -75,6 +95,7 @@ export function PullRequestListEmptyState({
   loadingMore,
   refreshing,
   onClearQuery,
+  onClearFilters,
   onLoadMore,
   onRefresh
 }: {
@@ -92,6 +113,8 @@ export function PullRequestListEmptyState({
   /** A re-read of the hosts is already running, from here or from the header. */
   refreshing: boolean
   onClearQuery: () => void
+  /** Puts every filter back at the default scope, keeping the search and the sort. */
+  onClearFilters: () => void
   onLoadMore: () => void
   onRefresh: () => void
 }) {
@@ -128,12 +151,14 @@ export function PullRequestListEmptyState({
           <EmptyDescription>
             The hosts were searched for it. Try fewer words, or search by number, author or branch.
           </EmptyDescription>
+          <TokenAccessHint />
         </EmptyHeader>
         <div className="flex flex-wrap justify-center gap-2">
           <Button size="sm" variant="outline" onClick={onClearQuery}>
             <SearchIcon className="size-3.5" />
             Clear search
           </Button>
+          {filtered ? <ClearFiltersButton onClearFilters={onClearFilters} /> : null}
           {/* The hosts answered this query once; a pull request opened since then would answer
               differently, and nothing on screen says which of the two the reader is looking at. */}
           <Button size="sm" variant="outline" disabled={refreshing} onClick={onRefresh}>
@@ -155,8 +180,10 @@ export function PullRequestListEmptyState({
             ? 'Widen the state, involvement or project filter to see more.'
             : 'Pull requests from every project in this workspace appear here.'}
         </EmptyDescription>
+        <TokenAccessHint />
       </EmptyHeader>
       <div className="flex flex-wrap justify-center gap-2">
+        {filtered ? <ClearFiltersButton onClearFilters={onClearFilters} /> : null}
         {canLoadMore ? (
           <Button size="sm" variant="outline" disabled={loadingMore} onClick={onLoadMore}>
             {loadingMore ? 'Loading...' : 'Load more pull requests'}

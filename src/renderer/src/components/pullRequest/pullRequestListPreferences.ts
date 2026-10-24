@@ -45,6 +45,18 @@ export const DEFAULT_PULL_REQUEST_LIST_PREFERENCES = {
   state: 'open'
 } as const satisfies PullRequestListPreferences
 
+/** Every filter back at the default scope; the typed search and the sort are not filters. */
+export const CLEARED_PULL_REQUEST_LIST_FILTERS = {
+  ...DEFAULT_PULL_REQUEST_LIST_PREFERENCES,
+  projectId: undefined,
+  host: undefined,
+  draft: undefined,
+  review: undefined,
+  checks: undefined,
+  author: undefined,
+  labels: undefined
+} as const satisfies PullRequestListPreferencePatch
+
 export const PULL_REQUEST_LIST_PREFERENCES_STORAGE_KEY = 'dbrowser:pull-requests.preferences'
 
 const MAX_PREFERENCE_LENGTH = 200
