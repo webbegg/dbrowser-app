@@ -7,7 +7,11 @@
  */
 import { gitHubApiUrls } from './gitHubApi'
 import type { GitHubCredential } from './gitHubCredentials'
-import { sendGitHubRequest, type GitHubTransportOptions } from './gitHubHttp'
+import {
+  sendGitHubRequest,
+  type GitHubBodyTimeout,
+  type GitHubTransportOptions
+} from './gitHubHttp'
 
 export interface GitHubRestClient {
   /**
@@ -17,7 +21,13 @@ export interface GitHubRestClient {
   get(
     credential: GitHubCredential,
     path: string,
-    options: { readonly accept: string; readonly maxBytes: number; readonly interactive?: boolean }
+    options: {
+      readonly accept: string
+      readonly maxBytes: number
+      readonly interactive?: boolean
+      /** For a large body: the timeout covers the headers, and the body gets these limits. */
+      readonly bodyTimeout?: GitHubBodyTimeout
+    }
   ): Promise<{ readonly body: string; readonly truncated: boolean }>
 }
 
@@ -33,7 +43,8 @@ export function createGitHubRestClient(options: GitHubTransportOptions): GitHubR
         accept: getOptions.accept,
         graphql: false,
         maxBytes: getOptions.maxBytes,
-        interactive: getOptions.interactive !== false
+        interactive: getOptions.interactive !== false,
+        ...(getOptions.bodyTimeout === undefined ? {} : { bodyTimeout: getOptions.bodyTimeout })
       })
       return { body: answer.body, truncated: answer.truncated }
     }

@@ -3,3 +3,5 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   node-pty: true
+overrides:
+  '@shikijs/vscode-textmate': 10.0.2

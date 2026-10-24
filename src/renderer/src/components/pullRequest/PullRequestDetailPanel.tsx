@@ -5,7 +5,8 @@
  * the right panel with checkout, merge and agent actions; dbrowser keeps the
  * header and tab structure only and reads through `usePullRequestDetail`.
  * Tabs are listed in `DETAIL_TABS` and rendered by `DetailTabContent`, so a
- * new tab is one entry and one case.
+ * new tab is one entry and one case. The Code tab, which brings the diff
+ * viewer and its workers, loads on first use.
  *
  * `PullRequestDetailView` draws a state it is handed; `PullRequestDetailPanel`
  * connects it to the detail read and the pull request opener.
@@ -18,13 +19,14 @@ import {
   LockIcon,
   XIcon
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 
 import type { PullRequestDetail, PullRequestDetailError } from '@shared/contracts'
 import { usePullRequestDetail } from '../../hooks/usePullRequestDetail'
 import { cn } from '../../lib/utils'
 import { ipcErrorMessage } from '../../projectsStore'
 import { usePullRequestsStore } from '../../pullRequestsStore'
+import { DiffPanelLoadingState } from '../diffs/DiffPanelLoadingState'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { RefreshIcon } from '../ui/refresh-icon'
@@ -49,10 +51,15 @@ import {
   resolvePullRequestState
 } from './pullRequestPresentation'
 
-type PullRequestDetailTab = 'summary'
+type PullRequestDetailTab = 'summary' | 'code'
 
 const DETAIL_TABS: ReadonlyArray<{ readonly value: PullRequestDetailTab; readonly label: string }> =
-  [{ value: 'summary', label: 'Summary' }]
+  [
+    { value: 'summary', label: 'Summary' },
+    { value: 'code', label: 'Code' }
+  ]
+
+const PullRequestCodeTab = lazy(() => import('./PullRequestCodeTab'))
 
 const FAILED_TITLE = 'Could not load the pull request'
 
@@ -238,15 +245,36 @@ function DetailTabBar({
 function DetailTabContent({
   tab,
   detail,
-  onOpenGitHub
+  refreshToken,
+  onOpenGitHub,
+  onConnectGitHub
 }: {
   tab: PullRequestDetailTab
   detail: PullRequestDetail
+  /** Bumped by the header's refresh, for tabs that read more than the detail. */
+  refreshToken: number
   onOpenGitHub: (url: string) => Promise<void>
+  onConnectGitHub: () => void
 }): React.JSX.Element {
   switch (tab) {
     case 'summary':
       return <PullRequestSummaryTab detail={detail} onOpenGitHub={onOpenGitHub} />
+    case 'code':
+      return (
+        <Suspense fallback={<DiffPanelLoadingState label="Loading pull request changes" />}>
+          <PullRequestCodeTab
+            selection={{
+              projectId: detail.projectId,
+              repository: detail.repository,
+              number: detail.number
+            }}
+            pullRequestUrl={detail.url}
+            refreshToken={refreshToken}
+            onOpenGitHub={onOpenGitHub}
+            onConnectGitHub={onConnectGitHub}
+          />
+        </Suspense>
+      )
   }
 }
 
@@ -287,6 +315,11 @@ export function PullRequestDetailView({
   onConnectGitHub: () => void
 }): React.JSX.Element {
   const [tab, setTab] = useState<PullRequestDetailTab>('summary')
+  const [refreshToken, setRefreshToken] = useState(0)
+  const refresh = (): void => {
+    setRefreshToken((token) => token + 1)
+    onRefresh()
+  }
   const presentation = error ? pullRequestErrorPresentation(error, FAILED_TITLE) : null
 
   if (detail === null) {
@@ -334,7 +367,7 @@ export function PullRequestDetailView({
       <DetailHeader
         detail={detail}
         refreshing={refreshing}
-        onRefresh={onRefresh}
+        onRefresh={refresh}
         onClose={onClose}
         onOpenGitHub={openOnGitHub}
       />
@@ -349,8 +382,20 @@ export function PullRequestDetailView({
         </div>
       ) : null}
       <DetailTabBar value={tab} onValueChange={setTab} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <DetailTabContent tab={tab} detail={detail} onOpenGitHub={onOpenGitHub} />
+      {/* The Code tab's viewer owns its scrolling; the other tabs scroll here. */}
+      <div
+        className={cn(
+          'min-h-0 flex-1',
+          tab === 'code' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'
+        )}
+      >
+        <DetailTabContent
+          tab={tab}
+          detail={detail}
+          refreshToken={refreshToken}
+          onOpenGitHub={onOpenGitHub}
+          onConnectGitHub={onConnectGitHub}
+        />
       </div>
     </section>
   )

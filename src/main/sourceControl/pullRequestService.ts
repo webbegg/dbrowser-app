@@ -41,6 +41,7 @@ import type {
 import type { GitHubViewerCache } from './github/gitHubAuth'
 import type { GitHubCredential, GitHubCredentials } from './github/gitHubCredentials'
 import { GitHubApiError, type GitHubGraphQlClient } from './github/gitHubGraphQlClient'
+import { GitHubBodyTimeoutError, type GitHubBodyTimeout } from './github/gitHubHttp'
 import {
   decodePullRequestDetail,
   pullRequestDetailGraphQlQuery
@@ -75,10 +76,18 @@ const FILES_PAGE_SIZE = 100
 /** GitHub lists 3000 files at most, a hundred a page. */
 const FILES_MAX_PAGES = 30
 const FILES_PAGE_MAX_BYTES = 8 * 1024 * 1024
-/** Paging stops once the pages read hold this much, and the rest is reported missing. */
+/** The UTF-8 bytes the pages read may hold; a page that would pass it is left out and reported missing. */
 const FILES_MAX_BYTES = 32 * 1024 * 1024
-/** Diffs are large, so only the latest few are kept. */
-const DIFF_CACHE_ENTRIES = 8
+/**
+ * Large bodies (the diff, the file list's pages) may take long on a slow link:
+ * the 30 s timeout covers their headers, then they may pause 30 s at most and
+ * take three minutes in all.
+ */
+const LARGE_BODY_TIMEOUT: GitHubBodyTimeout = { idleMs: 30_000, totalMs: 180_000 }
+/** Diffs are large, so only the latest few are kept, and only while their patches fit the budget. */
+const DIFF_CACHE_ENTRIES = 4
+/** Characters of patches and paths held across cached diffs; an answer larger than this is not kept. */
+const DIFF_CACHE_MAX_BYTES = 48 * 1024 * 1024
 
 export interface PullRequestService {
   list(
@@ -111,19 +120,32 @@ const READ_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. Try again once it 
 class DiffTooLargeError extends Error {}
 
 /**
- * Successful answers kept for `ttlMs` (the newest `maxEntries`), and one read
- * in flight per key that later callers join. A refresh starts its own read;
- * an older read finishing after it neither replaces the refresh as the read
- * in flight nor overwrites the answer the refresh stored.
+ * Successful answers kept for `ttlMs`: the newest `maxEntries`, and only while
+ * their summed `weigh` fits `maxWeight` (the oldest go first; an answer
+ * heavier than the whole budget is not kept). One read in flight per key
+ * that later callers join. A refresh starts its own read; an older read
+ * finishing after it neither replaces the refresh as the read in flight nor
+ * overwrites the answer the refresh stored.
  */
 function createReadCache<R extends { readonly ok: boolean }>(options: {
   readonly now: () => number
   readonly ttlMs: number
   readonly maxEntries?: number
+  readonly maxWeight?: number
+  readonly weigh?: (response: R) => number
 }): (key: string, refresh: boolean, read: () => Promise<R>) => Promise<R> {
-  const held = new Map<string, { response: R; at: number; sequence: number }>()
+  const held = new Map<string, { response: R; at: number; sequence: number; weight: number }>()
   const inFlight = new Map<string, Promise<R>>()
+  const maxEntries = options.maxEntries ?? Number.POSITIVE_INFINITY
+  const maxWeight = options.maxWeight ?? Number.POSITIVE_INFINITY
   let started = 0
+  let total = 0
+  const drop = (key: string): void => {
+    const entry = held.get(key)
+    if (entry === undefined) return
+    total -= entry.weight
+    held.delete(key)
+  }
   return (key, refresh, read) => {
     const entry = held.get(key)
     if (!refresh && entry !== undefined && options.now() - entry.at < options.ttlMs) {
@@ -136,13 +158,17 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
       // An answer stored by a read that started later is newer than this one.
       if (response.ok && sequence >= (held.get(key)?.sequence ?? 0)) {
         for (const [cachedKey, cached] of held) {
-          if (options.now() - cached.at >= options.ttlMs) held.delete(cachedKey)
+          if (options.now() - cached.at >= options.ttlMs) drop(cachedKey)
         }
-        held.delete(key)
-        held.set(key, { response, at: options.now(), sequence })
-        for (const oldest of held.keys()) {
-          if (held.size <= (options.maxEntries ?? Number.POSITIVE_INFINITY)) break
-          held.delete(oldest)
+        drop(key)
+        const weight = options.weigh?.(response) ?? 0
+        if (weight <= maxWeight) {
+          held.set(key, { response, at: options.now(), sequence, weight })
+          total += weight
+          for (const oldest of held.keys()) {
+            if (held.size <= maxEntries && total <= maxWeight) break
+            drop(oldest)
+          }
         }
       }
       return response
@@ -155,6 +181,16 @@ function createReadCache<R extends { readonly ok: boolean }>(options: {
     void run.then(settle, settle)
     return run
   }
+}
+
+/** The characters a diff answer holds in its patches and paths, close to its bytes in memory for ASCII. */
+function diffWeight(response: PullRequestDiffResponse): number {
+  if (!response.ok) return 0
+  let weight = 0
+  for (const file of response.diff.files) {
+    weight += (file.patch?.length ?? 0) + file.path.length + (file.previousPath?.length ?? 0)
+  }
+  return weight
 }
 
 async function mapWithConcurrency<T, R>(
@@ -265,6 +301,8 @@ export function createPullRequestService(options: {
   readonly viewer: GitHubViewerCache
   readonly now?: () => number
   readonly cacheTtlMs?: number
+  /** The diff cache's budget in characters of patches and paths. */
+  readonly diffCacheMaxBytes?: number
 }): PullRequestService {
   const now = options.now ?? Date.now
   const ttlMs = options.cacheTtlMs ?? CACHE_TTL_MS
@@ -520,7 +558,7 @@ export function createPullRequestService(options: {
       const answer = await options.rest.get(
         credential,
         `${path}/files?per_page=${FILES_PAGE_SIZE}&page=${page}`,
-        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES }
+        { accept: JSON_ACCEPT, maxBytes: FILES_PAGE_MAX_BYTES, bodyTimeout: LARGE_BODY_TIMEOUT }
       )
       // A page cut at the cap is a JSON prefix: nothing of it can be read.
       if (answer.truncated) throw new DiffTooLargeError()
@@ -531,10 +569,12 @@ export function createPullRequestService(options: {
           'GitHub answered with a file list that could not be read.'
         )
       }
+      // A page that would take the list past its budget is left out, and the rest reported missing.
+      const pageBytes = Buffer.byteLength(answer.body, 'utf8')
+      if (bytes + pageBytes > FILES_MAX_BYTES) break
+      bytes += pageBytes
       files.push(...decoded.files)
-      bytes += answer.body.length
       if (decoded.rawCount < FILES_PAGE_SIZE) return { files, complete: true }
-      if (bytes > FILES_MAX_BYTES) break
     }
     return { files, complete: false }
   }
@@ -542,7 +582,9 @@ export function createPullRequestService(options: {
   const cachedDiff = createReadCache<PullRequestDiffResponse>({
     now,
     ttlMs,
-    maxEntries: DIFF_CACHE_ENTRIES
+    maxEntries: DIFF_CACHE_ENTRIES,
+    maxWeight: options.diffCacheMaxBytes ?? DIFF_CACHE_MAX_BYTES,
+    weigh: diffWeight
   })
 
   const diff = async (input: PullRequestDiffInput): Promise<PullRequestDiffResponse> => {
@@ -572,15 +614,23 @@ export function createPullRequestService(options: {
         try {
           const answer = await options.rest.get(credential, path, {
             accept: DIFF_ACCEPT,
-            maxBytes: DIFF_MAX_BYTES
+            maxBytes: DIFF_MAX_BYTES,
+            bodyTimeout: LARGE_BODY_TIMEOUT
           })
           // A diff cut at the cap ends mid-file; the file list serves whole files instead.
           if (!answer.truncated) files = parseUnifiedDiff(answer.body)
         } catch (cause) {
           // GitHub refuses a diff it considers too large (406, 422); any answered refusal
-          // tries the file list. A missing token, a rate limit or the network do not.
-          if (!(cause instanceof GitHubApiError && cause.kind === 'failed')) throw cause
-          refusal = cause
+          // tries the file list, and so does a diff body too slow to arrive, since the
+          // list comes in smaller pages. A missing token, a rate limit or an
+          // unreachable host do not.
+          if (cause instanceof GitHubBodyTimeoutError) {
+            // The file list answers instead.
+          } else if (cause instanceof GitHubApiError && cause.kind === 'failed') {
+            refusal = cause
+          } else {
+            throw cause
+          }
         }
         if (files === null) {
           source = 'files'

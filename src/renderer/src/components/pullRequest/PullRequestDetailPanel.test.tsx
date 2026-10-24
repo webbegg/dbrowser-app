@@ -6,6 +6,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PullRequestDetail, PullRequestDetailError } from '@shared/contracts'
 import { PullRequestDetailView } from './PullRequestDetailPanel'
 
+// The Code tab loads the diff viewer and its workers; here it only shows what it was handed.
+vi.mock('./PullRequestCodeTab', () => ({
+  default: (props: {
+    selection: { projectId: string; repository: string; number: number }
+    pullRequestUrl: string
+    refreshToken: number
+  }) => (
+    <div data-testid="code-tab">
+      {props.selection.projectId} {props.selection.repository}#{props.selection.number}{' '}
+      {props.pullRequestUrl} refresh {props.refreshToken}
+    </div>
+  )
+}))
+
 let root: Root
 let container: HTMLDivElement
 
@@ -176,10 +190,32 @@ describe('PullRequestDetailView', () => {
     expect(handlers.onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('offers only the Summary tab for now', async () => {
+  it('offers the Summary and Code tabs, Summary first', async () => {
     await render({ detail: detail() })
     const tabs = container.querySelector('nav[aria-label="Pull request tabs"]')
-    expect(tabs?.textContent).toBe('Summary')
+    expect([...(tabs?.querySelectorAll('button') ?? [])].map((tab) => tab.textContent)).toEqual([
+      'Summary',
+      'Code'
+    ])
+    expect(container.querySelector('strong')?.textContent).toBe('bold')
+  })
+
+  it('shows the Code tab for this pull request, refreshes it from the header, and goes back', async () => {
+    const handlers = await render({ detail: detail() })
+    await click(button('Code'))
+    const code = await vi.waitFor(() => {
+      const found = container.querySelector('[data-testid="code-tab"]')
+      expect(found).toBeTruthy()
+      return found
+    })
+    expect(code?.textContent).toBe('p1 owner/repo#7 https://github.com/owner/repo/pull/7 refresh 0')
+    expect(container.querySelector('strong')).toBeNull()
+    await click(button('Refresh pull request'))
+    expect(handlers.onRefresh).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-testid="code-tab"]')?.textContent).toContain('refresh 1')
+    await click(button('Summary'))
+    expect(container.querySelector('[data-testid="code-tab"]')).toBeNull()
+    expect(container.querySelector('strong')?.textContent).toBe('bold')
   })
 
   it('renders the body as Markdown, or says there is none', async () => {

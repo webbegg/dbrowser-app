@@ -6,6 +6,7 @@ import {
   type GitHubGraphQlClient
 } from './gitHubGraphQlClient'
 import { createGitHubRateLimit } from './gitHubRateLimit'
+import { slowFetch } from './slowFetch.testing'
 
 const NOW = Date.parse('2026-10-14T12:00:00Z')
 const RESET_SECONDS = NOW / 1000 + 3600
@@ -153,5 +154,18 @@ describe('createGitHubGraphQlClient', () => {
     expect(error.message).toBe('GitHub answered with more than a list holds.')
     // 8 MiB is 128 chunks; the 64 MiB body is never read to its end.
     expect(pulled).toBeLessThan(140)
+  })
+
+  it('keeps one timeout over the headers and the body, as the list and detail rely on', async () => {
+    // Every kilobyte arrives within the timeout, but the whole body does not.
+    const instance = createGitHubGraphQlClient({
+      fetch: slowFetch({ chunks: 8, intervalMs: 20 }),
+      rateLimit: createGitHubRateLimit({ now: () => NOW }),
+      now: () => NOW,
+      timeoutMs: 60
+    })
+    const error = await failure(instance.query(CREDENTIAL, 'query { viewer { login } }'))
+    expect(error.kind).toBe('network')
+    expect(error.message).toBe('Could not reach GitHub. Check your connection.')
   })
 })
