@@ -66,7 +66,8 @@ export function PullRequestLabelChip({
   )
 }
 
-function reviewDecisionPresentation(decision: PullRequestReviewDecision) {
+/** The review verdict as GitHub words it, with its glyph and tone. */
+export function pullRequestReviewDecisionPresentation(decision: PullRequestReviewDecision) {
   switch (decision) {
     case 'approved':
       return { Icon: UserCheckIcon, label: 'Approved', toneClassName: SUCCESS_TONE }
@@ -91,7 +92,7 @@ export function PullRequestReviewDecisionGlyph({
 }: {
   decision: PullRequestReviewDecision
 }) {
-  const presentation = reviewDecisionPresentation(decision)
+  const presentation = pullRequestReviewDecisionPresentation(decision)
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
