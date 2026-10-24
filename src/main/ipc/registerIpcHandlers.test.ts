@@ -27,6 +27,7 @@ import {
   type TerminalSnapshot
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
 import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
 import { detachedPreviewState } from '@shared/contracts/preview'
@@ -37,6 +38,7 @@ import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
 import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
+import { createTrustedIpc } from './trustedIpc'
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
 
@@ -160,6 +162,11 @@ const VIEWED_RESPONSE: PullRequestViewedFilesResponse = {
   error: { kind: 'auth_required', message: 'Connect GitHub to mark files as viewed.' }
 }
 
+const THREADS_RESPONSE: PullRequestReviewThreadsResponse = {
+  ok: false,
+  error: { kind: 'auth_required', message: 'Connect GitHub to read review conversations.' }
+}
+
 const LIST_RESPONSE: PullRequestListResponse = {
   ok: true,
   result: {
@@ -245,7 +252,10 @@ beforeEach(() => {
     detail: vi.fn(async () => DETAIL_RESPONSE),
     diff: vi.fn(async () => DIFF_RESPONSE),
     viewedFiles: vi.fn(async () => VIEWED_RESPONSE),
-    setFilesViewed: vi.fn(async () => ({ ok: true }) as const)
+    setFilesViewed: vi.fn(async () => ({ ok: true }) as const),
+    reviewThreads: vi.fn(async () => THREADS_RESPONSE),
+    replyToReviewThread: vi.fn(async () => ({ ok: true }) as const),
+    setReviewThreadResolved: vi.fn(async () => ({ ok: true }) as const)
   }
   openExternal = vi.fn(async () => undefined)
   terminals = {
@@ -744,6 +754,83 @@ describe('registerIpcHandlers', () => {
     expect(pullRequests.setFilesViewed).toHaveBeenCalledTimes(1)
   })
 
+  it('reads review threads from a checked input only', async () => {
+    expect(IPC_CHANNELS.getPullRequestReviewThreads).toBe('desktop:get-pull-request-review-threads')
+    await expect(
+      invoke(IPC_CHANNELS.getPullRequestReviewThreads, {
+        projectId: PROJECT.id,
+        repository: 'acme/web',
+        number: 7,
+        refresh: true,
+        token: 'ignored'
+      })
+    ).resolves.toEqual(THREADS_RESPONSE)
+    expect(pullRequests.reviewThreads).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7,
+      refresh: true
+    })
+    await expect(invoke(IPC_CHANNELS.getPullRequestReviewThreads, null)).rejects.toThrow(TypeError)
+    expect(pullRequests.reviewThreads).toHaveBeenCalledTimes(1)
+  })
+
+  it('replies to a review thread from a checked input only, never with a token', async () => {
+    expect(IPC_CHANNELS.replyToPullRequestReviewThread).toBe(
+      'desktop:reply-to-pull-request-review-thread'
+    )
+    const input = {
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7,
+      threadId: 'PRRT_1',
+      body: 'Done.'
+    }
+    await expect(
+      invoke(IPC_CHANNELS.replyToPullRequestReviewThread, { ...input, token: 'ghp_x' })
+    ).resolves.toEqual({ ok: true })
+    expect(pullRequests.replyToReviewThread).toHaveBeenCalledWith(input)
+    for (const bad of [
+      { ...input, body: '   ' },
+      { ...input, body: 'x'.repeat(65_537) },
+      { ...input, threadId: 'PRRT 1' },
+      { ...input, repository: 'acme' },
+      null
+    ]) {
+      await expect(invoke(IPC_CHANNELS.replyToPullRequestReviewThread, bad)).rejects.toThrow(
+        TypeError
+      )
+    }
+    expect(pullRequests.replyToReviewThread).toHaveBeenCalledTimes(1)
+  })
+
+  it('resolves a review thread from a checked input only', async () => {
+    expect(IPC_CHANNELS.setPullRequestReviewThreadResolved).toBe(
+      'desktop:set-pull-request-review-thread-resolved'
+    )
+    const input = {
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7,
+      threadId: 'PRRT_1',
+      resolved: false
+    }
+    await expect(
+      invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, { ...input, token: 'ghp_x' })
+    ).resolves.toEqual({ ok: true })
+    expect(pullRequests.setReviewThreadResolved).toHaveBeenCalledWith(input)
+    for (const bad of [
+      { ...input, resolved: 'false' },
+      { ...input, threadId: '' },
+      { ...input, number: -1 }
+    ]) {
+      await expect(invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, bad)).rejects.toThrow(
+        TypeError
+      )
+    }
+    expect(pullRequests.setReviewThreadResolved).toHaveBeenCalledTimes(1)
+  })
+
   it('opens, closes and lists terminals from checked input only', async () => {
     await expect(
       invoke(IPC_CHANNELS.terminalOpen, { projectId: PROJECT.id, cols: 80, rows: 24, cwd: '/' })
@@ -1042,5 +1129,59 @@ describe('registerIpcHandlers', () => {
     expect(mcp.setActiveProject).toHaveBeenNthCalledWith(2, null)
     expect(warn).toHaveBeenCalledTimes(2)
     warn.mockRestore()
+  })
+})
+
+describe('review thread channels', () => {
+  it('rejects every review thread channel from a non-app sender without reaching the service', async () => {
+    electron.handlers.clear()
+    electron.listeners.clear()
+    const trusted = createTrustedIpc({
+      ipcMain: {
+        handle: ((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+          electron.handlers.set(channel, handler)
+        }) as never,
+        on: ((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+          electron.listeners.set(channel, listener)
+        }) as never
+      },
+      isTrusted: () => false,
+      warn: () => undefined
+    })
+    registerIpcHandlers({ ...deps, ipc: trusted })
+    const good = { projectId: PROJECT.id, repository: 'acme/web', number: 7, threadId: 'PRRT_1' }
+    await expect(invoke(IPC_CHANNELS.getPullRequestReviewThreads, good)).rejects.toThrow()
+    await expect(
+      invoke(IPC_CHANNELS.replyToPullRequestReviewThread, { ...good, body: 'x' })
+    ).rejects.toThrow()
+    await expect(
+      invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, { ...good, resolved: true })
+    ).rejects.toThrow()
+    expect(pullRequests.reviewThreads).not.toHaveBeenCalled()
+    expect(pullRequests.replyToReviewThread).not.toHaveBeenCalled()
+    expect(pullRequests.setReviewThreadResolved).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed thread inputs before the service', async () => {
+    const base = { projectId: PROJECT.id, repository: 'acme/web', number: 7, threadId: 'PRRT_1' }
+    for (const bad of [
+      { ...base, threadId: 'a'.repeat(201) },
+      { ...base, threadId: 'PRRT_1\n' },
+      { ...base, threadId: 'PRRT/../1' },
+      { ...base, threadId: ['PRRT_1'] },
+      { ...base, body: 42 },
+      { ...base, body: { toString: () => 'x' } },
+      { ...base, number: 7.5 },
+      { ...base, repository: 'acme/web/extra' },
+      'string',
+      [base]
+    ]) {
+      await expect(invoke(IPC_CHANNELS.replyToPullRequestReviewThread, bad)).rejects.toThrow()
+    }
+    for (const bad of [{ ...base, resolved: 1 }, { ...base, resolved: null }, { ...base }]) {
+      await expect(invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, bad)).rejects.toThrow()
+    }
+    expect(pullRequests.replyToReviewThread).not.toHaveBeenCalled()
+    expect(pullRequests.setReviewThreadResolved).not.toHaveBeenCalled()
   })
 })
