@@ -20,8 +20,10 @@
  * the reader's viewed marks, a write only at the head the reader saw.
  * `reviewThreads` reads the review conversations, and `replyToReviewThread`
  * and `setReviewThreadResolved` write to one, only to a thread of that pull
- * request and only what GitHub says the reader may do. Every write for a pull
- * request goes after the writes sent before it for the same pull request.
+ * request and only what GitHub says the reader may do. `submitReview` sends
+ * one review whole (verdict, summary and inline comments) with one REST
+ * request, only at the head the reader saw. Every write for a pull request
+ * goes after the writes sent before it for the same pull request.
  *
  * Background reads (window focus, the interval) may use the cache and do not
  * spend the quota's reserve; everything else is a read the reader asked for.
@@ -37,6 +39,11 @@ import type {
   PullRequestDiffResponse
 } from '@shared/contracts/pullRequestDiff'
 import type { PullRequestListEntry } from '@shared/contracts/pullRequest'
+import {
+  pullRequestSubmitReviewRefusal,
+  type PullRequestSubmitReviewInput,
+  type PullRequestSubmitReviewResponse
+} from '@shared/contracts/pullRequestReview'
 import {
   PULL_REQUEST_REVIEW_REPLY_MAX_LENGTH,
   type PullRequestReplyToReviewThreadInput,
@@ -87,6 +94,11 @@ import {
   parseUnifiedDiff
 } from './github/gitHubPullRequestDiff'
 import {
+  buildPullRequestReviewRequest,
+  decodePullRequestReviewAnswer,
+  pullRequestReviewsPath
+} from './github/gitHubPullRequestReview'
+import {
   buildReplyToReviewThreadMutation,
   buildSetReviewThreadResolvedMutation,
   decodePullRequestReviewThreadsPage,
@@ -134,6 +146,8 @@ const VIEWED_MAX_PAGES = 30
 const VIEWED_WRITE_BATCH = 50
 /** Fifty threads a page: ten pages read 500 conversations, past which the list says it is cut. */
 const REVIEW_THREADS_MAX_PAGES = 10
+/** GitHub's answer to a review: the review itself, with its comments' URLs. */
+const REVIEW_ANSWER_MAX_BYTES = 1024 * 1024
 /** Diffs are large, so only the latest few are kept, and only while their patches fit the budget. */
 const DIFF_CACHE_ENTRIES = 4
 /** Characters of patches and paths held across cached diffs; an answer larger than this is not kept. */
@@ -165,6 +179,12 @@ export interface PullRequestService {
   setReviewThreadResolved(
     input: PullRequestSetReviewThreadResolvedInput
   ): Promise<PullRequestReviewThreadWriteResponse>
+  /**
+   * Sends one review whole: the verdict, the summary and every inline comment,
+   * placed on the head the reader saw. A pull request that moved since answers
+   * `stale`; a token that may not write answers `forbidden`.
+   */
+  submitReview(input: PullRequestSubmitReviewInput): Promise<PullRequestSubmitReviewResponse>
 }
 
 interface WorkspaceRepository {
@@ -191,6 +211,15 @@ const THREAD_WRITE_AUTH_REQUIRED_MESSAGE =
 const THREAD_UNKNOWN_MESSAGE = 'This conversation is not part of this pull request.'
 const THREAD_GONE_MESSAGE =
   'GitHub could not find this conversation. Refresh to see the current ones.'
+const REVIEW_AUTH_REQUIRED_MESSAGE =
+  'Connect GitHub to review pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+const REVIEW_STALE_MESSAGE =
+  'This pull request changed since its changes were loaded. Copy any comments you want to keep, then refresh to review the new changes.'
+/** A 422 about where a comment goes (its line, path, range or commit), which a fresh diff may fix. */
+const REVIEW_PLACEMENT_REFUSAL =
+  /\b(?:line|start_line|start_side|position|commit_id)\b|could not be resolved|part of the (?:pull request|diff)|same hunk|diff hunk|no commit found/iu
+const REVIEW_UNPLACED_MESSAGE =
+  'GitHub could not place this review on the lines shown. The pull request may have changed: refresh it and try again.'
 const REPLY_BODY_MESSAGE = `Write a reply of up to ${PULL_REQUEST_REVIEW_REPLY_MAX_LENGTH.toLocaleString('en-US')} characters.`
 const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project.'
 const TOO_LARGE_MESSAGE = "This pull request's changes are too large to show here."
@@ -1201,6 +1230,108 @@ export function createPullRequestService(options: {
       })
     )
 
+  const writeReview = async (
+    input: PullRequestSubmitReviewInput
+  ): Promise<PullRequestSubmitReviewResponse> => {
+    const target: PullRequestDetailInput = {
+      projectId: input.projectId,
+      repository: input.repository,
+      number: input.number
+    }
+    const remote = await projectRemote(target)
+    if (remote === null) {
+      return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
+    }
+    const credential = await options.credentials.get()
+    if (credential === null) {
+      return { ok: false, error: { kind: 'auth_required', message: REVIEW_AUTH_REQUIRED_MESSAGE } }
+    }
+    const key = readKey(credential, target, remote)
+    let sent = false
+    try {
+      // GitHub takes any commit of the pull request and would place the comments on it as
+      // outdated, so a head that moved since the diff on screen is refused here.
+      const pullRequestPath = `repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.name)}/pulls/${input.number}`
+      const refs = decodePullRequestRefs(
+        (
+          await options.rest.get(credential, pullRequestPath, {
+            accept: JSON_ACCEPT,
+            maxBytes: REFS_MAX_BYTES
+          })
+        ).body
+      )
+      if (refs.headSha !== input.headSha) {
+        return { ok: false, error: { kind: 'stale', message: REVIEW_STALE_MESSAGE } }
+      }
+      sent = true
+      const answer = await options.rest.post(
+        credential,
+        pullRequestReviewsPath(remote, input.number),
+        {
+          body: buildPullRequestReviewRequest(input),
+          maxBytes: REVIEW_ANSWER_MAX_BYTES
+        }
+      )
+      return { ok: true, state: decodePullRequestReviewAnswer(answer.body)?.state ?? null }
+    } catch (cause) {
+      if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
+        options.credentials.invalidate()
+      }
+      if (isForbidden(cause)) {
+        return {
+          ok: false,
+          error: {
+            kind: 'forbidden',
+            message: `GitHub did not let this token review pull requests in ${remote.repository}. Reviewing needs a token that can write to pull requests.`
+          }
+        }
+      }
+      if (cause instanceof GitHubApiError && cause.kind === 'failed' && cause.status === 422) {
+        // A comment on a line the head GitHub holds has no place for; a fresh diff may fix it.
+        if (cause.detail !== undefined && REVIEW_PLACEMENT_REFUSAL.test(cause.detail)) {
+          return { ok: false, error: { kind: 'stale', message: REVIEW_UNPLACED_MESSAGE } }
+        }
+        // Anything else (a pending review already open on GitHub, …) a refresh would not fix.
+        const reason = cause.detail?.replace(/[.\s]+$/u, '')
+        return {
+          ok: false,
+          error: {
+            kind: 'refused',
+            message:
+              reason === undefined || reason.length === 0
+                ? 'GitHub refused this review.'
+                : `GitHub refused this review: ${reason}.`
+          }
+        }
+      }
+      if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
+        return notFoundIn(remote, input.number)
+      }
+      return errorResponse(
+        cause,
+        'Could not send the review.',
+        'Pull request review failed.',
+        READ_RATE_LIMITED_MESSAGE
+      )
+    } finally {
+      // A review that failed may still have landed; either way its comments and verdict show.
+      if (sent) {
+        cachedThreads.forget(key)
+        cachedDetail.forget(key)
+      }
+    }
+  }
+
+  const submitReview = (
+    input: PullRequestSubmitReviewInput
+  ): Promise<PullRequestSubmitReviewResponse> => {
+    const refusal = pullRequestSubmitReviewRefusal(input)
+    if (refusal !== null) {
+      return Promise.resolve({ ok: false, error: { kind: 'failed', message: refusal } })
+    }
+    return queueWrite(input, () => writeReview(input))
+  }
+
   return {
     list,
     detail,
@@ -1209,6 +1340,7 @@ export function createPullRequestService(options: {
     setFilesViewed,
     reviewThreads,
     replyToReviewThread,
-    setReviewThreadResolved
+    setReviewThreadResolved,
+    submitReview
   }
 }

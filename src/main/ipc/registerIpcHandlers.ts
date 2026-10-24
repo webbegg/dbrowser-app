@@ -58,6 +58,10 @@ import {
   type PullRequestReviewThreadsResponse,
   type PullRequestReviewThreadWriteResponse
 } from '@shared/contracts/pullRequestReviewThreads'
+import {
+  decodePullRequestSubmitReviewInput,
+  type PullRequestSubmitReviewResponse
+} from '@shared/contracts/pullRequestReview'
 
 import type { AgentRegistrations } from '../mcp/agentRegistration'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
@@ -101,6 +105,7 @@ export interface IpcHandlerDependencies {
     | 'reviewThreads'
     | 'replyToReviewThread'
     | 'setReviewThreadResolved'
+    | 'submitReview'
   >
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
@@ -441,6 +446,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       deps.pullRequests.setReviewThreadResolved(
         decodePullRequestSetReviewThreadResolvedInput(input)
       )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.submitPullRequestReview,
+    (_event, input: unknown): Promise<PullRequestSubmitReviewResponse> =>
+      deps.pullRequests.submitReview(decodePullRequestSubmitReviewInput(input))
   )
 
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {

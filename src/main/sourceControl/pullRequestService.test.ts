@@ -108,6 +108,9 @@ function setup(options: Setup = {}): {
     rest: {
       get: async () => {
         throw new Error('unexpected REST read')
+      },
+      post: async () => {
+        throw new Error('unexpected REST write')
       }
     },
     viewer: createGitHubViewerCache({ client, now: options.now ?? (() => NOW) }),

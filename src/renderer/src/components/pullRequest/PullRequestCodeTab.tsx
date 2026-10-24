@@ -12,13 +12,15 @@
  * Review conversations (`usePullRequestReviewThreads`) sit under their line
  * as annotations; those the diff has no line for (outdated, outside the
  * hunks) are listed above it, and each file header counts its own.
- * Upstream's tab also pages slices, scopes by commit and carries pending
- * comments; pending comments land with T7.
+ * Selecting lines (or the gutter's button) opens a comment there; it becomes
+ * pending beside the threads (`usePullRequestReview`), and the submit bar at
+ * the foot sends every pending comment with a verdict as one review.
+ * Upstream's tab also pages slices and scopes by commit.
  *
  * `PullRequestCodeTabView` draws a state it is handed; `PullRequestCodeTab`
  * connects it to the diff read.
  */
-import type { CodeViewItem } from '@pierre/diffs'
+import type { CodeViewItem, SelectedLineRange } from '@pierre/diffs'
 import type { CodeViewDiffItem, CodeViewHandle } from '@pierre/diffs/react'
 import {
   ChevronDownIcon,
@@ -37,6 +39,11 @@ import type { PullRequestDiff, PullRequestDiffError } from '@shared/contracts'
 import type { PullRequestReviewThread } from '@shared/contracts/pullRequestReviewThreads'
 import { useLocalStorage } from '../../hooks/useLocalStorage'
 import { usePullRequestDiff } from '../../hooks/usePullRequestDiff'
+import {
+  usePullRequestReview,
+  type PendingReviewComment,
+  type PullRequestReviewView
+} from '../../hooks/usePullRequestReview'
 import {
   usePullRequestReviewThreads,
   type PullRequestReviewThreadsView
@@ -63,7 +70,14 @@ import {
 } from './pullRequestCodeTab.logic'
 import { pullRequestErrorPresentation, type PullRequestSelection } from './pullRequestDetail.logic'
 import { PullRequestDiffStat } from './pullRequestPresentation'
+import {
+  PullRequestPendingCommentCard,
+  PullRequestReviewComposer,
+  type ReviewCommentActions
+} from './PullRequestReviewComments'
+import { PullRequestReviewSubmitBar } from './PullRequestReviewSubmitBar'
 import { PullRequestReviewThreadCard } from './PullRequestReviewThreadCard'
+import { placePendingReview, reviewCommentAnchor } from './pullRequestReview.logic'
 import {
   placeReviewThreads,
   reviewItemVersion,
@@ -84,6 +98,18 @@ const TOO_LARGE_TITLE = 'Too large to show here'
 
 const NO_THREADS: ReadonlyArray<PullRequestReviewThread> = []
 const NO_ANNOTATIONS: ReviewThreadAnnotation[] = []
+const NO_PENDING: ReadonlyArray<PendingReviewComment> = []
+const noop = (): void => undefined
+/** Stand-ins while no review is shown, so the callbacks below keep one identity. */
+const NO_REVIEW_ACTIONS: ReviewCommentActions & Pick<PullRequestReviewView, 'startComment'> = {
+  addComment: noop,
+  cancelComment: noop,
+  updateComment: noop,
+  removeComment: noop,
+  text: () => '',
+  setText: noop,
+  startComment: noop
+}
 
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
 const isDiffLayout = (value: unknown): value is DiffLayout =>
@@ -358,6 +384,7 @@ function DiffBody({
   number,
   viewed,
   threads,
+  review,
   onOpenGitHub,
   onOpenSettings
 }: {
@@ -367,6 +394,7 @@ function DiffBody({
   number: number
   viewed: PullRequestFilesViewedView | null
   threads: PullRequestReviewThreadsView | null
+  review: PullRequestReviewView | null
   onOpenGitHub: (url: string) => Promise<void>
   onOpenSettings: () => void
 }): React.JSX.Element {
@@ -378,6 +406,20 @@ function DiffBody({
   const treeEntries = useMemo(() => codeTabTreeEntries(files), [files])
   const threadList = threads?.threads ?? NO_THREADS
   const placed = useMemo(() => placeReviewThreads(files, threadList), [files, threadList])
+  const pendingComments = review?.comments ?? NO_PENDING
+  const composer = review?.composer ?? null
+  const pending = useMemo(
+    () => placePendingReview(files, placed.annotations, pendingComments, composer),
+    [composer, files, pendingComments, placed]
+  )
+  const { addComment, cancelComment, updateComment, removeComment, text, setText, startComment } =
+    review ?? NO_REVIEW_ACTIONS
+  const commentActions = useMemo<ReviewCommentActions>(
+    () => ({ addComment, cancelComment, updateComment, removeComment, text, setText }),
+    [addComment, cancelComment, removeComment, setText, text, updateComment]
+  )
+  const canSelectLines =
+    review !== null && review.commentDisabledReason === null && composer === null
   /** Folds the reader chose; any other file is folded exactly when it is marked viewed. */
   const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const isFolded = useCallback(
@@ -398,14 +440,14 @@ function DiffBody({
     []
   )
 
-  // One item per file, its review threads as annotations. The viewer redraws a reused item only
-  // when its version changes (ids are paths, the same across heads), so the diff's scope, the
-  // fold and where each thread sits are all part of it.
+  // One item per file, its review threads and pending comments as annotations. The viewer redraws
+  // a reused item only when its version changes (ids are paths, the same across heads), so the
+  // diff's scope, the fold and what sits at each line are all part of it.
   const items = useMemo<CodeViewDiffItem<ReviewThreadGroup>[]>(
     () =>
       files.map((file) => {
         const collapsed = isFolded(file)
-        const annotations = placed.annotations.get(file.id) ?? NO_ANNOTATIONS
+        const annotations = pending.annotations.get(file.id) ?? NO_ANNOTATIONS
         return {
           id: file.id,
           type: 'diff' as const,
@@ -415,7 +457,7 @@ function DiffBody({
           version: reviewItemVersion(scope, collapsed, annotations)
         }
       }),
-    [files, isFolded, placed, scope]
+    [files, isFolded, pending, scope]
   )
 
   // Stable: the viewer memoizes each header's portal on these callbacks.
@@ -477,21 +519,54 @@ function DiffBody({
     [changeViewed, filesById, placed, viewed]
   )
 
+  /** A comment opened, added or cancelled: the viewer's line selection goes. */
+  const clearSelection = useCallback(() => viewer?.setSelectedLines(null), [viewer])
+
   // A new identity redraws the cards on screen, which is how a read-only token reaches them.
   const renderAnnotation = useCallback(
-    (annotation: { readonly metadata?: ReviewThreadGroup }) =>
-      threads === null
-        ? null
-        : (annotation.metadata?.threads ?? NO_THREADS).map((thread) => (
-            <PullRequestReviewThreadCard
-              key={thread.id}
-              thread={thread}
-              actions={threads}
-              onOpenGitHub={onOpenGitHub}
-              onOpenSettings={onOpenSettings}
-            />
-          )),
-    [onOpenGitHub, onOpenSettings, threads]
+    (annotation: { readonly metadata?: ReviewThreadGroup }) => (
+      <>
+        {threads === null
+          ? null
+          : (annotation.metadata?.threads ?? NO_THREADS).map((thread) => (
+              <PullRequestReviewThreadCard
+                key={thread.id}
+                thread={thread}
+                actions={threads}
+                onOpenGitHub={onOpenGitHub}
+                onOpenSettings={onOpenSettings}
+              />
+            ))}
+        {(annotation.metadata?.pending ?? NO_PENDING).map((comment) => (
+          <PullRequestPendingCommentCard
+            key={comment.id}
+            comment={comment}
+            actions={commentActions}
+            onOpenGitHub={onOpenGitHub}
+          />
+        ))}
+        {annotation.metadata?.composer === true && composer !== null ? (
+          <PullRequestReviewComposer
+            anchor={composer}
+            actions={commentActions}
+            onClose={clearSelection}
+          />
+        ) : null}
+      </>
+    ),
+    [clearSelection, commentActions, composer, onOpenGitHub, onOpenSettings, threads]
+  )
+
+  // Dragging over line numbers selects a range and the gutter's button one line; both open a
+  // comment there, on a line of the diff.
+  const beginComment = useCallback(
+    (range: SelectedLineRange | null, context: { item: CodeViewItem<ReviewThreadGroup> }) => {
+      if (range === null) return
+      const file = filesById.get(context.item.id)
+      const anchor = file === undefined ? null : reviewCommentAnchor(file, range)
+      if (anchor !== null) startComment(anchor)
+    },
+    [filesById, startComment]
   )
 
   const revealFile = (path: string): void => {
@@ -510,9 +585,13 @@ function DiffBody({
       overflow: 'scroll' as const,
       theme: resolveDiffThemeName(resolvedTheme),
       themeType: resolvedTheme,
-      stickyHeaders: true
+      stickyHeaders: true,
+      enableLineSelection: canSelectLines,
+      enableGutterUtility: canSelectLines,
+      onLineSelectionEnd: beginComment,
+      onGutterUtilityClick: beginComment
     }),
-    [layout, resolvedTheme]
+    [beginComment, canSelectLines, layout, resolvedTheme]
   )
 
   if (files.length === 0) {
@@ -533,6 +612,26 @@ function DiffBody({
             onOpenGitHub={onOpenGitHub}
             onOpenSettings={onOpenSettings}
           />
+        ) : null}
+        {pending.unplaced.length > 0 ? (
+          <section
+            data-off-diff-pending
+            className="max-h-60 shrink-0 overflow-auto border-b border-border/60 py-1"
+          >
+            <p className="px-4 py-1 text-xs text-muted-foreground">
+              {pending.unplaced.length === 1
+                ? '1 pending comment not on a line of this diff'
+                : `${pending.unplaced.length} pending comments not on a line of this diff`}
+            </p>
+            {pending.unplaced.map((comment) => (
+              <PullRequestPendingCommentCard
+                key={comment.id}
+                comment={comment}
+                actions={commentActions}
+                onOpenGitHub={onOpenGitHub}
+              />
+            ))}
+          </section>
         ) : null}
         <div className="relative min-h-0 min-w-0 flex-1">
           {/* The viewer virtualizes against its own scroll container, so it owns the scrolling. */}
@@ -573,7 +672,9 @@ export function PullRequestCodeTabView({
   onOpenGitHub,
   onConnectGitHub,
   viewed = null,
-  threads = null
+  threads = null,
+  review = null,
+  viewerDidAuthor = false
 }: {
   diff: PullRequestDiff | null
   error: PullRequestDiffError | null
@@ -589,6 +690,10 @@ export function PullRequestCodeTabView({
   viewed?: PullRequestFilesViewedView | null
   /** The review conversations; without them the diff shows none. */
   threads?: PullRequestReviewThreadsView | null
+  /** The review being written; without it lines cannot be commented on. */
+  review?: PullRequestReviewView | null
+  /** The reader opened this pull request, so GitHub refuses their approval. */
+  viewerDidAuthor?: boolean
 }): React.JSX.Element {
   const [treeOpen, setTreeOpen] = useLocalStorage(FILE_TREE_STORAGE_KEY, false, isBoolean)
   const [layout, setLayout] = useLocalStorage<DiffLayout>(
@@ -662,6 +767,19 @@ export function PullRequestCodeTabView({
       {threads?.error ? (
         <Notice>{threads.error} Review conversations may be missing.</Notice>
       ) : null}
+      {review !== null && review.discarded > 0 ? (
+        <Notice
+          action={
+            <Button size="xs" variant="outline" onClick={review.dismissDiscarded}>
+              Dismiss
+            </Button>
+          }
+        >
+          {review.discarded === 1
+            ? 'The pull request changed, so 1 pending comment was discarded.'
+            : `The pull request changed, so ${review.discarded} pending comments were discarded.`}
+        </Notice>
+      ) : null}
       {threads?.truncated ? (
         <Notice action={<OpenOnGitHubButton size="xs" onOpen={openFilesOnGitHub} />}>
           Only the first 500 review conversations are shown.
@@ -676,9 +794,18 @@ export function PullRequestCodeTabView({
         number={number}
         viewed={viewed}
         threads={threads}
+        review={review}
         onOpenGitHub={onOpenGitHub}
         onOpenSettings={onConnectGitHub}
       />
+      {review !== null ? (
+        <PullRequestReviewSubmitBar
+          review={review}
+          readOnlyReason={threads?.readOnlyReason ?? null}
+          viewerDidAuthor={viewerDidAuthor}
+          onOpenSettings={onConnectGitHub}
+        />
+      ) : null}
     </div>
   )
 }
@@ -689,6 +816,7 @@ export function PullRequestCodeTab({
   pullRequestUrl,
   refreshToken,
   readOnly = false,
+  viewerDidAuthor = false,
   onOpenGitHub,
   onConnectGitHub
 }: {
@@ -698,6 +826,8 @@ export function PullRequestCodeTab({
   refreshToken: number
   /** The viewer's access to the repository is read-only, so files cannot be marked viewed. */
   readOnly?: boolean
+  /** The reader opened this pull request, so GitHub refuses their approval. */
+  viewerDidAuthor?: boolean
   onOpenGitHub: (url: string) => Promise<void>
   onConnectGitHub: () => void
 }): React.JSX.Element {
@@ -710,6 +840,10 @@ export function PullRequestCodeTab({
     readOnly
   })
   const threads = usePullRequestReviewThreads(selection)
+  const review = usePullRequestReview(selection, {
+    headSha: view.diff?.headSha ?? null,
+    threads
+  })
   const { refresh } = view
   const refreshViewed = viewed.refresh
   const refreshThreads = threads.refresh
@@ -735,6 +869,8 @@ export function PullRequestCodeTab({
       onConnectGitHub={onConnectGitHub}
       viewed={viewed}
       threads={threads}
+      review={review}
+      viewerDidAuthor={viewerDidAuthor}
     />
   )
 }

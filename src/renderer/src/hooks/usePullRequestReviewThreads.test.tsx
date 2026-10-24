@@ -257,6 +257,20 @@ describe('usePullRequestReviewThreads', () => {
     expect(fake.reads.at(-1)).toEqual(OTHER)
   })
 
+  it('turns read-only when another review write says the token cannot write', async () => {
+    const fake = bridge()
+    await render(fake)
+    act(() => latest?.markReadOnly())
+    expect(latest?.readOnlyReason).toBe(REVIEW_THREADS_READ_ONLY_MESSAGE)
+    await expect(latest?.reply('T1', 'x')).resolves.toEqual({
+      ok: false,
+      message: REVIEW_THREADS_READ_ONLY_MESSAGE
+    })
+    expect(fake.replies).toHaveLength(0)
+    await render(fake, OTHER)
+    expect(latest?.readOnlyReason).toBeNull()
+  })
+
   it('ignores an answer for a pull request the reader has left', async () => {
     const fake = bridge()
     await render(fake)

@@ -8,6 +8,7 @@ import type { PullRequestDiff, PullRequestDiffError, PullRequestDiffFile } from 
 import { PullRequestCodeTab, PullRequestCodeTabView } from './PullRequestCodeTab'
 import type { PullRequestReviewThread } from '@shared/contracts/pullRequestReviewThreads'
 import type { PullRequestReviewThreadsView } from '../../hooks/usePullRequestReviewThreads'
+import type { PendingReviewComment, PullRequestReviewView } from '../../hooks/usePullRequestReview'
 import type { PullRequestFilesViewedView } from './usePullRequestFilesViewed'
 
 // The real viewer is a virtualized custom element; this stand-in draws each
@@ -17,7 +18,10 @@ import type { PullRequestFilesViewedView } from './usePullRequestFilesViewed'
 const viewer = vi.hoisted(() => ({
   ready: true,
   scrollTo: vi.fn(),
-  attach: undefined as undefined | (() => void)
+  setSelectedLines: vi.fn(),
+  attach: undefined as undefined | (() => void),
+  /** The options the Code tab handed the viewer last, line selection included. */
+  options: undefined as undefined | Record<string, unknown>
 }))
 
 vi.mock('../diffs/StyledDiffCodeView', async () => {
@@ -25,6 +29,7 @@ vi.mock('../diffs/StyledDiffCodeView', async () => {
   return {
     StyledDiffCodeView: (props: {
       items: ReadonlyArray<CodeViewItem<unknown>>
+      options?: Record<string, unknown>
       viewerRef?: (handle: unknown) => void
       renderHeaderPrefix?: (item: CodeViewItem<unknown>) => ReactNode
       renderHeaderMetadata?: (item: CodeViewItem<unknown>) => ReactNode
@@ -34,8 +39,10 @@ vi.mock('../diffs/StyledDiffCodeView', async () => {
       ) => ReactNode
     }) => {
       const { viewerRef } = props
+      viewer.options = props.options
       useEffect(() => {
-        viewer.attach = () => viewerRef?.({ scrollTo: viewer.scrollTo })
+        viewer.attach = () =>
+          viewerRef?.({ scrollTo: viewer.scrollTo, setSelectedLines: viewer.setSelectedLines })
         if (viewer.ready) viewer.attach()
       }, [viewerRef])
       return (
@@ -44,6 +51,7 @@ vi.mock('../diffs/StyledDiffCodeView', async () => {
             <div
               key={item.id}
               data-file={item.type === 'diff' ? item.fileDiff.name : ''}
+              data-file-id={item.id}
               data-collapsed={String(item.collapsed === true)}
               data-version={String(item.version)}
             >
@@ -78,6 +86,8 @@ beforeEach(() => {
   window.localStorage.clear()
   viewer.ready = true
   viewer.scrollTo.mockClear()
+  viewer.setSelectedLines.mockClear()
+  viewer.options = undefined
 })
 
 afterEach(async () => {
@@ -131,6 +141,8 @@ async function render(state: {
   number?: number
   viewed?: PullRequestFilesViewedView
   threads?: PullRequestReviewThreadsView
+  review?: PullRequestReviewView
+  viewerDidAuthor?: boolean
 }): Promise<Handlers> {
   const handlers: Handlers = {
     onRetry: vi.fn<() => void>(),
@@ -147,6 +159,8 @@ async function render(state: {
         number={state.number ?? 7}
         {...(state.viewed ? { viewed: state.viewed } : {})}
         {...(state.threads ? { threads: state.threads } : {})}
+        {...(state.review ? { review: state.review } : {})}
+        {...(state.viewerDidAuthor === undefined ? {} : { viewerDidAuthor: state.viewerDidAuthor })}
         pullRequestUrl={URL}
         {...handlers}
       />
@@ -445,6 +459,7 @@ function threadsState(
     loading: false,
     error: null,
     readOnlyReason: null,
+    markReadOnly: vi.fn(),
     refresh: vi.fn(),
     reply: vi.fn(async () => ({ ok: true as const })),
     setResolved: vi.fn(async () => ({ ok: true as const })),
@@ -583,6 +598,246 @@ describe('PullRequestCodeTabView review threads', () => {
   })
 })
 
+function reviewState(patch: Partial<PullRequestReviewView> = {}): PullRequestReviewView {
+  return {
+    comments: [],
+    body: '',
+    composer: null,
+    discarded: 0,
+    dismissDiscarded: vi.fn(),
+    commentDisabledReason: null,
+    sending: null,
+    error: null,
+    startComment: vi.fn(),
+    cancelComment: vi.fn(),
+    addComment: vi.fn(),
+    updateComment: vi.fn(),
+    removeComment: vi.fn(),
+    setBody: vi.fn(),
+    text: () => '',
+    setText: vi.fn(),
+    submit: vi.fn(async () => ({ ok: true as const })),
+    ...patch
+  }
+}
+
+function pendingComment(
+  id: string,
+  patch: Partial<PendingReviewComment> = {}
+): PendingReviewComment {
+  return { id, path: 'a.ts', side: 'right', line: 2, body: `Pending ${id}`, ...patch }
+}
+
+function typeInto(element: Element | null | undefined, value: string): void {
+  expect(element).toBeTruthy()
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+  act(() => {
+    setter?.call(element, value)
+    element!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+/** What the viewer hands the Code tab when the reader finishes selecting lines in a file. */
+function selectLines(path: string, range: Record<string, unknown>): void {
+  const handler = viewer.options?.onLineSelectionEnd as
+    ((range: unknown, context: unknown) => void) | undefined
+  expect(handler).toBeTypeOf('function')
+  act(() => handler?.(range, { item: { id: path, type: 'diff' } }))
+}
+
+describe('PullRequestCodeTabView pending review', () => {
+  const version = (path: string): string | null | undefined =>
+    container.querySelector(`[data-file="${path}"]`)?.getAttribute('data-version')
+
+  it('lets the reader select lines, and opens a comment there', async () => {
+    const review = reviewState()
+    await render({ diff: diff([threeLines('a.ts')]), threads: threadsState([]), review })
+    expect(viewer.options).toMatchObject({ enableLineSelection: true, enableGutterUtility: true })
+    expect(viewer.options?.onGutterUtilityClick).toBe(viewer.options?.onLineSelectionEnd)
+    const fileId = container.querySelector('[data-file="a.ts"]')?.getAttribute('data-file-id')
+    selectLines(fileId!, { start: 1, end: 3, side: 'additions' })
+    expect(review.startComment).toHaveBeenCalledWith({
+      path: 'a.ts',
+      side: 'right',
+      line: 3,
+      startLine: 1
+    })
+    selectLines(fileId!, { start: 9, end: 9, side: 'additions' })
+    expect(review.startComment).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns line selection off while a comment is open or commenting is not possible', async () => {
+    await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([]),
+      review: reviewState({ composer: { path: 'a.ts', side: 'right', line: 2 } })
+    })
+    expect(viewer.options).toMatchObject({ enableLineSelection: false, enableGutterUtility: false })
+    await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([]),
+      review: reviewState({ commentDisabledReason: 'Read-only.' })
+    })
+    expect(viewer.options).toMatchObject({ enableLineSelection: false })
+  })
+
+  it('writes the comment under its line and adds it as pending, or cancels it', async () => {
+    const review = reviewState({ composer: { path: 'a.ts', side: 'right', line: 3, startLine: 1 } })
+    await render({ diff: diff([threeLines('a.ts')]), threads: threadsState([]), review })
+    const composer = container.querySelector(
+      '[data-file="a.ts"] [data-annotation="additions:3"] [data-review-composer]'
+    )
+    expect(composer?.textContent).toContain('a.ts:1–3')
+    expect(button('Add comment')?.disabled).toBe(true)
+    typeInto(composer?.querySelector('textarea'), 'Why these?')
+    expect(review.setText).toHaveBeenCalledWith('composer', 'Why these?')
+    await click(button('Add comment'))
+    expect(review.addComment).toHaveBeenCalledWith('Why these?')
+    expect(viewer.setSelectedLines).toHaveBeenCalledWith(null)
+    await click(button('Cancel'))
+    expect(review.cancelComment).toHaveBeenCalled()
+  })
+
+  it('shows pending comments under their line beside threads, and edits or removes them', async () => {
+    const review = reviewState({ comments: [pendingComment('p1')] })
+    await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([reviewThread('T1')]),
+      review
+    })
+    const line = container.querySelector('[data-file="a.ts"] [data-annotation="additions:2"]')
+    expect(line?.querySelector('[data-review-thread="T1"]')).not.toBeNull()
+    const card = line?.querySelector('[data-pending-comment="p1"]')
+    expect(card?.textContent).toContain('Pending')
+    expect(card?.textContent).toContain('Pending p1')
+    await click(card?.querySelector('[aria-label="Edit pending comment"]'))
+    typeInto(card?.querySelector('textarea'), 'Edited')
+    await click(button('Save'))
+    expect(review.updateComment).toHaveBeenCalledWith('p1', 'Edited')
+    await click(card?.querySelector('[aria-label="Remove pending comment"]'))
+    expect(review.removeComment).toHaveBeenCalledWith('p1')
+  })
+
+  it('gives a file a new version when its pending comments change', async () => {
+    const files = diff([threeLines('a.ts'), threeLines('b.ts')])
+    await render({ diff: files, threads: threadsState([]), review: reviewState() })
+    const before = { a: version('a.ts'), b: version('b.ts') }
+    await render({
+      diff: files,
+      threads: threadsState([]),
+      review: reviewState({ comments: [pendingComment('p1')] })
+    })
+    expect(version('a.ts')).not.toBe(before.a)
+    expect(version('b.ts')).toBe(before.b)
+  })
+
+  it('says when pending comments were dropped because the pull request changed', async () => {
+    const review = reviewState({ discarded: 2 })
+    await render({ diff: diff([threeLines('a.ts')]), threads: threadsState([]), review })
+    expect(container.textContent).toContain(
+      'The pull request changed, so 2 pending comments were discarded.'
+    )
+    await click(button('Dismiss'))
+    expect(review.dismissDiscarded).toHaveBeenCalled()
+  })
+
+  it('submits the review with the verdict the reader picks, counting pending comments', async () => {
+    const review = reviewState({ comments: [pendingComment('p1'), pendingComment('p2')] })
+    await render({ diff: diff([threeLines('a.ts')]), threads: threadsState([]), review })
+    const bar = container.querySelector('[data-review-submit]')
+    expect(bar?.textContent).toContain('2 pending comments')
+    typeInto(bar?.querySelector('textarea'), 'Summary')
+    expect(review.setBody).toHaveBeenCalledWith('Summary')
+    await click(button('Request changes'))
+    expect(review.submit).toHaveBeenCalledWith('REQUEST_CHANGES')
+    await click(button('Approve'))
+    expect(review.submit).toHaveBeenLastCalledWith('APPROVE')
+    await click(button('Comment'))
+    expect(review.submit).toHaveBeenLastCalledWith('COMMENT')
+  })
+
+  it('cannot send an empty comment or change request, but can approve', async () => {
+    await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([]),
+      review: reviewState()
+    })
+    expect(button('Comment')?.disabled).toBe(true)
+    expect(button('Request changes')?.disabled).toBe(true)
+    expect(button('Approve')?.disabled).toBe(false)
+  })
+
+  it('turns off approving and requesting changes on the reader’s own pull request, saying why', async () => {
+    const review = reviewState({ body: 'Notes' })
+    await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([]),
+      review,
+      viewerDidAuthor: true
+    })
+    const reason = 'You can’t approve or request changes on your own pull request.'
+    expect(button('Approve')?.disabled).toBe(true)
+    expect(button('Approve')?.title).toBe(reason)
+    expect(button('Request changes')?.disabled).toBe(true)
+    expect(button('Comment')?.disabled).toBe(false)
+    expect(container.querySelector('[data-review-submit]')?.textContent).toContain(reason)
+    await click(button('Comment'))
+    expect(review.submit).toHaveBeenCalledWith('COMMENT')
+  })
+
+  it('shows the read-only state on the review and points to Settings', async () => {
+    const reason =
+      'This token can’t write to pull requests. Give it “Pull requests: Read and write” in Settings → Source control.'
+    const handlers = await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([], { readOnlyReason: reason }),
+      review: reviewState({ comments: [pendingComment('p1')], commentDisabledReason: reason })
+    })
+    const bar = container.querySelector('[data-review-submit]')
+    expect(bar?.querySelector('[data-review-read-only]')?.textContent).toContain(reason)
+    for (const name of ['Comment', 'Request changes', 'Approve']) {
+      expect(button(name)?.disabled).toBe(true)
+    }
+    await click(bar?.querySelector('[data-review-read-only] button'))
+    expect(handlers.onConnectGitHub).toHaveBeenCalled()
+  })
+
+  it('opens a comment on removed lines on the left, and none outside the hunk', async () => {
+    const removed = file({
+      path: 'd.ts',
+      additions: 1,
+      deletions: 3,
+      patch:
+        'diff --git a/d.ts b/d.ts\n--- a/d.ts\n+++ b/d.ts\n@@ -10,4 +10,2 @@\n-a\n-b\n-c\n ctx\n+n\n'
+    })
+    const review = reviewState()
+    await render({ diff: diff([removed]), threads: threadsState([]), review })
+    const fileId = container.querySelector('[data-file="d.ts"]')?.getAttribute('data-file-id')
+    selectLines(fileId!, { start: 30, end: 30, side: 'additions' })
+    expect(review.startComment).not.toHaveBeenCalled()
+    selectLines(fileId!, { start: 12, end: 10, side: 'deletions', endSide: 'deletions' })
+    expect(review.startComment).toHaveBeenLastCalledWith({
+      path: 'd.ts',
+      side: 'left',
+      line: 12,
+      startLine: 10
+    })
+    selectLines(fileId!, { start: 10, end: 11, side: 'deletions', endSide: 'additions' })
+    expect(review.startComment).toHaveBeenLastCalledWith({ path: 'd.ts', side: 'right', line: 11 })
+  })
+
+  it('says why the last review was not sent', async () => {
+    await render({
+      diff: diff([threeLines('a.ts')]),
+      threads: threadsState([]),
+      review: reviewState({ error: 'GitHub could not place this review on the lines shown.' })
+    })
+    expect(container.querySelector('[data-review-submit] [role="alert"]')?.textContent).toBe(
+      'GitHub could not place this review on the lines shown.'
+    )
+  })
+})
+
 describe('PullRequestCodeTab', () => {
   it('reads the diff again, past main’s cache, when the header’s refresh bumps its token', async () => {
     const getPullRequestDiff = vi.fn(async (input: { number: number }) => ({
@@ -646,5 +901,173 @@ describe('PullRequestCodeTab', () => {
     await act(async () => root.render(tab(1)))
     expect(getPullRequestReviewThreads).toHaveBeenCalledTimes(2)
     expect(getPullRequestReviewThreads).toHaveBeenLastCalledWith({ ...selection, refresh: true })
+  })
+  it('sends one review with the comment written on selected lines, then clears it and reads again', async () => {
+    const selection = { projectId: 'p1', repository: 'owner/review', number: 43 }
+    const getPullRequestReviewThreads = vi.fn(async () => ({
+      ok: true as const,
+      threads: { ...selection, threads: [], truncated: false },
+      fetchedAt: '2026-10-21T00:00:00.000Z'
+    }))
+    const getPullRequestDetail = vi.fn(async () => ({
+      ok: false as const,
+      error: { kind: 'network' as const, message: 'Offline.' }
+    }))
+    const submitPullRequestReview = vi.fn(async () => ({
+      ok: true as const,
+      state: 'COMMENTED' as const
+    }))
+    vi.stubGlobal('desktopBridge', {
+      getPullRequestDiff: vi.fn(async () => ({
+        ok: true as const,
+        diff: diff([threeLines('a.ts')], { repository: selection.repository, number: 43 }),
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestReviewThreads,
+      getPullRequestDetail,
+      submitPullRequestReview
+    })
+    await act(async () =>
+      root.render(
+        <PullRequestCodeTab
+          selection={selection}
+          pullRequestUrl={URL}
+          refreshToken={0}
+          onOpenGitHub={async () => undefined}
+          onConnectGitHub={() => undefined}
+        />
+      )
+    )
+    const fileId = container.querySelector('[data-file="a.ts"]')?.getAttribute('data-file-id')
+    selectLines(fileId!, { start: 2, end: 2, side: 'additions' })
+    typeInto(container.querySelector('[data-review-composer] textarea'), 'Why?')
+    await click(button('Add comment'))
+    expect(
+      container.querySelector('[data-annotation="additions:2"] [data-pending-comment]')
+    ).not.toBeNull()
+    expect(container.querySelector('[data-review-submit]')?.textContent).toContain(
+      '1 pending comment'
+    )
+    await click(button('Comment'))
+    expect(submitPullRequestReview).toHaveBeenCalledTimes(1)
+    expect(submitPullRequestReview).toHaveBeenCalledWith({
+      ...selection,
+      headSha: 'a'.repeat(40),
+      event: 'COMMENT',
+      body: '',
+      comments: [{ path: 'a.ts', side: 'right', line: 2, body: 'Why?' }]
+    })
+    expect(container.querySelector('[data-pending-comment]')).toBeNull()
+    expect(getPullRequestReviewThreads).toHaveBeenLastCalledWith({ ...selection, refresh: true })
+    expect(getPullRequestDetail).toHaveBeenLastCalledWith({ ...selection, refresh: true })
+  })
+
+  it('turns the review and the conversations read-only when the token cannot write, keeping the summary', async () => {
+    const selection = { projectId: 'p1', repository: 'owner/forbidden', number: 44 }
+    const submitPullRequestReview = vi.fn(async () => ({
+      ok: false as const,
+      error: {
+        kind: 'forbidden' as const,
+        message: 'GitHub did not let this token review pull requests in owner/forbidden.'
+      }
+    }))
+    vi.stubGlobal('desktopBridge', {
+      getPullRequestDiff: vi.fn(async () => ({
+        ok: true as const,
+        diff: diff([threeLines('a.ts')], { repository: selection.repository, number: 44 }),
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestReviewThreads: vi.fn(async () => ({
+        ok: true as const,
+        threads: { ...selection, threads: [reviewThread('T1')], truncated: false },
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestDetail: vi.fn(async () => ({
+        ok: false as const,
+        error: { kind: 'network' as const, message: 'Offline.' }
+      })),
+      submitPullRequestReview
+    })
+    const onConnectGitHub = vi.fn()
+    await act(async () =>
+      root.render(
+        <PullRequestCodeTab
+          selection={selection}
+          pullRequestUrl={URL}
+          refreshToken={0}
+          onOpenGitHub={async () => undefined}
+          onConnectGitHub={onConnectGitHub}
+        />
+      )
+    )
+    typeInto(container.querySelector('[data-review-submit] textarea'), 'Looks good')
+    await click(button('Comment'))
+    expect(submitPullRequestReview).toHaveBeenCalledTimes(1)
+    const reason =
+      'This token can’t write to pull requests. Give it “Pull requests: Read and write” in Settings → Source control.'
+    const bar = container.querySelector('[data-review-submit]')
+    expect(bar?.querySelector('[data-review-read-only]')?.textContent).toContain(reason)
+    expect(bar?.textContent).not.toContain('GitHub did not let')
+    await click(bar?.querySelector('[data-review-read-only] button'))
+    expect(onConnectGitHub).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-review-thread="T1"]')?.textContent).toContain(reason)
+    expect(button('Comment')?.disabled).toBe(true)
+    expect(button('Approve')?.disabled).toBe(true)
+    expect(bar?.querySelector('textarea')?.value).toBe('Looks good')
+    expect(viewer.options).toMatchObject({ enableLineSelection: false, enableGutterUtility: false })
+  })
+
+  it('shows GitHub’s reason when it refuses the review, keeping the comment and the summary', async () => {
+    const selection = { projectId: 'p1', repository: 'owner/refused', number: 45 }
+    const submitPullRequestReview = vi.fn(async () => ({
+      ok: false as const,
+      error: {
+        kind: 'refused' as const,
+        message:
+          'GitHub refused this review: User can only have one pending review per pull request.'
+      }
+    }))
+    vi.stubGlobal('desktopBridge', {
+      getPullRequestDiff: vi.fn(async () => ({
+        ok: true as const,
+        diff: diff([threeLines('a.ts')], { repository: selection.repository, number: 45 }),
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestReviewThreads: vi.fn(async () => ({
+        ok: true as const,
+        threads: { ...selection, threads: [], truncated: false },
+        fetchedAt: '2026-10-21T00:00:00.000Z'
+      })),
+      getPullRequestDetail: vi.fn(async () => ({
+        ok: false as const,
+        error: { kind: 'network' as const, message: 'Offline.' }
+      })),
+      submitPullRequestReview
+    })
+    await act(async () =>
+      root.render(
+        <PullRequestCodeTab
+          selection={selection}
+          pullRequestUrl={URL}
+          refreshToken={0}
+          onOpenGitHub={async () => undefined}
+          onConnectGitHub={() => undefined}
+        />
+      )
+    )
+    const fileId = container.querySelector('[data-file="a.ts"]')?.getAttribute('data-file-id')
+    selectLines(fileId!, { start: 2, end: 2, side: 'additions' })
+    typeInto(container.querySelector('[data-review-composer] textarea'), 'Why?')
+    await click(button('Add comment'))
+    typeInto(container.querySelector('[data-review-submit] textarea'), 'Summary')
+    await click(button('Comment'))
+    expect(submitPullRequestReview).toHaveBeenCalledTimes(1)
+    const bar = container.querySelector('[data-review-submit]')
+    expect(bar?.querySelector('[role="alert"]')?.textContent).toBe(
+      'GitHub refused this review: User can only have one pending review per pull request.'
+    )
+    expect(bar?.querySelector('[data-review-read-only]')).toBeNull()
+    expect(bar?.querySelector('textarea')?.value).toBe('Summary')
+    expect(container.querySelector('[data-pending-comment]')).not.toBeNull()
   })
 })

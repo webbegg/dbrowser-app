@@ -24,13 +24,20 @@ export class GitHubApiError extends Error {
   readonly status: number | undefined
   /** The GraphQL error types GitHub named (`FORBIDDEN`, …); empty otherwise. */
   readonly types: ReadonlyArray<string>
+  /**
+   * Why GitHub refused a REST request, from its JSON body (`errors[]`, else
+   * `message`), cleaned of control characters and capped; undefined when the
+   * body named no reason. Only ever GitHub's own words, never the request.
+   */
+  readonly detail: string | undefined
 
   constructor(
     kind: GitHubApiErrorKind,
     message: string,
     retryAt?: number,
     status?: number,
-    types: ReadonlyArray<string> = []
+    types: ReadonlyArray<string> = [],
+    detail?: string
   ) {
     super(message)
     this.name = 'GitHubApiError'
@@ -38,7 +45,48 @@ export class GitHubApiError extends Error {
     this.retryAt = retryAt
     this.status = status
     this.types = types
+    this.detail = detail
   }
+}
+
+const DETAIL_MAX_LENGTH = 300
+
+/** One line of printable text, at most `DETAIL_MAX_LENGTH` characters. */
+function cleanDetail(text: string): string | undefined {
+  const line = text
+    .replace(/[\r\n\t]+/gu, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  if (line.length === 0) return undefined
+  return line.length > DETAIL_MAX_LENGTH ? `${line.slice(0, DETAIL_MAX_LENGTH - 1)}…` : line
+}
+
+/** The reason a REST refusal's JSON body gives: its `errors[]` (text or `message`, else `field code`), else its `message`. */
+function restRefusalDetail(body: string): string | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const { message, errors } = parsed as Record<string, unknown>
+  const reasons = Array.isArray(errors)
+    ? errors.flatMap((error): string[] => {
+        if (typeof error === 'string') return [error]
+        if (typeof error !== 'object' || error === null) return []
+        const entry = error as Record<string, unknown>
+        if (typeof entry.message === 'string') return [entry.message]
+        const named = [entry.field, entry.code].filter(
+          (part): part is string => typeof part === 'string'
+        )
+        return named.length > 0 ? [named.join(' ')] : []
+      })
+    : []
+  if (reasons.length > 0) return cleanDetail(reasons.join('; '))
+  return typeof message === 'string' ? cleanDetail(message) : undefined
 }
 
 /**
@@ -295,7 +343,8 @@ export async function sendGitHubRequest(
           : `GitHub could not answer (HTTP ${response.status}).`,
         undefined,
         response.status,
-        request.graphql ? graphQlErrorTypes(read.text) : []
+        request.graphql ? graphQlErrorTypes(read.text) : [],
+        request.graphql ? undefined : restRefusalDetail(read.text)
       )
   }
   options.rateLimit.recordSuccess(scope)

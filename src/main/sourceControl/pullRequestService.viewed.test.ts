@@ -106,7 +106,7 @@ function setup(
     credentials,
     resolver,
     client,
-    rest: { get: vi.fn() },
+    rest: { get: vi.fn(), post: vi.fn() },
     viewer: createGitHubViewerCache({ client, now: () => NOW }),
     now: () => NOW
   })
@@ -399,7 +399,7 @@ function setupOverFetch(options: {
       })
     },
     client,
-    rest: { get: vi.fn() },
+    rest: { get: vi.fn(), post: vi.fn() },
     viewer: createGitHubViewerCache({ client, now: () => NOW }),
     now: () => NOW
   })

@@ -4,7 +4,8 @@
  * that answer them: a reply, resolve and reopen. Every write reads the
  * conversations again afterwards, since part of it may have landed even when
  * it failed. A write GitHub refuses for the token turns the conversations
- * read-only for that pull request, with what to change in Settings.
+ * read-only for that pull request, with what to change in Settings; a review
+ * refused the same way (`usePullRequestReview`) latches the same state.
  *
  * Reply drafts and which resolved conversations the reader opened are kept
  * per pull request outside React state, so a card the diff viewer unmounts
@@ -121,6 +122,8 @@ export interface PullRequestReviewThreadsView {
   readonly error: string | null
   /** GitHub refused a write for this token; writes stay off for this pull request. */
   readonly readOnlyReason: string | null
+  /** Another write for this pull request (a review) was refused for the token: writes go off. */
+  readonly markReadOnly: () => void
   /** Reads the conversations again past main's cache. */
   readonly refresh: () => void
   readonly reply: (threadId: string, body: string) => Promise<ReviewThreadActionResult>
@@ -162,6 +165,11 @@ export function usePullRequestReviewThreads(
     }
   }, [scopeKey])
 
+  const markReadOnly = useCallback(() => {
+    readOnlyRef.current = REVIEW_THREADS_READ_ONLY_MESSAGE
+    setReadOnlyReason(REVIEW_THREADS_READ_ONLY_MESSAGE)
+  }, [])
+
   const write = useCallback(
     async (
       threadId: string,
@@ -184,15 +192,12 @@ export function usePullRequestReviewThreads(
         return { ok: true }
       }
       if (response.error.kind === 'forbidden') {
-        if (scope.current === sentFrom) {
-          readOnlyRef.current = REVIEW_THREADS_READ_ONLY_MESSAGE
-          setReadOnlyReason(REVIEW_THREADS_READ_ONLY_MESSAGE)
-        }
+        if (scope.current === sentFrom) markReadOnly()
         return { ok: false, message: REVIEW_THREADS_READ_ONLY_MESSAGE }
       }
       return { ok: false, message: response.error.message }
     },
-    [number, projectId, repository, store]
+    [markReadOnly, number, projectId, repository, store]
   )
 
   const reply = useCallback(
@@ -227,6 +232,7 @@ export function usePullRequestReviewThreads(
       loading: read.loading,
       error,
       readOnlyReason,
+      markReadOnly,
       refresh,
       reply,
       setResolved,
@@ -242,6 +248,7 @@ export function usePullRequestReviewThreads(
       read.loading,
       read.truncated,
       readOnlyReason,
+      markReadOnly,
       refresh,
       reply,
       setDraft,
