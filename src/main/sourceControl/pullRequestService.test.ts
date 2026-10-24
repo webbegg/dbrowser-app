@@ -104,6 +104,12 @@ function setup(options: Setup = {}): {
     credentials,
     resolver,
     client,
+    // The list and the detail read GraphQL only.
+    rest: {
+      get: async () => {
+        throw new Error('unexpected REST read')
+      }
+    },
     viewer: createGitHubViewerCache({ client, now: options.now ?? (() => NOW) }),
     now: options.now ?? (() => NOW)
   })
@@ -559,6 +565,49 @@ describe('createPullRequestService detail edge cases', () => {
     releases[1]!()
     await Promise.all([refresh, joined])
     expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the refresh answer when an older read finishes after it', async () => {
+    const releases: Array<() => void> = []
+    const { service, query } = setup({
+      answer: () =>
+        new Promise((resolve) => {
+          const title = releases.length === 0 ? 'Old' : 'New'
+          releases.push(() => resolve(detailAnswer({ title })))
+        })
+    })
+    const older = service.detail(INPUT)
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1))
+    const refresh = service.detail({ ...INPUT, refresh: true })
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+    releases[1]!()
+    expect(await refresh).toMatchObject({ ok: true, detail: { title: 'New' } })
+    releases[0]!()
+    expect(await older).toMatchObject({ ok: true, detail: { title: 'Old' } })
+    expect(await service.detail(INPUT)).toMatchObject({ ok: true, detail: { title: 'New' } })
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives the detail its own rate limit copy and keeps the list wording', async () => {
+    const { service } = setup({
+      answer: async () => {
+        throw new GitHubApiError('rate_limited', 'limited')
+      }
+    })
+    expect(await service.detail(INPUT)).toEqual({
+      ok: false,
+      error: {
+        kind: 'rate_limited',
+        message: 'GitHub rate limit reached. Try again once it resets.'
+      }
+    })
+    expect(await service.list(OPEN)).toEqual({
+      ok: false,
+      error: {
+        kind: 'rate_limited',
+        message: 'GitHub rate limit reached. The list reads again once it resets.'
+      }
+    })
   })
 
   it('still logs an unexpected list failure as a list failure', async () => {

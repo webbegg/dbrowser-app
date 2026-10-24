@@ -20,6 +20,7 @@ import {
   type GitHubAuthStatus,
   type Project,
   type PullRequestDetailResponse,
+  type PullRequestDiffResponse,
   type PullRequestListResponse,
   type ServerProvider,
   type TerminalSnapshot
@@ -148,6 +149,11 @@ const DETAIL_RESPONSE: PullRequestDetailResponse = {
   error: { kind: 'not_found', message: 'This pull request does not belong to the project.' }
 }
 
+const DIFF_RESPONSE: PullRequestDiffResponse = {
+  ok: false,
+  error: { kind: 'too_large', message: "This pull request's changes are too large to show here." }
+}
+
 const LIST_RESPONSE: PullRequestListResponse = {
   ok: true,
   result: {
@@ -230,7 +236,8 @@ beforeEach(() => {
   }
   pullRequests = {
     list: vi.fn(async () => LIST_RESPONSE),
-    detail: vi.fn(async () => DETAIL_RESPONSE)
+    detail: vi.fn(async () => DETAIL_RESPONSE),
+    diff: vi.fn(async () => DIFF_RESPONSE)
   }
   openExternal = vi.fn(async () => undefined)
   terminals = {
@@ -652,6 +659,34 @@ describe('registerIpcHandlers', () => {
       })
     ).rejects.toThrow('Invalid pull request repository')
     await expect(invoke(IPC_CHANNELS.getPullRequestDetail, null)).rejects.toThrow(TypeError)
+  })
+
+  it('reads a pull request diff from a checked input only', async () => {
+    expect(IPC_CHANNELS.getPullRequestDiff).toBe('desktop:get-pull-request-diff')
+    await expect(
+      invoke(IPC_CHANNELS.getPullRequestDiff, {
+        projectId: PROJECT.id,
+        repository: 'acme/web',
+        number: 7,
+        refresh: true,
+        token: 'ignored'
+      })
+    ).resolves.toEqual(DIFF_RESPONSE)
+    expect(pullRequests.diff).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      repository: 'acme/web',
+      number: 7,
+      refresh: true
+    })
+    await expect(
+      invoke(IPC_CHANNELS.getPullRequestDiff, {
+        projectId: PROJECT.id,
+        repository: 'acme/web',
+        number: 0
+      })
+    ).rejects.toThrow('Invalid pull request number')
+    await expect(invoke(IPC_CHANNELS.getPullRequestDiff, 'acme/web#7')).rejects.toThrow(TypeError)
+    expect(pullRequests.diff).toHaveBeenCalledTimes(1)
   })
 
   it('opens, closes and lists terminals from checked input only', async () => {

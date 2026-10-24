@@ -136,4 +136,22 @@ describe('createGitHubGraphQlClient', () => {
     const { client: garbled } = client(async () => new Response('<html>', { status: 200 }))
     expect((await failure(garbled.query(CREDENTIAL, 'q'))).kind).toBe('failed')
   })
+
+  it('stops reading an answer larger than a list holds and fails it', async () => {
+    let pulled = 0
+    const chunk = new TextEncoder().encode(' '.repeat(64 * 1024))
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1
+        if (pulled > 1024) controller.close()
+        else controller.enqueue(chunk)
+      }
+    })
+    const { client: instance } = client(async () => new Response(stream, { status: 200 }))
+    const error = await failure(instance.query(CREDENTIAL, 'q'))
+    expect(error.kind).toBe('failed')
+    expect(error.message).toBe('GitHub answered with more than a list holds.')
+    // 8 MiB is 128 chunks; the 64 MiB body is never read to its end.
+    expect(pulled).toBeLessThan(140)
+  })
 })
