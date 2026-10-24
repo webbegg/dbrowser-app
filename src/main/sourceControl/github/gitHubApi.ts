@@ -57,6 +57,13 @@ function graphQlErrors(body: string): ReadonlyArray<GraphQlError> | undefined {
   }
 }
 
+/** The types of a GraphQL answer's errors (`FORBIDDEN`, `NOT_FOUND`, …); empty when it has none. */
+export function graphQlErrorTypes(body: string): ReadonlyArray<string> {
+  return (
+    graphQlErrors(body)?.flatMap((error) => (error.type === undefined ? [] : [error.type])) ?? []
+  )
+}
+
 /**
  * GitHub reports a failed GraphQL document with HTTP 200 and an `errors`
  * list, so a GraphQL body is read for its error types as well as its status.

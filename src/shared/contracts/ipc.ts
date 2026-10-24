@@ -41,7 +41,26 @@ import type {
 } from './preview'
 import type { PreviewPickEvent } from './pick'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
+import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
+import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
+import type {
+  PullRequestSubmitReviewInput,
+  PullRequestSubmitReviewResponse
+} from './pullRequestReview'
+import type {
+  PullRequestReplyToReviewThreadInput,
+  PullRequestReviewThreadsInput,
+  PullRequestReviewThreadsResponse,
+  PullRequestReviewThreadWriteResponse,
+  PullRequestSetReviewThreadResolvedInput
+} from './pullRequestReviewThreads'
+import type {
+  PullRequestSetFilesViewedInput,
+  PullRequestSetFilesViewedResponse,
+  PullRequestViewedFilesInput,
+  PullRequestViewedFilesResponse
+} from './pullRequestViewed'
 import type { ClientSettings } from './settings'
 import type { GitHubAuthStatus } from './sourceControl'
 import type {
@@ -87,6 +106,14 @@ export const IPC_CHANNELS = {
   listPullRequests: 'desktop:list-pull-requests',
   refreshPullRequests: 'desktop:refresh-pull-requests',
   openPullRequestUrl: 'desktop:open-pull-request-url',
+  getPullRequestDetail: 'desktop:get-pull-request-detail',
+  getPullRequestDiff: 'desktop:get-pull-request-diff',
+  getPullRequestViewedFiles: 'desktop:get-pull-request-viewed-files',
+  setPullRequestFilesViewed: 'desktop:set-pull-request-files-viewed',
+  getPullRequestReviewThreads: 'desktop:get-pull-request-review-threads',
+  replyToPullRequestReviewThread: 'desktop:reply-to-pull-request-review-thread',
+  setPullRequestReviewThreadResolved: 'desktop:set-pull-request-review-thread-resolved',
+  submitPullRequestReview: 'desktop:submit-pull-request-review',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalWrite: 'desktop:terminal-write',
@@ -239,6 +266,59 @@ export interface DesktopBridge {
   refreshPullRequests: (input: PullRequestListInput) => Promise<PullRequestListResponse>
   /** Opens a pull request in the default browser; only `https://github.com/` URLs. */
   openPullRequestUrl: (url: string) => Promise<void>
+  /**
+   * One pull request in full (body, SHAs, reviewers, checks) from the
+   * project's GitHub repository; answers within 30 s come from a cache unless
+   * `refresh` is set.
+   */
+  getPullRequestDetail: (input: PullRequestDetailInput) => Promise<PullRequestDetailResponse>
+  /**
+   * One pull request's changes, file by file: the unified diff, or GitHub's
+   * paged file list when the diff is too large. Same input, cache and errors
+   * as `getPullRequestDetail`, plus `too_large`.
+   */
+  getPullRequestDiff: (input: PullRequestDiffInput) => Promise<PullRequestDiffResponse>
+  /**
+   * Which files of a pull request the reader marked viewed on GitHub, with
+   * the head they were read at. Same input and cache as `getPullRequestDetail`.
+   */
+  getPullRequestViewedFiles: (
+    input: PullRequestViewedFilesInput
+  ) => Promise<PullRequestViewedFilesResponse>
+  /**
+   * Marks (or unmarks) up to 100 files as viewed on GitHub, at the head the
+   * reader saw: a pull request that moved since answers `stale`, a token that
+   * may not write answers `forbidden`.
+   */
+  setPullRequestFilesViewed: (
+    input: PullRequestSetFilesViewedInput
+  ) => Promise<PullRequestSetFilesViewedResponse>
+  /**
+   * The review conversations of a pull request with their first comments.
+   * Same input and cache as `getPullRequestDetail`.
+   */
+  getPullRequestReviewThreads: (
+    input: PullRequestReviewThreadsInput
+  ) => Promise<PullRequestReviewThreadsResponse>
+  /**
+   * Replies to one conversation of the pull request; a token that may not
+   * write answers `forbidden`.
+   */
+  replyToPullRequestReviewThread: (
+    input: PullRequestReplyToReviewThreadInput
+  ) => Promise<PullRequestReviewThreadWriteResponse>
+  /** Resolves one conversation, or opens it again; `forbidden` as for a reply. */
+  setPullRequestReviewThreadResolved: (
+    input: PullRequestSetReviewThreadResolvedInput
+  ) => Promise<PullRequestReviewThreadWriteResponse>
+  /**
+   * Sends one review whole (verdict, summary, inline comments) at the head
+   * the reader saw: a pull request that moved since answers `stale`, a token
+   * that may not write answers `forbidden`.
+   */
+  submitPullRequestReview: (
+    input: PullRequestSubmitReviewInput
+  ) => Promise<PullRequestSubmitReviewResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`

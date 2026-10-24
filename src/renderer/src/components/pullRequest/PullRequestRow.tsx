@@ -1,10 +1,11 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * One pull request on the list page. Pressing it opens the pull request on
- * GitHub for now (the detail panel arrives later); the stack popover, speed
- * actions and link context menu of the upstream row are left out.
+ * One pull request on the list page. Pressing it opens the pull request in
+ * the detail panel beside the list; a trailing button still opens it on
+ * GitHub. The stack popover, speed actions and link context menu of the
+ * upstream row are left out.
  */
-import { SearchIcon } from 'lucide-react'
+import { ExternalLinkIcon, SearchIcon } from 'lucide-react'
 import { memo } from 'react'
 
 import type { PullRequestListEntry } from '@shared/contracts/pullRequest'
@@ -71,7 +72,9 @@ function PullRequestRowImpl({
   entry,
   showRepository,
   matchedElsewhere,
-  onOpen
+  selected = false,
+  onSelect,
+  onOpenOnGitHub
 }: {
   entry: PullRequestListEntry
   showRepository: boolean
@@ -80,19 +83,23 @@ function PullRequestRowImpl({
    * description, a comment, a commit message.
    */
   matchedElsewhere?: boolean
-  onOpen: (entry: PullRequestListEntry) => void
+  /** This row's pull request is the one open in the detail panel. */
+  selected?: boolean
+  onSelect: (entry: PullRequestListEntry) => void
+  onOpenOnGitHub: (entry: PullRequestListEntry) => void
 }) {
   return (
     <div
       className={cn(
-        'flex items-center rounded-md [content-visibility:auto] [contain-intrinsic-block-size:56.5px]',
-        'hover:bg-accent/60'
+        'group/pr-row flex items-center rounded-md [content-visibility:auto] [contain-intrinsic-block-size:56.5px]',
+        selected ? 'bg-accent' : 'hover:bg-accent/60'
       )}
     >
       <button
         type="button"
-        onClick={() => onOpen(entry)}
-        title={`Open #${entry.number} on GitHub`}
+        onClick={() => onSelect(entry)}
+        title={`Show #${entry.number}`}
+        {...(selected ? { 'aria-current': true } : {})}
         className={cn(
           PULL_REQUEST_ROW_CLASS,
           PAGE_ROW_CLASS,
@@ -157,6 +164,21 @@ function PullRequestRowImpl({
           updatedAt={entry.updatedAt}
         />
       </button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label={`Open #${entry.number} on GitHub`}
+              onClick={() => onOpenOnGitHub(entry)}
+              className="mr-1.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            />
+          }
+        >
+          <ExternalLinkIcon aria-hidden className="size-3.5" />
+        </TooltipTrigger>
+        <TooltipPopup>Open on GitHub</TooltipPopup>
+      </Tooltip>
     </div>
   )
 }

@@ -104,6 +104,15 @@ function setup(options: Setup = {}): {
     credentials,
     resolver,
     client,
+    // The list and the detail read GraphQL only.
+    rest: {
+      get: async () => {
+        throw new Error('unexpected REST read')
+      },
+      post: async () => {
+        throw new Error('unexpected REST write')
+      }
+    },
     viewer: createGitHubViewerCache({ client, now: options.now ?? (() => NOW) }),
     now: options.now ?? (() => NOW)
   })
@@ -336,5 +345,283 @@ describe('createPullRequestService', () => {
     expect(response.result.errors).toEqual([
       { projectId: 'p100', projectTitle: 'p100', message: 'Something went wrong' }
     ])
+  })
+})
+
+function detailAnswer(overrides: Record<string, unknown> = {}): unknown {
+  return {
+    data: {
+      repository: {
+        viewerPermission: 'READ',
+        pullRequest: {
+          id: 'PR_1',
+          number: 7,
+          title: 'PR 7',
+          url: 'https://github.com/acme/web/pull/7',
+          body: '',
+          state: 'OPEN',
+          isDraft: false,
+          mergeable: 'MERGEABLE',
+          reviewDecision: null,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          createdAt: '2026-10-01T00:00:00Z',
+          updatedAt: '2026-10-02T00:00:00Z',
+          mergedAt: null,
+          closedAt: null,
+          headRefName: 'feat/7',
+          baseRefName: 'main',
+          headRefOid: 'a'.repeat(40),
+          baseRefOid: 'b'.repeat(40),
+          viewerDidAuthor: true,
+          author: { login: 'octocat' },
+          latestReviews: { nodes: [] },
+          reviewRequests: { nodes: [] },
+          labels: { nodes: [] },
+          commits: { nodes: [] },
+          ...overrides
+        }
+      }
+    }
+  }
+}
+
+describe('createPullRequestService detail', () => {
+  const INPUT = { projectId: 'web', repository: 'acme/web', number: 7 }
+
+  it('reads one pull request of the project repository with its variables', async () => {
+    const { service, query } = setup({ answer: async () => detailAnswer() })
+    const response = await service.detail(INPUT)
+    expect(response).toMatchObject({
+      ok: true,
+      fetchedAt: new Date(NOW).toISOString(),
+      detail: {
+        projectId: 'web',
+        repository: 'acme/web',
+        number: 7,
+        nodeId: 'PR_1',
+        viewerPermission: 'read'
+      }
+    })
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0]?.[2]).toEqual({ owner: 'acme', name: 'web', number: 7 })
+    expect(query.mock.calls[0]?.[3]).toEqual({ interactive: true })
+  })
+
+  it('matches the repository without regard to case', async () => {
+    const { service } = setup({ answer: async () => detailAnswer() })
+    const response = await service.detail({ ...INPUT, repository: 'ACME/Web' })
+    expect(response).toMatchObject({ ok: true, detail: { repository: 'acme/web' } })
+  })
+
+  it('refuses a repository that is not the project remote, without asking GitHub', async () => {
+    const { service, query, credentials } = setup()
+    const response = await service.detail({ ...INPUT, repository: 'other/repo' })
+    expect(response).toEqual({
+      ok: false,
+      error: { kind: 'not_found', message: 'This pull request does not belong to the project.' }
+    })
+    expect(query).not.toHaveBeenCalled()
+    expect(credentials.get).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unknown project and a project without a GitHub remote', async () => {
+    const { service, query } = setup({ remotes: { '/repo/web': null } })
+    for (const input of [{ ...INPUT, projectId: 'missing' }, INPUT]) {
+      const response = await service.detail(input)
+      expect(response).toMatchObject({ ok: false, error: { kind: 'not_found' } })
+    }
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it('asks the reader to connect GitHub when there is no credential', async () => {
+    const { service, query } = setup({ credential: null })
+    const response = await service.detail(INPUT)
+    expect(response).toEqual({
+      ok: false,
+      error: {
+        kind: 'auth_required',
+        message:
+          'Connect GitHub to open pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
+      }
+    })
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it('answers not_found when GitHub has no such pull request', async () => {
+    const { service } = setup({
+      answer: async () => ({ data: { repository: { pullRequest: null } } })
+    })
+    const response = await service.detail(INPUT)
+    expect(response).toEqual({
+      ok: false,
+      error: { kind: 'not_found', message: 'GitHub has no pull request #7 in acme/web.' }
+    })
+  })
+
+  it('caches a detail for 30 s, and refresh asks again', async () => {
+    let now = NOW
+    const { service, query } = setup({ answer: async () => detailAnswer(), now: () => now })
+    await service.detail(INPUT)
+    await service.detail(INPUT)
+    expect(query).toHaveBeenCalledTimes(1)
+    await service.detail({ ...INPUT, refresh: true })
+    expect(query).toHaveBeenCalledTimes(2)
+    now += 30_000
+    await service.detail(INPUT)
+    expect(query).toHaveBeenCalledTimes(3)
+  })
+
+  it('shares one read between concurrent askers', async () => {
+    const { service, query } = setup({ answer: async () => detailAnswer() })
+    const [first, second] = await Promise.all([service.detail(INPUT), service.detail(INPUT)])
+    expect(first).toEqual(second)
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the credential when GitHub refuses the token', async () => {
+    const { service, credentials } = setup({
+      answer: async () => {
+        throw new GitHubApiError('auth_invalid', 'GitHub refused the token (401).')
+      }
+    })
+    const response = await service.detail(INPUT)
+    expect(response).toMatchObject({ ok: false, error: { kind: 'auth_invalid' } })
+    expect(credentials.invalidate).toHaveBeenCalledTimes(1)
+  })
+
+  it('maps rate limits and network failures like the list', async () => {
+    const retryAt = NOW + 60_000
+    const limited = setup({
+      answer: async () => {
+        throw new GitHubApiError('rate_limited', 'limited', retryAt)
+      }
+    })
+    expect(await limited.service.detail(INPUT)).toMatchObject({
+      ok: false,
+      error: { kind: 'rate_limited', retryAt: new Date(retryAt).toISOString() }
+    })
+    const offline = setup({
+      answer: async () => {
+        throw new GitHubApiError('network', 'Could not reach GitHub. Check your connection.')
+      }
+    })
+    expect(await offline.service.detail(INPUT)).toEqual({
+      ok: false,
+      error: { kind: 'network', message: 'Could not reach GitHub. Check your connection.' }
+    })
+  })
+})
+
+describe('createPullRequestService detail edge cases', () => {
+  const INPUT = { projectId: 'web', repository: 'acme/web', number: 7 }
+
+  it('answers not_found when GitHub reports the number as NOT_FOUND', async () => {
+    // GitHub answers HTTP 200 with a NOT_FOUND error, which the client throws as not_found.
+    const { service } = setup({
+      answer: async () => {
+        throw new GitHubApiError('not_found', 'GitHub could not find what was asked for.')
+      }
+    })
+    expect(await service.detail({ ...INPUT, number: 99999 })).toEqual({
+      ok: false,
+      error: { kind: 'not_found', message: 'GitHub has no pull request #99999 in acme/web.' }
+    })
+  })
+
+  it('answers not_found when GitHub returns a different pull request number', async () => {
+    const { service } = setup({ answer: async () => detailAnswer({ number: 8 }) })
+    expect(await service.detail(INPUT)).toMatchObject({ ok: false, error: { kind: 'not_found' } })
+  })
+
+  it('resolves the remote again on refresh, like the list', async () => {
+    const { service, resolver } = setup({ answer: async () => detailAnswer() })
+    await service.detail(INPUT)
+    expect(resolver.resolve).toHaveBeenLastCalledWith('/repo/web', { refresh: false })
+    await service.detail({ ...INPUT, refresh: true })
+    expect(resolver.resolve).toHaveBeenLastCalledWith('/repo/web', { refresh: true })
+  })
+
+  it('keeps a refresh shared while an older read finishes', async () => {
+    const releases: Array<() => void> = []
+    const { service, query } = setup({
+      answer: () =>
+        new Promise((resolve) => {
+          // The older read finds nothing (not cached); the refresh finds the pull request.
+          const found = releases.length > 0
+          releases.push(() =>
+            resolve(found ? detailAnswer() : { data: { repository: { pullRequest: null } } })
+          )
+        })
+    })
+    const older = service.detail(INPUT)
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1))
+    const refresh = service.detail({ ...INPUT, refresh: true })
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+    releases[0]!()
+    await older
+    // The refresh is still running: a plain read joins it instead of asking again.
+    const joined = service.detail({ ...INPUT, refresh: false })
+    // Let the plain read get past its own awaits to the in-flight check while the refresh runs.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    releases[1]!()
+    await Promise.all([refresh, joined])
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the refresh answer when an older read finishes after it', async () => {
+    const releases: Array<() => void> = []
+    const { service, query } = setup({
+      answer: () =>
+        new Promise((resolve) => {
+          const title = releases.length === 0 ? 'Old' : 'New'
+          releases.push(() => resolve(detailAnswer({ title })))
+        })
+    })
+    const older = service.detail(INPUT)
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1))
+    const refresh = service.detail({ ...INPUT, refresh: true })
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+    releases[1]!()
+    expect(await refresh).toMatchObject({ ok: true, detail: { title: 'New' } })
+    releases[0]!()
+    expect(await older).toMatchObject({ ok: true, detail: { title: 'Old' } })
+    expect(await service.detail(INPUT)).toMatchObject({ ok: true, detail: { title: 'New' } })
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives the detail its own rate limit copy and keeps the list wording', async () => {
+    const { service } = setup({
+      answer: async () => {
+        throw new GitHubApiError('rate_limited', 'limited')
+      }
+    })
+    expect(await service.detail(INPUT)).toEqual({
+      ok: false,
+      error: {
+        kind: 'rate_limited',
+        message: 'GitHub rate limit reached. Try again once it resets.'
+      }
+    })
+    expect(await service.list(OPEN)).toEqual({
+      ok: false,
+      error: {
+        kind: 'rate_limited',
+        message: 'GitHub rate limit reached. The list reads again once it resets.'
+      }
+    })
+  })
+
+  it('still logs an unexpected list failure as a list failure', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { service } = setup({
+      answer: async () => {
+        throw new Error('boom')
+      }
+    })
+    await service.list(OPEN)
+    expect(log).toHaveBeenCalledWith('Pull request list failed.', expect.any(Error))
+    log.mockRestore()
   })
 })

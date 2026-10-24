@@ -12,7 +12,9 @@ import {
   decodeSetProjectEnvFileValueInput,
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
+  decodePullRequestDetailInput,
   decodePullRequestListInput,
+  decodePullRequestSetFilesViewedInput,
   decodeProviderRefreshInput,
   decodeSetupTerminalOpenInput,
   decodeTerminalCloseInput,
@@ -40,12 +42,26 @@ import {
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
   type ProjectEnvSnapshot,
+  type PullRequestDetailResponse,
+  type PullRequestDiffResponse,
+  type PullRequestSetFilesViewedResponse,
+  type PullRequestViewedFilesResponse,
   type PullRequestListResponse,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
   type TerminalSummary
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
+import {
+  decodePullRequestReplyToReviewThreadInput,
+  decodePullRequestSetReviewThreadResolvedInput,
+  type PullRequestReviewThreadsResponse,
+  type PullRequestReviewThreadWriteResponse
+} from '@shared/contracts/pullRequestReviewThreads'
+import {
+  decodePullRequestSubmitReviewInput,
+  type PullRequestSubmitReviewResponse
+} from '@shared/contracts/pullRequestReview'
 
 import type { AgentRegistrations } from '../mcp/agentRegistration'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
@@ -79,7 +95,18 @@ export interface IpcHandlerDependencies {
   /** `shell.openPath`: resolves with an error message, or `''` on success. */
   readonly openPath: (path: string) => Promise<string>
   readonly gitHubAuth: GitHubAuth
-  readonly pullRequests: Pick<PullRequestService, 'list'>
+  readonly pullRequests: Pick<
+    PullRequestService,
+    | 'list'
+    | 'detail'
+    | 'diff'
+    | 'viewedFiles'
+    | 'setFilesViewed'
+    | 'reviewThreads'
+    | 'replyToReviewThread'
+    | 'setReviewThreadResolved'
+    | 'submitReview'
+  >
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
@@ -372,6 +399,59 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
         { ...decodePullRequestListInput(input), background: false },
         { refresh: true }
       )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestDetail,
+    (_event, input: unknown): Promise<PullRequestDetailResponse> =>
+      deps.pullRequests.detail(decodePullRequestDetailInput(input))
+  )
+
+  // The diff asks the same question as the detail, so it is checked the same way.
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestDiff,
+    (_event, input: unknown): Promise<PullRequestDiffResponse> =>
+      deps.pullRequests.diff(decodePullRequestDetailInput(input))
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestViewedFiles,
+    (_event, input: unknown): Promise<PullRequestViewedFilesResponse> =>
+      deps.pullRequests.viewedFiles(decodePullRequestDetailInput(input))
+  )
+
+  // A write: only the decoded fields reach main's GitHub call, which adds the token itself.
+  ipc.handle(
+    IPC_CHANNELS.setPullRequestFilesViewed,
+    (_event, input: unknown): Promise<PullRequestSetFilesViewedResponse> =>
+      deps.pullRequests.setFilesViewed(decodePullRequestSetFilesViewedInput(input))
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.getPullRequestReviewThreads,
+    (_event, input: unknown): Promise<PullRequestReviewThreadsResponse> =>
+      deps.pullRequests.reviewThreads(decodePullRequestDetailInput(input))
+  )
+
+  // Writes: only the decoded fields reach main's GitHub call, which adds the token itself.
+  ipc.handle(
+    IPC_CHANNELS.replyToPullRequestReviewThread,
+    (_event, input: unknown): Promise<PullRequestReviewThreadWriteResponse> =>
+      deps.pullRequests.replyToReviewThread(decodePullRequestReplyToReviewThreadInput(input))
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.setPullRequestReviewThreadResolved,
+    (_event, input: unknown): Promise<PullRequestReviewThreadWriteResponse> =>
+      deps.pullRequests.setReviewThreadResolved(
+        decodePullRequestSetReviewThreadResolvedInput(input)
+      )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.submitPullRequestReview,
+    (_event, input: unknown): Promise<PullRequestSubmitReviewResponse> =>
+      deps.pullRequests.submitReview(decodePullRequestSubmitReviewInput(input))
   )
 
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {

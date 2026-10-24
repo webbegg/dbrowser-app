@@ -7,9 +7,14 @@
  * way it was left. Free text waits 250 ms before it is sent to GitHub; until
  * the answer lands, the rows already on screen are narrowed locally.
  *
+ * Selecting a row opens that pull request in a split view beside the list.
+ * The selection lives in the URL too (`selectedProjectId`,
+ * `selectedRepository`, `selectedNumber`), apart from the list controls, so
+ * changing a filter keeps the open pull request and a reload or Back restores
+ * it. Escape or the panel's close button closes it.
+ *
  * Ported from the upstream list route without its multi-server pieces, the
- * right-hand detail panel and the condensing scroll header: a row opens the
- * pull request on github.com for now.
+ * right-panel placement of the detail and the condensing scroll header.
  */
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import {
@@ -50,6 +55,7 @@ import {
   type PullRequestFilterOption
 } from '@renderer/components/pullRequest/PullRequestListFilters'
 import { PullRequestListGhost } from '@renderer/components/pullRequest/PullRequestGhosts'
+import { PullRequestDetailPanel } from '@renderer/components/pullRequest/PullRequestDetailPanel'
 import { PullRequestRow } from '@renderer/components/pullRequest/PullRequestRow'
 import { PullRequestsUnavailableState } from '@renderer/components/pullRequest/PullRequestsUnavailableState'
 import { PullRequestGlyph } from '@renderer/components/pullRequest/pullRequestIcons'
@@ -75,6 +81,7 @@ import {
   isPullRequestListSort,
   isPullRequestListState,
   isPullRequestReviewFilter,
+  CLEARED_PULL_REQUEST_LIST_FILTERS,
   pullRequestListPreferences,
   readPullRequestListPreferences,
   writePullRequestListPreferences,
@@ -82,6 +89,16 @@ import {
   type PullRequestListPreferences,
   type PullRequestListSort
 } from '@renderer/components/pullRequest/pullRequestListPreferences'
+import {
+  clearPullRequestSelection,
+  decodePullRequestSelection,
+  isSelectedPullRequest,
+  pullRequestErrorPresentation,
+  pullRequestSelectionFromSearch,
+  selectPullRequestSearch,
+  shouldCloseDetailOnKey,
+  type PullRequestSelectionSearch
+} from '@renderer/components/pullRequest/pullRequestDetail.logic'
 import { useLiveRefresh } from '@renderer/components/pullRequest/useLiveRefresh'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -98,10 +115,14 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/t
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { pullRequestListKey, usePullRequestsStore } from '@renderer/pullRequestsStore'
 
-/** Every list control is optional in the URL; absent ones fall back to the defaults. */
-export type PullRequestsSearch = Partial<PullRequestListPreferences> & {
-  readonly labels?: ReadonlyArray<string>
-}
+/**
+ * Every list control is optional in the URL; absent ones fall back to the
+ * defaults. The selected pull request rides beside them.
+ */
+export type PullRequestsSearch = Partial<PullRequestListPreferences> &
+  PullRequestSelectionSearch & {
+    readonly labels?: ReadonlyArray<string>
+  }
 
 /** Long enough that a keystroke does not become a request, short enough to feel answered. */
 const SEARCH_DEBOUNCE_MS = 250
@@ -186,8 +207,28 @@ export function validatePullRequestsSearch(raw: Record<string, unknown>): PullRe
     ...(isPullRequestReviewFilter(raw.review) ? { review: raw.review } : {}),
     ...(isPullRequestChecksFilter(raw.checks) ? { checks: raw.checks } : {}),
     ...(author ? { author } : {}),
-    ...(labels ? { labels } : {})
+    ...(labels ? { labels } : {}),
+    ...decodePullRequestSelection(raw)
   }
+}
+
+/** The search for new list controls; the open pull request stays open. */
+export function listScopeSearch(
+  next: PullRequestListPreferences,
+  current: PullRequestsSearch
+): PullRequestsSearch {
+  const { selectedProjectId, selectedRepository, selectedNumber } = current
+  return {
+    ...pullRequestListPreferences(next),
+    ...(selectedProjectId === undefined ? {} : { selectedProjectId }),
+    ...(selectedRepository === undefined ? {} : { selectedRepository }),
+    ...(selectedNumber === undefined ? {} : { selectedNumber })
+  }
+}
+
+/** Whether the URL names any list control; a link that only selects a pull request does not. */
+export function hasListControls(search: PullRequestsSearch): boolean {
+  return Object.keys(clearPullRequestSelection(search)).length > 0
 }
 
 export const Route = createFileRoute('/pull-requests')({
@@ -310,28 +351,9 @@ function PullRequestRefreshControl({
   )
 }
 
-/** What a failed read means for the reader, and the fix they can take from here. */
+/** What a failed list read means for the reader, and the fix they can take from here. */
 function errorPresentation(error: PullRequestListError): { title: string; detail: string } {
-  switch (error.kind) {
-    case 'auth_required':
-      return { title: 'Connect GitHub', detail: error.message }
-    case 'auth_invalid':
-      return { title: 'GitHub refused the token', detail: error.message }
-    case 'rate_limited': {
-      const resetsAt = error.retryAt ? new Date(error.retryAt) : null
-      return {
-        title: 'GitHub rate limit reached',
-        detail:
-          resetsAt && !Number.isNaN(resetsAt.getTime())
-            ? `${error.message} It resets at ${resetsAt.toLocaleTimeString()}.`
-            : error.message
-      }
-    }
-    case 'network':
-      return { title: 'Could not reach GitHub', detail: error.message }
-    default:
-      return { title: 'Could not load pull requests', detail: error.message }
-  }
+  return pullRequestErrorPresentation(error, 'Could not load pull requests')
 }
 
 function PullRequestsRoute(): React.JSX.Element {
@@ -353,17 +375,17 @@ function PullRequestsRoute(): React.JSX.Element {
 
   const updateSearch = useCallback(
     (next: PullRequestListPreferences) =>
-      void navigate({ search: pullRequestListPreferences(next), replace: true }),
+      void navigate({ search: (current) => listScopeSearch(next, current), replace: true }),
     [navigate]
   )
 
-  // Arriving with no list controls in the URL (the sidebar, the palette)
-  // reopens the list the way it was left.
+  // Arriving with no list controls in the URL (the sidebar, the palette, a
+  // link that only selects a pull request) reopens the list the way it was left.
   const restoredRef = useRef(false)
   useEffect(() => {
     if (restoredRef.current) return
     restoredRef.current = true
-    if (Object.keys(search).length > 0) return
+    if (hasListControls(search)) return
     const remembered = readPullRequestListPreferences()
     if (!isDefaultListScope(remembered)) updateSearch(remembered)
   }, [search, updateSearch])
@@ -504,6 +526,30 @@ function PullRequestsRoute(): React.JSX.Element {
     [result?.errors]
   )
 
+  const { selectedProjectId, selectedRepository, selectedNumber } = search
+  const selection = useMemo(
+    () => pullRequestSelectionFromSearch({ selectedProjectId, selectedRepository, selectedNumber }),
+    [selectedNumber, selectedProjectId, selectedRepository]
+  )
+  const selectEntry = useCallback(
+    (entry: PullRequestListEntry) =>
+      void navigate({ search: (current) => selectPullRequestSearch(current, entry) }),
+    [navigate]
+  )
+  const closeSelection = useCallback(
+    () => void navigate({ search: (current) => clearPullRequestSelection(current) }),
+    [navigate]
+  )
+  const selectionOpen = selection !== null
+  useEffect(() => {
+    if (!selectionOpen) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (shouldCloseDetailOnKey(event)) closeSelection()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [closeSelection, selectionOpen])
+
   const openEntry = useCallback(
     (entry: PullRequestListEntry) => {
       openUrl(entry.url).catch((cause: unknown) => {
@@ -538,6 +584,7 @@ function PullRequestsRoute(): React.JSX.Element {
         loadingMore={false}
         refreshing={false}
         onClearQuery={() => updateListScope({ q: undefined })}
+        onClearFilters={() => updateListScope(CLEARED_PULL_REQUEST_LIST_FILTERS)}
         onLoadMore={() => undefined}
         onRefresh={refreshFromHost}
       />
@@ -594,6 +641,7 @@ function PullRequestsRoute(): React.JSX.Element {
         loadingMore={false}
         refreshing={refreshing}
         onClearQuery={() => updateListScope({ q: undefined })}
+        onClearFilters={() => updateListScope(CLEARED_PULL_REQUEST_LIST_FILTERS)}
         onLoadMore={() => undefined}
         onRefresh={refreshFromHost}
       />
@@ -609,11 +657,13 @@ function PullRequestsRoute(): React.JSX.Element {
                 key={pullRequestEntryKey(entry)}
                 entry={entry}
                 showRepository
+                selected={isSelectedPullRequest(selection, entry)}
                 matchedElsewhere={
                   typedParsed.text.length > 0 &&
                   scorePullRequestMatch(entry, typedParsed.text) <= MATCHED_ELSEWHERE_SCORE
                 }
-                onOpen={openEntry}
+                onSelect={selectEntry}
+                onOpenOnGitHub={openEntry}
               />
             ))}
           </div>
@@ -622,8 +672,8 @@ function PullRequestsRoute(): React.JSX.Element {
     )
   }
 
-  return (
-    <WorkspacePage title="Pull Requests" width="expanded" contentClassName="min-h-full gap-4">
+  const list = (
+    <>
       <div className="@container/pr-list flex flex-wrap items-center gap-2">
         <div className="min-w-0 basis-full @lg/pr-list:basis-0 @lg/pr-list:flex-1">
           <PullRequestSearchInput
@@ -694,6 +744,31 @@ function PullRequestsRoute(): React.JSX.Element {
           <span>Narrow your search to find more pull requests.</span>
         </div>
       ) : null}
+    </>
+  )
+
+  if (selection === null) {
+    return (
+      <WorkspacePage title="Pull Requests" width="expanded" contentClassName="min-h-full gap-4">
+        {list}
+      </WorkspacePage>
+    )
+  }
+
+  return (
+    <WorkspacePage title="Pull Requests" fill>
+      <div className="flex min-h-0 flex-1">
+        <div className="topbar-scroll-fade min-h-0 w-[min(42%,30rem)] shrink-0 overflow-y-auto border-r border-border/60">
+          <div className="flex min-h-full flex-col gap-4 px-3 pt-4 pb-12">{list}</div>
+        </div>
+        <div className="min-h-0 min-w-0 flex-1">
+          <PullRequestDetailPanel
+            selection={selection}
+            onClose={closeSelection}
+            onConnectGitHub={connectGitHub}
+          />
+        </div>
+      </div>
     </WorkspacePage>
   )
 }

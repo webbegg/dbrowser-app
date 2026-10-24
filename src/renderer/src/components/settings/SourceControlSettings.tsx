@@ -148,9 +148,9 @@ export function SourceControlSettings(): React.JSX.Element {
             fine-grained token
             <ExternalLinkIcon aria-hidden className="size-3" />
           </a>{' '}
-          with read-only Pull requests access to your repositories. If the GitHub CLI is installed,
-          running <code className="rounded bg-muted px-1 py-px text-2xs">gh auth login</code> also
-          works.
+          with “Pull requests: Read and write” access to your repositories, so you can review and
+          comment on pull requests here. If the GitHub CLI is installed, running{' '}
+          <code className="rounded bg-muted px-1 py-px text-2xs">gh auth login</code> also works.
         </p>
       </form>
     </SettingsGroup>

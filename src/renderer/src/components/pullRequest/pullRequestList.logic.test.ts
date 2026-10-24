@@ -21,6 +21,7 @@ import {
   sortPullRequestGroups
 } from './pullRequestList.logic'
 import {
+  CLEARED_PULL_REQUEST_LIST_FILTERS,
   pullRequestListPreferences,
   readPullRequestListPreferences,
   writePullRequestListPreferences
@@ -758,5 +759,26 @@ describe('remembered pull request list controls', () => {
     expect(() =>
       writePullRequestListPreferences({ involvement: 'all', state: 'open' }, denied)
     ).not.toThrow()
+  })
+})
+
+describe('CLEARED_PULL_REQUEST_LIST_FILTERS', () => {
+  it('resets every filter to the default scope and keeps the search and the sort', () => {
+    const filtered = {
+      involvement: 'authored',
+      state: 'merged',
+      projectId: 'p1',
+      host: 'github.com',
+      q: 'review',
+      draft: 'hide',
+      review: 'approved',
+      checks: 'failing',
+      author: 'octocat',
+      labels: ['bug'],
+      sort: 'updated'
+    } as const
+    expect(
+      pullRequestListPreferences({ ...filtered, ...CLEARED_PULL_REQUEST_LIST_FILTERS })
+    ).toEqual({ involvement: 'all', state: 'open', q: 'review', sort: 'updated' })
   })
 })

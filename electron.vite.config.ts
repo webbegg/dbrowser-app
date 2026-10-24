@@ -92,6 +92,11 @@ export default defineConfig({
       }),
       react(),
       tailwindcss()
-    ]
+    ],
+    worker: {
+      // `@pierre/diffs`' highlighting worker loads its grammars and Shiki's
+      // WASM engine with dynamic imports, which only an ES module worker can split.
+      format: 'es'
+    }
   }
 })
