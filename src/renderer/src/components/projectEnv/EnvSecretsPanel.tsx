@@ -4,6 +4,10 @@
  * names are listed; Reveal fetches one value and shows it until hidden,
  * keeping it in this row's state only. Setting, replacing and deleting each
  * ask first. Without OS encryption nothing can be saved, and the tab says so.
+ *
+ * The panel knows no scope: its caller hands it the secret keys (with each
+ * row's pending and error state), whether encryption is available, and the
+ * actions that write, reveal and delete them.
  */
 import { EyeIcon, EyeOffIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -22,32 +26,42 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { Label } from '@renderer/components/ui/label'
-import { useProjectEnvStore } from '@renderer/projectEnvStore'
-import {
-  envActionKey,
-  envKeyError,
-  envValueError,
-  type ProjectEnvState
-} from '@renderer/projectEnvStore.logic'
+import { envKeyError, envValueError } from '@renderer/projectEnvStore.logic'
 import { ConfirmRemoveDialog } from './ConfirmRemoveDialog'
 
 const MASK = '••••••••'
 
+/** One listed secret: its key and the state of the last action on it. */
+export interface SecretsPanelItem {
+  readonly key: string
+  /** An action on this secret is in flight. */
+  readonly pending?: boolean
+  /** Why the last action on this secret failed. */
+  readonly error?: string
+}
+
+/** What the panel does with secrets; each rejects with the message to show. */
+export interface SecretsPanelActions {
+  readonly setSecret: (key: string, value: string) => Promise<void>
+  readonly deleteSecret: (key: string) => Promise<void>
+  /** The stored value, or `null` when the secret no longer exists. */
+  readonly revealSecret: (key: string) => Promise<string | null>
+}
+
 /** Sets a new secret, or replaces one (`fixedKey`). Saving is the confirmation. */
 function SecretDialog({
-  projectId,
+  setSecret,
   open,
   onOpenChange,
   fixedKey,
   takenKeys
 }: {
-  projectId: string
+  setSecret: SecretsPanelActions['setSecret']
   open: boolean
   onOpenChange: (open: boolean) => void
   fixedKey: string | null
   takenKeys: readonly string[]
 }): React.JSX.Element {
-  const setSecret = useProjectEnvStore((state) => state.setSecret)
   const id = useId()
   const [key, setKey] = useState('')
   const [value, setValue] = useState('')
@@ -72,7 +86,7 @@ function SecretDialog({
     if (!canSave) return
     setSaving(true)
     setFailure(null)
-    void setSecret(projectId, name, value)
+    void setSecret(name, value)
       .then(() => close(false))
       .catch((cause: unknown) => {
         setFailure(cause instanceof Error ? cause.message : 'An error occurred.')
@@ -138,20 +152,18 @@ function SecretDialog({
 }
 
 function SecretRow({
-  projectId,
+  actions,
   secretKey,
   editable,
   pending,
   error
 }: {
-  projectId: string
+  actions: SecretsPanelActions
   secretKey: string
   editable: boolean
   pending: boolean
   error: string | undefined
 }): React.JSX.Element {
-  const revealSecret = useProjectEnvStore((state) => state.revealSecret)
-  const deleteSecret = useProjectEnvStore((state) => state.deleteSecret)
   // Only this row holds a revealed value, and only while it is shown.
   const [revealed, setRevealed] = useState<string | null>(null)
   const [revealError, setRevealError] = useState<string | null>(null)
@@ -164,7 +176,8 @@ function SecretRow({
       return
     }
     setRevealError(null)
-    void revealSecret(projectId, secretKey)
+    void actions
+      .revealSecret(secretKey)
       .then((value) => {
         if (value === null) setRevealError('This secret no longer exists.')
         else setRevealed(value)
@@ -223,7 +236,7 @@ function SecretRow({
       {revealError ? <p className="text-destructive-foreground text-xs">{revealError}</p> : null}
       {error ? <p className="text-destructive-foreground text-xs">{error}</p> : null}
       <SecretDialog
-        projectId={projectId}
+        setSecret={actions.setSecret}
         open={replacing}
         onOpenChange={setReplacing}
         fixedKey={secretKey}
@@ -237,8 +250,8 @@ function SecretRow({
         confirmLabel="Delete"
         onConfirm={() => {
           setRevealed(null)
-          void deleteSecret(projectId, secretKey).catch(() => {
-            // Shown in the row from the store's error state.
+          void actions.deleteSecret(secretKey).catch(() => {
+            // Shown in the row from the caller's error state.
           })
         }}
       />
@@ -247,15 +260,16 @@ function SecretRow({
 }
 
 export function EnvSecretsPanel({
-  projectId,
-  entry
+  secrets,
+  available,
+  actions
 }: {
-  projectId: string
-  entry: ProjectEnvState
+  secrets: readonly SecretsPanelItem[]
+  /** Whether the system offers encryption; without it nothing can be saved or read. */
+  available: boolean
+  actions: SecretsPanelActions
 }): React.JSX.Element {
   const [adding, setAdding] = useState(false)
-  const secrets = entry.snapshot?.secrets ?? []
-  const available = entry.snapshot?.secretsAvailable ?? false
   const keys = secrets.map((secret) => secret.key)
 
   return (
@@ -276,19 +290,16 @@ export function EnvSecretsPanel({
         <p className="text-muted-foreground text-xs">No secrets.</p>
       ) : (
         <ul className="flex flex-col divide-y divide-border">
-          {keys.map((key) => {
-            const actionKey = envActionKey({ type: 'secret', key })
-            return (
-              <SecretRow
-                key={key}
-                projectId={projectId}
-                secretKey={key}
-                editable={available}
-                pending={entry.pending.includes(actionKey)}
-                error={entry.errors[actionKey]}
-              />
-            )
-          })}
+          {secrets.map((secret) => (
+            <SecretRow
+              key={secret.key}
+              actions={actions}
+              secretKey={secret.key}
+              editable={available}
+              pending={secret.pending ?? false}
+              error={secret.error}
+            />
+          ))}
         </ul>
       )}
       <div>
@@ -298,7 +309,7 @@ export function EnvSecretsPanel({
         </Button>
       </div>
       <SecretDialog
-        projectId={projectId}
+        setSecret={actions.setSecret}
         open={adding}
         onOpenChange={setAdding}
         fixedKey={null}

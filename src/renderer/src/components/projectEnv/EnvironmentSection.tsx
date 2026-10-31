@@ -11,7 +11,7 @@
  */
 import { Tabs } from '@base-ui/react/tabs'
 import { RotateCcwIcon } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { Alert, AlertAction, AlertDescription } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
@@ -21,11 +21,16 @@ import { useDevServerStore } from '@renderer/devServerStore'
 import { EMPTY_DEV_SERVER } from '@renderer/devServerStore.logic'
 import { cn } from '@renderer/lib/utils'
 import { useProjectEnvStore } from '@renderer/projectEnvStore'
-import { EMPTY_PROJECT_ENV, shouldSuggestRestart } from '@renderer/projectEnvStore.logic'
+import {
+  EMPTY_PROJECT_ENV,
+  envActionKey,
+  shouldSuggestRestart,
+  type ProjectEnvState
+} from '@renderer/projectEnvStore.logic'
 import { isDevServerActive } from '@shared/contracts/devServer'
 import { EnvFilesPanel } from './EnvFilesPanel'
 import { EnvOverridesPanel } from './EnvOverridesPanel'
-import { EnvSecretsPanel } from './EnvSecretsPanel'
+import { EnvSecretsPanel, type SecretsPanelActions } from './EnvSecretsPanel'
 
 type EnvTab = 'files' | 'overrides' | 'secrets'
 
@@ -34,6 +39,39 @@ const TAB_CLASS = cn(
   'hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
   'data-[active]:bg-background data-[active]:text-foreground data-[active]:shadow-xs'
 )
+
+/** The secrets panel bound to this project's secrets in the environment store. */
+function ProjectSecretsPanel({
+  projectId,
+  entry
+}: {
+  projectId: string
+  entry: ProjectEnvState
+}): React.JSX.Element {
+  const setSecret = useProjectEnvStore((state) => state.setSecret)
+  const deleteSecret = useProjectEnvStore((state) => state.deleteSecret)
+  const revealSecret = useProjectEnvStore((state) => state.revealSecret)
+  const actions = useMemo<SecretsPanelActions>(
+    () => ({
+      setSecret: (key, value) => setSecret(projectId, key, value),
+      deleteSecret: (key) => deleteSecret(projectId, key),
+      revealSecret: (key) => revealSecret(projectId, key)
+    }),
+    [deleteSecret, projectId, revealSecret, setSecret]
+  )
+  const secrets = (entry.snapshot?.secrets ?? []).map(({ key }) => {
+    const actionKey = envActionKey({ type: 'secret', key })
+    return { key, pending: entry.pending.includes(actionKey), error: entry.errors[actionKey] }
+  })
+
+  return (
+    <EnvSecretsPanel
+      secrets={secrets}
+      available={entry.snapshot?.secretsAvailable ?? false}
+      actions={actions}
+    />
+  )
+}
 
 export function EnvironmentSection({ projectId }: { projectId: string }): React.JSX.Element {
   const entry = useProjectEnvStore((state) => state.projects[projectId]) ?? EMPTY_PROJECT_ENV
@@ -135,7 +173,7 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
             <EnvOverridesPanel projectId={projectId} entry={entry} />
           </Tabs.Panel>
           <Tabs.Panel value="secrets" className="outline-none">
-            <EnvSecretsPanel projectId={projectId} entry={entry} />
+            <ProjectSecretsPanel projectId={projectId} entry={entry} />
           </Tabs.Panel>
         </Tabs.Root>
       )}
