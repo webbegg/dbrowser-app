@@ -18,8 +18,9 @@
  * The drawer height and the projects whose drawer is open are kept in
  * localStorage. Only the user opening a drawer starts a shell: a drawer left
  * open by the last launch (or a workspace switch, which ended its shells)
- * starts none and closes when main has nothing for it to show. dbrowser changes from upstream's `terminalUiStateStore`:
- * keyed by project instead of thread, no split groups, and the session
+ * starts none and closes when main has nothing for it to show.
+ *
+ * dbrowser changes from upstream's `terminalUiStateStore`: keyed by project instead of thread, no split groups, and the session
  * routing lives here instead of in the drawer component.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
