@@ -12,17 +12,15 @@ vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (options: unknown) => options
 }))
 
-// The section reads the workspace's environment through the bridge; the page
-// only decides which workspace it shows. Each mount counts as one load.
-const sectionMounts = vi.hoisted(() => ({ ids: [] as string[] }))
+// The section reads the workspace's environment through the bridge when it
+// mounts; the page only decides which workspace it shows. The stub shows the
+// workspace it mounted for, so a section reused across a switch would show it.
 vi.mock('@renderer/components/projectEnv/EnvironmentSection', async () => {
-  const { useEffect } = await import('react')
+  const { useState } = await import('react')
   return {
     EnvironmentSection: ({ projectId }: { projectId: string }) => {
-      useEffect(() => {
-        sectionMounts.ids.push(projectId)
-      }, [])
-      return <div data-testid="environment-section">{projectId}</div>
+      const [mountedFor] = useState(projectId)
+      return <div data-testid="environment-section">{mountedFor}</div>
     }
   }
 })
@@ -42,7 +40,6 @@ let container: HTMLDivElement
 
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-  sectionMounts.ids = []
   useProjectsStore.setState({ projects: [project('web', 'Web shop'), project('api', 'API')] })
   container = document.createElement('div')
   document.body.append(container)
@@ -78,7 +75,6 @@ describe('EnvironmentPage', () => {
     act(() => useActiveWorkspaceStore.setState({ activeProjectId: 'api' }))
     expect(heading()).toBe('Environment · API')
     expect(section()).toBe('api')
-    expect(sectionMounts.ids).toEqual(['web', 'api'])
   })
 
   it('says to open a workspace when none is active', () => {
