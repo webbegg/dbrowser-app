@@ -275,6 +275,73 @@ describe('createActiveWorkspaceService with overlapping switches', () => {
   })
 })
 
+describe('createActiveWorkspaceService.whileActive', () => {
+  it("runs work for the active workspace only, returning the work's result", async () => {
+    const { service } = harness({ persisted: 'web' })
+    let ran = 0
+    const work = async (): Promise<string> => {
+      ran += 1
+      return 'opened'
+    }
+
+    expect(await service.whileActive('web', work)).toBe('opened')
+    expect(await service.whileActive('api', work)).toBeNull()
+    expect(ran).toBe(1)
+  })
+
+  it('waits for a switch in flight and judges against the workspace it leaves active', async () => {
+    const { service, log } = harness({ persisted: 'web' })
+
+    const switching = service.switchTo('api')
+    const forWeb = service.whileActive('web', async () => log.push('run:web'))
+    const forApi = service.whileActive('api', async () => log.push('run:api'))
+
+    await switching
+    expect(await forWeb).toBeNull()
+    expect(await forApi).not.toBeNull()
+    expect(log).toEqual([
+      'automation:web',
+      'browser:web',
+      'devServer:web',
+      'terminals:web',
+      'prReview:web',
+      'run:api'
+    ])
+  })
+
+  it('holds a switch requested while the work runs until the work ends', async () => {
+    const { service, log } = harness({ persisted: 'web' })
+    let finish = (): void => undefined
+    const opened = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+
+    const work = service.whileActive('web', async () => {
+      log.push('open:web')
+      await opened
+      log.push('opened:web')
+    })
+    const switching = service.switchTo('api')
+    await Promise.resolve()
+    finish()
+    await Promise.all([work, switching])
+
+    expect(log.slice(0, 3)).toEqual(['open:web', 'opened:web', 'automation:web'])
+    expect(await service.get()).toBe('api')
+  })
+
+  it('keeps later switches running after the work fails', async () => {
+    const { service } = harness({ persisted: 'web' })
+
+    const failing = service.whileActive('web', async () => {
+      throw new Error('spawn failed')
+    })
+
+    await expect(failing).rejects.toThrow('spawn failed')
+    expect((await service.switchTo('api')).activeProjectId).toBe('api')
+  })
+})
+
 describe('createActiveWorkspaceService on launch', () => {
   it('restores the last active workspace and starts or stops nothing', async () => {
     const { service, teardowns, saved, events } = harness({ persisted: 'api' })

@@ -567,7 +567,10 @@ app.whenReady().then(async () => {
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
     openAgentTerminal: (input) =>
       openAgentTerminal(
-        { terminals: terminalService, activeProjectId: () => activeWorkspace.get() },
+        {
+          terminals: terminalService,
+          whileActive: (projectId, run) => activeWorkspace.whileActive(projectId, run)
+        },
         input
       ),
     devServers: devServerService,

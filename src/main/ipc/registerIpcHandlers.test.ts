@@ -334,6 +334,8 @@ beforeEach(() => {
       failures: []
     })),
     removeWorkspace: vi.fn(async () => true),
+    whileActive: async <T>(projectId: string, run: () => Promise<T>): Promise<T | null> =>
+      projectId === 'project-1' ? run() : null,
     subscribe: (listener) => {
       workspaceListeners.push(listener)
       return () => undefined
