@@ -23,7 +23,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/t
 import { useActiveWorkspaceBusy } from '@renderer/hooks/useActiveWorkspaceBusy'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
-import { useProjectsStore } from '@renderer/projectsStore'
+import { useProjectTitle } from '@renderer/projectsStore'
 
 const WORKSPACE_RAIL_WIDTH = 76
 
@@ -102,11 +102,7 @@ function WorkspaceAvatar({
   readonly onOpenLauncher: () => void
 }): React.JSX.Element {
   const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
-  const title = useProjectsStore((state) =>
-    activeProjectId === null
-      ? null
-      : (state.projects?.find((project) => project.id === activeProjectId)?.title ?? null)
-  )
+  const title = useProjectTitle(activeProjectId)
   const running = useActiveWorkspaceBusy()
   const label = title === null ? 'Open a workspace' : `${title} — switch workspace`
 

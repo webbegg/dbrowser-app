@@ -19,14 +19,8 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import { toastManager } from '@renderer/components/ui/toast'
-import { useProjectsStore } from '@renderer/projectsStore'
+import { useProjectTitle } from '@renderer/projectsStore'
 import { describeFailures, describeSwitchStops } from './switchWorkspace.logic'
-
-function useProjectTitle(projectId: string | null | undefined): string | null {
-  return useProjectsStore((state) =>
-    projectId ? (state.projects?.find((project) => project.id === projectId)?.title ?? null) : null
-  )
-}
 
 export function SwitchWorkspaceDialog(): React.JSX.Element {
   const pending = useActiveWorkspaceStore((state) => state.pending)

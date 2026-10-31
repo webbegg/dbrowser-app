@@ -166,3 +166,17 @@ function readDesktopBridge(): Partial<DesktopBridge> | undefined {
 }
 
 export const useProjectsStore = createProjectsStore(readDesktopBridge)
+
+/** The project with `projectId` in a loaded list; null for none or an unknown id. */
+export function findProject(
+  projects: readonly Project[] | null,
+  projectId: string | null | undefined
+): Project | null {
+  if (projectId === null || projectId === undefined || projects === null) return null
+  return projects.find((project) => project.id === projectId) ?? null
+}
+
+/** The title of the project with `projectId`; null for none, an unknown id or before load. */
+export function useProjectTitle(projectId: string | null | undefined): string | null {
+  return useProjectsStore((state) => findProject(state.projects, projectId)?.title ?? null)
+}

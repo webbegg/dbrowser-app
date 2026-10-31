@@ -114,7 +114,7 @@ import { RefreshIcon } from '@renderer/components/ui/refresh-icon'
 import { Separator } from '@renderer/components/ui/separator'
 import { toastManager } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
+import { findProject, ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import {
   pullRequestListKey,
   usePullRequestsStore,
@@ -438,7 +438,7 @@ function PullRequestsRoute(): React.JSX.Element {
   useEffect(() => {
     void loadWorkspace()
   }, [loadWorkspace])
-  const activeProject = projects?.find((project) => project.id === activeProjectId) ?? null
+  const activeProject = findProject(projects, activeProjectId)
   // A workspace whose folder moved may name another repository.
   const activeRoot = activeProject?.workspaceRoot ?? null
 

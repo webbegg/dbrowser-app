@@ -10,7 +10,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { EnvironmentSection } from '@renderer/components/projectEnv/EnvironmentSection'
-import { useProjectsStore } from '@renderer/projectsStore'
+import { useProjectTitle } from '@renderer/projectsStore'
 
 export const Route = createFileRoute('/environment')({
   component: EnvironmentPage
@@ -19,11 +19,7 @@ export const Route = createFileRoute('/environment')({
 export function EnvironmentPage(): React.JSX.Element {
   const loaded = useActiveWorkspaceStore((state) => state.loaded)
   const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
-  const title = useProjectsStore((state) =>
-    activeProjectId === null
-      ? null
-      : (state.projects?.find((project) => project.id === activeProjectId)?.title ?? null)
-  )
+  const title = useProjectTitle(activeProjectId)
 
   return (
     <WorkspacePage title={title === null ? 'Environment' : `Environment · ${title}`}>
