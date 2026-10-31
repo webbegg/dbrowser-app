@@ -19,6 +19,8 @@ export interface PtyDisposable {
 /** The subset of a node-pty `IPty` the host uses. */
 export interface PtyProcess {
   readonly pid: number
+  /** The foreground process's name (node-pty's `IPty.process`); always the shell on Windows. */
+  readonly process: string
   onData(listener: (data: string) => void): PtyDisposable
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): PtyDisposable
   write(data: string): void
@@ -222,6 +224,20 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
     }
   }
 
+  /**
+   * The pty's foreground process, `null` when it cannot be told: an ended
+   * session, a failed read, or Windows, where node-pty always names the shell.
+   */
+  function foregroundProcess(id: string): string | null {
+    const session = sessions.get(id)
+    if (!session || platform === 'win32') return null
+    try {
+      return session.pty.process
+    } catch {
+      return null
+    }
+  }
+
   /** Runs `action` on a live session; requests for ended sessions are races, not errors. */
   function withSession(id: string, action: (pty: PtyProcess) => void): void {
     const session = sessions.get(id)
@@ -249,6 +265,9 @@ export function createPtyHost(dependencies: PtyHostDependencies): PtyHost {
           return
         case 'resize':
           withSession(request.id, (pty) => pty.resize(request.cols, request.rows))
+          return
+        case 'foreground':
+          post({ type: 'foreground', id: request.id, process: foregroundProcess(request.id) })
           return
         case 'kill':
           if (request.group) {

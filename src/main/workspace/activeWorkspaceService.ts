@@ -29,11 +29,20 @@ export interface ActiveWorkspaceStorage {
   save(projectId: string | null): Promise<void>
 }
 
+/** A workspace's terminal sessions, split by whether one runs a command. */
+export interface WorkspaceTerminals {
+  readonly busy: number
+  readonly idle: number
+}
+
 /** Reads what a workspace runs now, for the switch preview. */
 export interface WorkspaceRunningReaders {
   devServerRunning(projectId: string): Promise<boolean> | boolean
-  /** Live terminal sessions, split by whether one runs a command. */
-  terminals(projectId: string): { readonly busy: number; readonly idle: number }
+  /**
+   * Terminal sessions, split by whether one runs a command: an idle shell
+   * (at its prompt) stops without asking.
+   */
+  terminals(projectId: string): Promise<WorkspaceTerminals> | WorkspaceTerminals
   agentDriving(projectId: string): boolean
   browserOpen(projectId: string): boolean
   prReviewOpen?(projectId: string): boolean
@@ -147,7 +156,7 @@ export function createActiveWorkspaceService(
   const closesOf = async (projectId: string): Promise<WorkspaceCloses[]> => {
     const closes: WorkspaceCloses[] = []
     if (await running.devServerRunning(projectId)) closes.push('devServer')
-    const terminals = running.terminals(projectId)
+    const terminals = await running.terminals(projectId)
     if (terminals.busy > 0) closes.push('busyTerminal')
     if (terminals.idle > 0) closes.push('idleTerminals')
     if (running.agentDriving(projectId)) closes.push('agentDriving')

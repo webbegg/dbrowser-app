@@ -62,7 +62,7 @@ interface ClientSetup {
   readonly onHostError: Mock<(message: string, id?: string) => void>
 }
 
-function setup(options: { spawnTimeoutMs?: number } = {}): ClientSetup {
+function setup(options: { spawnTimeoutMs?: number; queryTimeoutMs?: number } = {}): ClientSetup {
   const children: FakeChild[] = []
   const fork = vi.fn(() => {
     const child = new FakeChild()
@@ -201,6 +201,51 @@ describe('createPtyHostClient', () => {
     handle.kill()
 
     expect(children[0]?.sent).toHaveLength(1)
+  })
+
+  it("asks the host for the session's foreground process and answers with its reply", async () => {
+    const { client, children } = setup()
+    const pending = client.spawn(spawnOptions)
+    children[0]?.acceptLastSpawn(10)
+    const handle = await pending
+
+    const first = handle.foregroundProcess()
+    const second = handle.foregroundProcess()
+    children[0]?.emit({ type: 'foreground', id: handle.id, process: 'vim' })
+
+    await expect(first).resolves.toBe('vim')
+    await expect(second).resolves.toBe('vim')
+    // Concurrent askers share one request.
+    expect(children[0]?.sent.slice(1)).toEqual([{ type: 'foreground', id: handle.id }])
+  })
+
+  it('answers no foreground process for an exited session, without asking the host', async () => {
+    const { client, children } = setup()
+    const pending = client.spawn(spawnOptions)
+    children[0]?.acceptLastSpawn(10)
+    const handle = await pending
+    const asked = handle.foregroundProcess()
+    children[0]?.emit({ type: 'exit', id: handle.id, exitCode: 0, signal: null })
+
+    await expect(asked).resolves.toBeNull()
+    await expect(handle.foregroundProcess()).resolves.toBeNull()
+    expect(children[0]?.sent).toHaveLength(2)
+  })
+
+  it('answers no foreground process when the host does not reply in time or crashes', async () => {
+    vi.useFakeTimers()
+    const { client, children } = setup({ queryTimeoutMs: 300 })
+    const pending = client.spawn(spawnOptions)
+    children[0]?.acceptLastSpawn(10)
+    const handle = await pending
+
+    const unanswered = handle.foregroundProcess()
+    vi.advanceTimersByTime(300)
+    await expect(unanswered).resolves.toBeNull()
+
+    const crashed = handle.foregroundProcess()
+    children[0]?.exit(1)
+    await expect(crashed).resolves.toBeNull()
   })
 
   it('rejects the spawn when the host reports an error for it', async () => {

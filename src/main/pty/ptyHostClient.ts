@@ -6,7 +6,8 @@
  * Electron; `ptyHostProcess.ts` provides the real one.
  *
  * A spawn never waits forever: a host that does not answer in time, or
- * answers with a malformed `spawned` event, rejects it. A pty the host
+ * answers with a malformed `spawned` event, rejects it. A foreground process
+ * query never waits forever either: it answers `null` instead. A pty the host
  * reports for a spawn nobody waits for any more is killed, so a late answer
  * cannot leave an orphan shell behind.
  */
@@ -51,6 +52,13 @@ export interface PtyHandle {
    * host still reaches their group for a few seconds.
    */
   killGroup(signal: 'SIGTERM' | 'SIGKILL'): void
+  /**
+   * The name of the pty's foreground process (the shell itself at its
+   * prompt), as node-pty reports it; `null` when the host cannot tell (the
+   * pty ended, the host did not answer in time, or Windows, where it always
+   * names the shell).
+   */
+  foregroundProcess(): Promise<string | null>
   /** Output arriving before the first listener is attached is dropped. */
   onData(listener: (data: string) => void): () => void
   /** Called once; a listener attached after the exit is called right away. */
@@ -70,6 +78,8 @@ export interface PtyHostClientDependencies {
   readonly onHostError?: (message: string, id?: string) => void
   /** How long a spawn waits for the host's answer before it rejects. */
   readonly spawnTimeoutMs?: number
+  /** How long a foreground process query waits before it answers `null`. */
+  readonly queryTimeoutMs?: number
 }
 
 interface PendingSpawn {
@@ -79,6 +89,7 @@ interface PendingSpawn {
 }
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 10_000
+const DEFAULT_QUERY_TIMEOUT_MS = 1_000
 
 type UnknownRecord = Record<string, unknown>
 
@@ -92,12 +103,15 @@ function malformedSpawnedId(message: unknown): string | null {
 interface LiveSession {
   readonly dataListeners: Set<(data: string) => void>
   readonly exitListeners: Set<(exit: PtyExit) => void>
+  /** Askers of the foreground process, answered together by the host's next reply. */
+  readonly foregroundWaiters: Set<(process: string | null) => void>
   exit: PtyExit | null
 }
 
 export function createPtyHostClient(dependencies: PtyHostClientDependencies): PtyHostClient {
   const { fork, onHostError } = dependencies
   const spawnTimeoutMs = dependencies.spawnTimeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS
+  const queryTimeoutMs = dependencies.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS
   const pending = new Map<string, PendingSpawn>()
   const sessions = new Map<string, LiveSession>()
   let child: PtyHostChild | null = null
@@ -128,8 +142,15 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
     sessions.delete(id)
     session.exit = exit
     session.dataListeners.clear()
+    answerForeground(session, null)
     for (const listener of session.exitListeners) listener(exit)
     session.exitListeners.clear()
+  }
+
+  function answerForeground(session: LiveSession, process: string | null): void {
+    const waiters = [...session.foregroundWaiters]
+    session.foregroundWaiters.clear()
+    for (const waiter of waiters) waiter(process)
   }
 
   /** Ends every session and pending spawn of a host that is gone. */
@@ -156,6 +177,22 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
           send(signal === undefined ? { type: 'kill', id } : { type: 'kill', id, signal })
         ),
       killGroup: (signal) => send({ type: 'kill', id, signal, group: true }),
+      foregroundProcess: () => {
+        if (session.exit) return Promise.resolve(null)
+        return new Promise<string | null>((resolve) => {
+          const asked = session.foregroundWaiters.size > 0
+          const timer = setTimeout(() => {
+            session.foregroundWaiters.delete(answer)
+            resolve(null)
+          }, queryTimeoutMs)
+          const answer = (process: string | null): void => {
+            clearTimeout(timer)
+            resolve(process)
+          }
+          session.foregroundWaiters.add(answer)
+          if (!asked) send({ type: 'foreground', id })
+        })
+      },
       onData(listener) {
         if (session.exit) return () => {}
         session.dataListeners.add(listener)
@@ -184,6 +221,7 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
         const session: LiveSession = {
           dataListeners: new Set(),
           exitListeners: new Set(),
+          foregroundWaiters: new Set(),
           exit: null
         }
         sessions.set(event.id, session)
@@ -193,6 +231,11 @@ export function createPtyHostClient(dependencies: PtyHostClientDependencies): Pt
       case 'data':
         for (const listener of sessions.get(event.id)?.dataListeners ?? []) listener(event.data)
         return
+      case 'foreground': {
+        const session = sessions.get(event.id)
+        if (session) answerForeground(session, event.process)
+        return
+      }
       case 'exit': {
         const spawn = takePending(event.id)
         if (spawn) {

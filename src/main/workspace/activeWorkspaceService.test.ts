@@ -57,7 +57,7 @@ function harness(
   }
   const readers: WorkspaceRunningReaders = {
     devServerRunning: async (projectId) => running(projectId).devServer,
-    terminals: (projectId) => ({
+    terminals: async (projectId) => ({
       busy: running(projectId).busyTerminals,
       idle: running(projectId).idleTerminals
     }),

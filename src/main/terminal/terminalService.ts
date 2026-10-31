@@ -37,6 +37,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
+import { basename } from 'node:path'
 
 import {
   isCommandTerminalId,
@@ -120,6 +121,14 @@ export interface RunCommandInput {
   readonly command: string
 }
 
+/** A project's interactive shells, split by whether one runs a command. */
+export interface TerminalActivity {
+  /** Shells running a command, or whose foreground process is unknown. */
+  readonly busy: number
+  /** Shells at their prompt, and exited ones still listed. */
+  readonly idle: number
+}
+
 export interface TerminalService {
   /**
    * Starts a shell for the project, or re-attaches to `terminalId` when that
@@ -137,6 +146,11 @@ export interface TerminalService {
   close(input: TerminalCloseInput): Promise<boolean>
   /** A project's sessions in creation order, without history. */
   list(input: TerminalListInput): TerminalSummary[]
+  /**
+   * Which of a project's shells (not its command sessions) run a command: a
+   * shell is idle while its foreground process is the shell itself.
+   */
+  activity(projectId: string): Promise<TerminalActivity>
   /**
    * Creates the empty command session for a reserved id, so a renderer can
    * attach to it before (and between) runs. Does nothing when it exists.
@@ -210,6 +224,11 @@ interface TerminalSession {
   stopping: Promise<void> | null
   /** Set once the session is forgotten: its late output and exit are ignored. */
   closed: boolean
+}
+
+/** A process name as a shell path is compared: `-zsh` and `/bin/zsh` are both `zsh`. */
+function processName(name: string): string {
+  return basename(name.trim()).replace(/^-/, '')
 }
 
 export function createTerminalService(options: TerminalServiceOptions): TerminalService {
@@ -611,6 +630,21 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       return [...sessions.values()]
         .filter((session) => session.projectId === projectId && !session.isCommandSession)
         .map(summary)
+    },
+
+    async activity(projectId) {
+      const shells = [...sessions.values()].filter(
+        (session) => session.projectId === projectId && !session.isCommandSession
+      )
+      const busy = await Promise.all(
+        shells.map(async (session) => {
+          if (!session.handle) return false
+          const foreground = await session.handle.foregroundProcess()
+          return foreground === null || processName(foreground) !== processName(session.shell)
+        })
+      )
+      const busyCount = busy.filter(Boolean).length
+      return { busy: busyCount, idle: shells.length - busyCount }
     },
 
     prepareCommandSession({ projectId, terminalId }) {

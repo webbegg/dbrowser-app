@@ -17,6 +17,8 @@ class FakePty implements PtyHandle {
   private dataListeners = new Set<(data: string) => void>()
   private exitListeners = new Set<(exit: PtyExit) => void>()
   private exit: PtyExit | null = null
+  /** The pty's foreground process, as the host names it; `null` when it cannot tell. */
+  foreground: string | null = 'bash'
 
   constructor(
     readonly id: string,
@@ -38,6 +40,10 @@ class FakePty implements PtyHandle {
 
   killGroup(signal: 'SIGTERM' | 'SIGKILL'): void {
     this.kill(signal)
+  }
+
+  async foregroundProcess(): Promise<string | null> {
+    return this.exit ? null : this.foreground
   }
 
   onData(listener: (data: string) => void): () => void {
@@ -557,6 +563,43 @@ describe('createTerminalService', () => {
 
       expect(listed.map((terminal) => terminal.terminalId)).toEqual(['term-1', 'term-3'])
       expect(listed[0]).not.toHaveProperty('history')
+    })
+  })
+
+  describe('activity', () => {
+    it('counts a shell at its prompt as idle and one running a command as busy', async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-2', cols: 80, rows: 24 })
+      host.ptys[1]!.foreground = 'vim'
+      // Linux names the process by its argv[0]: a login shell or a full path.
+      host.ptys[2]!.foreground = '-bash'
+      host.ptys[3]!.foreground = 'node'
+
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 1, idle: 2 })
+      await expect(service.activity('project-2')).resolves.toEqual({ busy: 1, idle: 0 })
+    })
+
+    it('counts a shell whose foreground process is unknown as busy, so a switch asks first', async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]!.foreground = null
+
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 1, idle: 0 })
+    })
+
+    it('counts an exited shell as idle and leaves out command sessions', async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]!.emitExit({ exitCode: 0, signal: null })
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: 'dev-project-1' })
+      await service.runCommand({ terminalId: 'dev-project-1', command: 'pnpm dev' })
+      host.ptys[1]!.foreground = 'node'
+
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 0, idle: 1 })
+      await expect(service.activity('project-3')).resolves.toEqual({ busy: 0, idle: 0 })
     })
   })
 

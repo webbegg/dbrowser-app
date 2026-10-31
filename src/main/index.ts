@@ -391,9 +391,10 @@ const devServerService = createDevServerService({
 // The active workspace: the one project dbrowser runs at a time. A switch
 // stops everything the previous workspace runs (its agent session and CDP
 // leases, its browser, dev server and terminals; browser storage is kept)
-// and asks first when something is busy. Main can't see a shell's
-// foreground job, so every live terminal counts as busy. Relaunch restores
-// the last workspace from the settings with nothing started.
+// and asks first when something is busy: a dev server, an agent driving
+// the browser, or a terminal running a command (a shell at its prompt stops
+// without asking). Relaunch restores the last workspace from the settings
+// with nothing started.
 const activeWorkspace = createActiveWorkspaceService({
   storage: {
     load: async () => (await settingsStore.load()).activeWorkspaceId,
@@ -407,11 +408,7 @@ const activeWorkspace = createActiveWorkspaceService({
   removeProject: (projectId) => projectService.removeProject(projectId),
   running: {
     devServerRunning: (projectId) => devServerService.isRunning(projectId),
-    terminals: (projectId) => {
-      const sessions = terminalService.list({ projectId })
-      const busy = sessions.filter((session) => session.status === 'running').length
-      return { busy, idle: sessions.length - busy }
-    },
+    terminals: (projectId) => terminalService.activity(projectId),
     agentDriving: (projectId) => automationSessions.drivingProjectIds().includes(projectId),
     browserOpen: (projectId) =>
       previewService.openGuests().some((guest) => guest.projectId === projectId)
