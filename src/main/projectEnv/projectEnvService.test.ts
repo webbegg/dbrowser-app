@@ -545,6 +545,30 @@ describe('global secrets: storage and lifecycle', () => {
     await expect(readdir(join(root, 'userData'))).rejects.toThrow('ENOENT')
   })
 
+  it('explains missing encryption for global secrets without suggesting an override', async () => {
+    const env = service({ encryption: false })
+
+    const globalError = await env
+      .setGlobalSecret({ key: 'TOKEN', value: 'dummy' })
+      .catch((cause: unknown) => cause)
+    const projectError = await env
+      .setSecret({ projectId: 'project-1', key: 'TOKEN', value: 'dummy' })
+      .catch((cause: unknown) => cause)
+
+    expect(globalError).toBeInstanceOf(SecretEncryptionUnavailableError)
+    expect(globalError).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect((globalError as Error).message).toBe(
+      'This system offers no encryption for saved secrets, so the secret was not saved. ' +
+        'Export it in your shell profile instead.'
+    )
+    expect(projectError).toMatchObject({
+      code: 'ENCRYPTION_UNAVAILABLE',
+      message:
+        'This system offers no encryption for saved secrets, so the secret was not saved. ' +
+        'Set it as an override instead, or export it in your shell profile.'
+    })
+  })
+
   it('applies the project secret limits to global secrets', async () => {
     const env = service()
     for (let index = 0; index < MAX_ENV_ENTRIES; index += 1) {

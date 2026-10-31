@@ -38,14 +38,20 @@ export const GLOBAL_ENV_DIRECTORY_NAME = 'global-env'
 /** The global store's single entry. */
 const GLOBAL_ENTRY_ID = 'global'
 
+const NO_ENCRYPTION =
+  'This system offers no encryption for saved secrets, so the secret was not saved.'
+
 /** What the store's messages call the secrets it keeps. */
 const SCOPE_TEXT = {
   project: {
+    encryptionUnavailable: `${NO_ENCRYPTION} Set it as an override instead, or export it in your shell profile.`,
     tooMany: `A project keeps at most ${MAX_ENV_ENTRIES} secrets.`,
     tooLong: "The project's secrets are too long.",
     undecryptable: 'Could not decrypt the saved project secrets; ignoring them.'
   },
   global: {
+    // Global secrets have no overrides to fall back on.
+    encryptionUnavailable: `${NO_ENCRYPTION} Export it in your shell profile instead.`,
     tooMany: `dbrowser keeps at most ${MAX_ENV_ENTRIES} global secrets.`,
     tooLong: 'The global secrets are too long.',
     undecryptable: 'Could not decrypt the saved global secrets; ignoring them.'
@@ -54,11 +60,8 @@ const SCOPE_TEXT = {
 
 export class SecretEncryptionUnavailableError extends Error {
   readonly code = 'ENCRYPTION_UNAVAILABLE'
-  constructor() {
-    super(
-      'This system offers no encryption for saved secrets, so the secret was not saved. ' +
-        'Set it as an override instead, or export it in your shell profile.'
-    )
+  constructor(message: string) {
+    super(message)
     this.name = 'SecretEncryptionUnavailableError'
   }
 }
@@ -242,7 +245,9 @@ export function createProjectEnvStore(
 
     setSecret: (projectId, key, value) =>
       serialize(async () => {
-        if (!secretsAvailable()) throw new SecretEncryptionUnavailableError()
+        if (!secretsAvailable()) {
+          throw new SecretEncryptionUnavailableError(messages.encryptionUnavailable)
+        }
         const current = await loadSecrets(projectId)
         const exists = current.some((entry) => entry.key === key)
         const next = exists
@@ -259,7 +264,9 @@ export function createProjectEnvStore(
 
     deleteSecret: (projectId, key) =>
       serialize(async () => {
-        if (!secretsAvailable()) throw new SecretEncryptionUnavailableError()
+        if (!secretsAvailable()) {
+          throw new SecretEncryptionUnavailableError(messages.encryptionUnavailable)
+        }
         const current = await loadSecrets(projectId)
         const next = current.filter((entry) => entry.key !== key)
         if (next.length === current.length) return false
