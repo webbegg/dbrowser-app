@@ -33,7 +33,7 @@ import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerHasOutput } from '@renderer/devServerStore.logic'
 import { useWorkspacePageGate } from '@renderer/hooks/useWorkspacePageGate'
 import { getLocalFileManagerName } from '@renderer/lib/utils'
-import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
+import { findProject, ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useTerminalStore } from '@renderer/terminalStore'
 
 export const Route = createFileRoute('/projects/$projectId')({
@@ -43,20 +43,18 @@ export const Route = createFileRoute('/projects/$projectId')({
 /**
  * A project's home: the embedded browser fills the page, its controls (back,
  * forward, reload, URL bar, dev server control) in the titlebar instead of
- * the project title, with the terminal drawer at the
- * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
- * the folder, zooms the page and opens its DevTools, and removes the
- * project; its environment is a page of its own, reached from the rail. It renders only for the active workspace: reaching another
- * project's page switches to it first (see `useWorkspacePageGate`).
- * Removing it ends with no active workspace; when that stops busy work, the
- * one remove dialog lists everything that stops.
+ * the project title, with the terminal drawer at the bottom (shell tabs plus
+ * the dev server output). The titlebar's menu reveals the folder, zooms the
+ * page and opens its DevTools, and removes the project; its environment is a
+ * page of its own, reached from the rail. It renders only for the active
+ * workspace: reaching another project's page switches to it first (see
+ * `useWorkspacePageGate`). Removing it ends with no active workspace; when
+ * that stops busy work, the one remove dialog lists everything that stops.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
   const navigate = useNavigate()
-  const project = useProjectsStore(
-    (state) => state.projects?.find((entry) => entry.id === projectId) ?? null
-  )
+  const project = useProjectsStore((state) => findProject(state.projects, projectId))
   const isLoaded = useProjectsStore((state) => state.projects !== null)
   const openProject = useProjectsStore((state) => state.openProject)
   const revealProject = useProjectsStore((state) => state.revealProject)
