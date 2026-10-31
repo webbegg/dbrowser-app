@@ -10,6 +10,7 @@
  */
 import { AutomationTimeoutError } from '../automation/automationSessions'
 import { CdpLeaseError } from '../automation/debuggerLease'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { isAllowedGuestNavigation } from '../preview/webviewSecurity'
 
 /** The default bound of one Playwright action or navigation. */
@@ -144,10 +145,12 @@ export function decodeNavigateUrl(url: string): Decoded<string> {
   return ok(url)
 }
 
-/** The active workspace as the MCP tools name it: its project id and title. */
-export interface McpActiveWorkspace {
-  readonly projectId: string
-  readonly title: string
+/**
+ * The description of a tool's `projectId` input: the active workspace, the
+ * only project a tool acts on. `omitted` says what a call without it does.
+ */
+export function projectIdInputDescription(omitted: string): string {
+  return `The active workspace's project id. Omit it to ${omitted}; any other project is refused.`
 }
 
 /**

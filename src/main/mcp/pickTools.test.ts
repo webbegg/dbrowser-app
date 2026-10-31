@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { PickedElement } from '@shared/contracts/pick'
 import { formatPickedElement } from '../preview/elementPick'
-import type { McpActiveWorkspace } from './automationToolInputs'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { registerPickTools } from './pickTools'
 import { createToolHarness, resultText } from './toolTestHarness'
 

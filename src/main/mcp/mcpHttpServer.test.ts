@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { McpActiveWorkspace } from './automationToolInputs'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore, type McpConfigStore } from './mcpConfigStore'
 import { createMcpHttpServer, type McpHttpServer } from './mcpHttpServer'
 import { registerPreviewTools, type McpGuestStatus } from './previewTools'

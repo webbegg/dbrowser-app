@@ -12,6 +12,12 @@
 
 import { isProjectId } from './project'
 
+/** The active workspace as the MCP tools name it: its project id and title. */
+export interface McpActiveWorkspace {
+  readonly projectId: string
+  readonly title: string
+}
+
 export type McpServerState = 'starting' | 'running' | 'failed' | 'stopped'
 
 /**

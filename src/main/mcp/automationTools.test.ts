@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AutomationTimeoutError } from '../automation/automationSessions'
 import { registerAutomationTools } from './automationTools'
-import type { McpActiveWorkspace } from './automationToolInputs'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { createToolHarness, resultText } from './toolTestHarness'
 
 interface FakeLocator {

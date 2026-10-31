@@ -27,6 +27,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Page } from 'playwright-core'
 import * as z from 'zod'
 
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { MAX_PROJECT_ID_LENGTH } from '@shared/contracts/project'
 import type { AutomationSessions } from '../automation/automationSessions'
 import {
@@ -41,9 +42,9 @@ import {
   MAX_TOOL_TEXT_LENGTH,
   automationErrorMessage,
   decodeOptionalTarget,
+  projectIdInputDescription,
   resolveProjectId,
-  truncateText,
-  type McpActiveWorkspace
+  truncateText
 } from './automationToolInputs'
 import { describeTarget, locate } from './automationTools'
 import {
@@ -87,10 +88,7 @@ const projectId = z
   .min(1)
   .max(MAX_PROJECT_ID_LENGTH)
   .optional()
-  .describe(
-    "The active workspace's project id. Omit it to use the active workspace; any other " +
-      'project is refused.'
-  )
+  .describe(projectIdInputDescription('use the active workspace'))
 
 function toolError(message: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: message }] }

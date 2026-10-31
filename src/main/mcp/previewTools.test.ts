@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { McpActiveWorkspace } from './automationToolInputs'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { registerPreviewTools, type McpGuestStatus } from './previewTools'
 import { createToolHarness, resultText } from './toolTestHarness'
 

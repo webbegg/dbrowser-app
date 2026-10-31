@@ -10,10 +10,20 @@ import {
   decodeScroll,
   decodeTarget,
   decodeWaitFor,
+  projectIdInputDescription,
   resolveProjectId,
   serializeEvaluateValue,
   truncateText
 } from './automationToolInputs'
+
+describe('projectIdInputDescription', () => {
+  it('names the active workspace and what a call without the id does', () => {
+    expect(projectIdInputDescription('use the active workspace')).toBe(
+      "The active workspace's project id. Omit it to use the active workspace; any other " +
+        'project is refused.'
+    )
+  })
+})
 
 describe('decodeTarget', () => {
   it('accepts a ref from the latest snapshot', () => {
