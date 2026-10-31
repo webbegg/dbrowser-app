@@ -576,12 +576,13 @@ export function createPullRequestService(options: {
     })
     if (projects.length === 0) return empty(0)
 
+    // A workspace without a GitHub repository is unavailable, token or not.
+    const repositories = await resolveRepositories(projects, refresh)
+    if (repositories.length === 0) return empty(0)
     const credential = await options.credentials.get()
     if (credential === null) {
       return { ok: false, error: { kind: 'auth_required', message: AUTH_REQUIRED_MESSAGE } }
     }
-    const repositories = await resolveRepositories(projects, refresh)
-    if (repositories.length === 0) return empty(0)
 
     const key = JSON.stringify({
       credential: credential.fingerprint,

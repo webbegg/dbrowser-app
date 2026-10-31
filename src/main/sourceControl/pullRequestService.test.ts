@@ -156,6 +156,24 @@ describe('createPullRequestService', () => {
     expect(query).not.toHaveBeenCalled()
   })
 
+  it('answers a workspace without a GitHub repository as unavailable, even with no credential', async () => {
+    const { service, credentials, query } = setup({ remotes: {}, credential: null })
+    expect(await service.list(OPEN)).toEqual({
+      ok: true,
+      result: {
+        entries: [],
+        viewers: {},
+        errors: [],
+        truncated: false,
+        projectCount: 1,
+        repositoryCount: 0,
+        fetchedAt: new Date(NOW).toISOString()
+      }
+    })
+    expect(credentials.get).not.toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
+  })
+
   it('reads only the active workspace repository and maps rows onto it', async () => {
     const { service, searches } = setup()
     const response = await service.list(OPEN)
