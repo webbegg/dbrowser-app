@@ -1,9 +1,9 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * The list's search input and its Filters menu: State, Involvement, Author,
- * Labels, Draft, Review, Checks, Host (only with more than one host) and
- * Project. The upstream Server group is left out: dbrowser reads from one
- * main process.
+ * Labels, Draft, Review, Checks and Host (only with more than one host). The
+ * upstream Server group is left out: dbrowser reads from one main process.
+ * There is no Project group: the list is always the active workspace's.
  */
 import {
   CircleCheckIcon,
@@ -11,7 +11,6 @@ import {
   CircleSlashIcon,
   CircleXIcon,
   EyeOffIcon,
-  FolderGit2Icon,
   LayersIcon,
   ListFilterIcon,
   SearchIcon,
@@ -43,7 +42,6 @@ import {
   MenuTrigger
 } from '../ui/menu'
 import { Spinner } from '../ui/spinner'
-import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip'
 import {
   pullRequestLabelColor,
   type PullRequestAuthorFacet,
@@ -56,8 +54,6 @@ export interface PullRequestFilterOption<Value extends string> {
   readonly value: Value
   readonly label: string
   readonly Icon: ElementType<{ className?: string }>
-  /** Why it cannot be chosen, carried onto the item as a tooltip. */
-  readonly unavailable?: string | undefined
 }
 
 export function PullRequestFilterOptionIcon<Value extends string>({
@@ -100,7 +96,6 @@ export function PullRequestSearchInput({
   )
 }
 
-const ALL_PROJECTS_VALUE = 'all'
 /** MenuRadioGroup wants a string, so "every host" wears the one value no host can be. */
 const ALL_HOSTS_VALUE = ''
 /** The unset value of each narrowing group. */
@@ -145,30 +140,15 @@ function PullRequestFilterRadioGroup<Value extends string>({
       }}
     >
       <MenuGroupLabel>{label}</MenuGroupLabel>
-      {options.map((option) => {
-        const item = (
-          <MenuRadioItem
-            key={option.value}
-            value={option.value}
-            className={option.unavailable ? 'data-disabled:pointer-events-auto' : undefined}
-            disabled={option.unavailable !== undefined}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <PullRequestFilterOptionIcon option={option} />
-              <span className="min-w-0 flex-1 truncate">{option.label}</span>
-              {option.unavailable ? <span className="shrink-0">· Unavailable</span> : null}
-              <MenuRadioItemIndicator />
-            </span>
-          </MenuRadioItem>
-        )
-        if (!option.unavailable) return item
-        return (
-          <Tooltip key={option.value}>
-            <TooltipTrigger render={item} />
-            <TooltipPopup side="top">{option.unavailable}</TooltipPopup>
-          </Tooltip>
-        )
-      })}
+      {options.map((option) => (
+        <MenuRadioItem key={option.value} value={option.value}>
+          <span className="flex min-w-0 items-center gap-2">
+            <PullRequestFilterOptionIcon option={option} />
+            <span className="min-w-0 flex-1 truncate">{option.label}</span>
+            <MenuRadioItemIndicator />
+          </span>
+        </MenuRadioItem>
+      ))}
     </MenuRadioGroup>
   )
 }
@@ -364,11 +344,7 @@ export function PullRequestFiltersMenu({
   labelOptions = [],
   host,
   hostOptions,
-  onHost,
-  projects,
-  projectId,
-  unavailable,
-  onProject
+  onHost
 }: {
   state: PullRequestListState
   stateOptions: ReadonlyArray<PullRequestFilterOption<PullRequestListState>>
@@ -385,18 +361,12 @@ export function PullRequestFiltersMenu({
   /** Includes the "all hosts" entry; with one real host the group stays out of the menu. */
   hostOptions: ReadonlyArray<PullRequestFilterOption<string>>
   onHost: (host: string | undefined) => void
-  projects: ReadonlyArray<{ readonly id: string; readonly title: string }>
-  projectId: string | undefined
-  /** Projects whose repository could not be read this time round, by project id. */
-  unavailable: ReadonlyMap<string, string>
-  onProject: (projectId: string | undefined) => void
 }) {
   const selectedLabels = (filters.labels ?? []).flatMap((group) => group)
   const filterCount = [
     state !== 'open',
     involvement !== 'all',
     host,
-    projectId,
     filters.draft,
     filters.review,
     filters.checks,
@@ -413,19 +383,6 @@ export function PullRequestFiltersMenu({
     updateFilters({
       [key]: value === UNFILTERED_VALUE ? undefined : value
     } as Partial<PullRequestListFilters>)
-  const projectOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
-    { value: ALL_PROJECTS_VALUE, label: 'All projects', Icon: LayersIcon },
-    ...projects
-      .toSorted(
-        (left, right) => Number(unavailable.has(left.id)) - Number(unavailable.has(right.id))
-      )
-      .map((project) => ({
-        value: project.id,
-        label: project.title,
-        Icon: FolderGit2Icon,
-        ...(unavailable.has(project.id) ? { unavailable: unavailable.get(project.id) } : {})
-      }))
-  ]
   return (
     <Menu>
       <MenuTrigger render={<Button variant="outline" />}>
@@ -494,13 +451,6 @@ export function PullRequestFiltersMenu({
             />
           </>
         ) : null}
-        <MenuSeparator />
-        <PullRequestFilterRadioSubmenu
-          label="Project"
-          value={projectId ?? ALL_PROJECTS_VALUE}
-          options={projectOptions}
-          onChange={(next) => onProject(next === ALL_PROJECTS_VALUE ? undefined : next)}
-        />
       </MenuPopup>
     </Menu>
   )

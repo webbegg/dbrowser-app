@@ -166,7 +166,7 @@ describe('carrying rows already read into filters nothing has answered yet', () 
     entry({ number: 4, host: 'github.acme.dev' }),
     entry({ number: 5, projectId: 'project-2' })
   ]
-  const everything = { state: 'all', projectId: undefined, host: undefined } as const
+  const everything = { state: 'all', host: undefined } as const
 
   it('never lets a merged pull request sit under Open', () => {
     expect(
@@ -186,14 +186,6 @@ describe('carrying rows already read into filters nothing has answered yet', () 
         (row) => row.number
       )
     ).toEqual([4])
-  })
-
-  it('narrows to one project', () => {
-    expect(
-      narrowPullRequestsToFilters(rows, { ...everything, projectId: 'project-2' }).map(
-        (row) => row.number
-      )
-    ).toEqual([5])
   })
 
   it('holds on to everything when nothing narrows it', () => {
@@ -703,7 +695,6 @@ describe('remembered pull request list controls', () => {
     const preferences = {
       involvement: 'reviewing',
       state: 'merged',
-      projectId: 'project-1',
       host: 'github.com',
       q: 'workflow',
       draft: 'hide',
@@ -716,6 +707,15 @@ describe('remembered pull request list controls', () => {
 
     writePullRequestListPreferences(preferences, storage)
     expect(readPullRequestListPreferences(storage)).toEqual(preferences)
+  })
+
+  it('forgets a project filter remembered before the list followed the active workspace', () => {
+    const storage = makeStorage()
+    storage.setItem(
+      'dbrowser:pull-requests.preferences',
+      JSON.stringify({ involvement: 'all', state: 'closed', projectId: 'project-1' })
+    )
+    expect(readPullRequestListPreferences(storage)).toEqual({ involvement: 'all', state: 'closed' })
   })
 
   it('stores under the dbrowser key', () => {
@@ -767,7 +767,6 @@ describe('CLEARED_PULL_REQUEST_LIST_FILTERS', () => {
     const filtered = {
       involvement: 'authored',
       state: 'merged',
-      projectId: 'p1',
       host: 'github.com',
       q: 'review',
       draft: 'hide',

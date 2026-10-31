@@ -15,6 +15,9 @@ class FakePty implements PtyProcess {
   private dataListeners: Array<(data: string) => void> = []
   private exitListeners: Array<(event: { exitCode: number; signal?: number }) => void> = []
 
+  /** node-pty's `IPty.process`: the foreground process's name. */
+  process = 'sh'
+
   constructor(readonly pid: number) {}
 
   onData(listener: (data: string) => void): { dispose(): void } {
@@ -119,6 +122,31 @@ afterEach(() => {
 })
 
 describe('createPtyHost', () => {
+  it("answers a foreground query with the pty's foreground process", () => {
+    const { host, ptys, events } = setup({ platform: 'darwin' })
+    host.handleMessage(spawnRequest('a'))
+    ptys[0]!.process = 'vim'
+
+    host.handleMessage({ type: 'foreground', id: 'a' })
+
+    expect(events.at(-1)).toEqual({ type: 'foreground', id: 'a', process: 'vim' })
+  })
+
+  it('answers a foreground query it cannot tell with null', () => {
+    const windows = setup({ platform: 'win32' })
+    windows.host.handleMessage(spawnRequest('a'))
+    windows.ptys[0]!.process = 'powershell.exe'
+    // node-pty on Windows always names the shell.
+    windows.host.handleMessage({ type: 'foreground', id: 'a' })
+    // An ended or unknown session.
+    windows.host.handleMessage({ type: 'foreground', id: 'gone' })
+
+    expect(windows.events.slice(-2)).toEqual([
+      { type: 'foreground', id: 'a', process: null },
+      { type: 'foreground', id: 'gone', process: null }
+    ])
+  })
+
   it('loads the pty module lazily, on the first spawn only', () => {
     const { host, loadPty } = setup()
     expect(loadPty).not.toHaveBeenCalled()

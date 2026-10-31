@@ -1,8 +1,8 @@
 /**
- * The Environment tab of the project's right panel: three tabs for the
- * project's `.env*` files, the app overrides injected at spawn, and the
- * encrypted secrets. The panel tab names it, so there is no heading or card
- * frame of its own; the panel scrolls it. After overrides or secrets change while
+ * The body of the Environment page: three tabs for the project's `.env*`
+ * files, the app overrides injected at spawn, and the encrypted secrets. The
+ * page title names it, so there is no heading or card frame of its own; the
+ * page scrolls it. After overrides or secrets change while
  * the dev server runs, a hint offers to restart it (new terminals get the
  * change; running ones keep the environment they started with).
  *

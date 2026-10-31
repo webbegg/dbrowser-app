@@ -12,11 +12,11 @@
  * running toast hides it until the clone settles; a progress bar under the
  * summary.
  */
-import { useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef } from 'react'
 
 import type { ProjectCloneSnapshot } from '@shared/contracts'
 import { useCloneStore } from '@renderer/cloneStore'
+import { useOpenWorkspace } from '@renderer/hooks/useOpenWorkspace'
 import { ipcErrorMessage } from '@renderer/projectsStore'
 import { hiddenToastActionProps, stackedThreadToast, toastManager } from '../ui/toast'
 import {
@@ -58,7 +58,6 @@ function CloneProgressDescription(props: {
 }
 
 export function ProjectCloneToastCoordinator(): null {
-  const navigate = useNavigate()
   const clones = useCloneStore((state) => state.clones)
   const loadClones = useCloneStore((state) => state.load)
   const cancelClone = useCloneStore((state) => state.cancel)
@@ -71,11 +70,12 @@ export function ProjectCloneToastCoordinator(): null {
     void loadClones()
   }, [loadClones])
 
+  const openWorkspace = useOpenWorkspace()
   const openProject = useCallback(
     (projectId: string) => {
-      void navigate({ to: '/projects/$projectId', params: { projectId } })
+      void openWorkspace(projectId)
     },
-    [navigate]
+    [openWorkspace]
   )
 
   // The toast mirrors the main process's clone state, so a request that never

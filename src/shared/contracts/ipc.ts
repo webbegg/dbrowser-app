@@ -6,6 +6,12 @@
  * convention of the upstream desktop IPC channels.
  */
 
+import type {
+  ActiveWorkspaceBusyReading,
+  ActiveWorkspaceSnapshot,
+  WorkspaceSwitchPreview,
+  WorkspaceSwitchResult
+} from './activeWorkspace'
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { LocalServersSnapshot } from './localServers'
@@ -67,6 +73,7 @@ import type {
   TerminalCloseInput,
   TerminalEvent,
   TerminalListInput,
+  AgentTerminalOpenInput,
   SetupTerminalOpenInput,
   TerminalOpenInput,
   TerminalResizeInput,
@@ -92,6 +99,13 @@ export const IPC_CHANNELS = {
   openProject: 'desktop:open-project',
   revealProject: 'desktop:reveal-project',
   projectsChanged: 'desktop:projects-changed',
+  activeWorkspaceGet: 'desktop:active-workspace-get',
+  activeWorkspaceBusy: 'desktop:active-workspace-busy',
+  activeWorkspacePreview: 'desktop:active-workspace-preview',
+  activeWorkspaceSwitch: 'desktop:active-workspace-switch',
+  activeWorkspaceChanged: 'desktop:active-workspace-changed',
+  activeWorkspaceReviewReport: 'desktop:active-workspace-review-report',
+  activeWorkspaceReviewClosed: 'desktop:active-workspace-review-closed',
   startProjectClone: 'desktop:start-project-clone',
   cancelProjectClone: 'desktop:cancel-project-clone',
   retryProjectClone: 'desktop:retry-project-clone',
@@ -116,6 +130,7 @@ export const IPC_CHANNELS = {
   submitPullRequestReview: 'desktop:submit-pull-request-review',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
+  terminalOpenAgent: 'desktop:terminal-open-agent',
   terminalWrite: 'desktop:terminal-write',
   terminalResize: 'desktop:terminal-resize',
   terminalClose: 'desktop:terminal-close',
@@ -155,7 +170,6 @@ export const IPC_CHANNELS = {
   localServersChanged: 'desktop:local-servers-changed',
   mcpGetStatus: 'desktop:mcp-get-status',
   mcpRegenerateToken: 'desktop:mcp-regenerate-token',
-  mcpReportActiveProject: 'desktop:mcp-report-active-project',
   mcpDrivingChanged: 'desktop:mcp-driving-changed',
   mcpAgentStatus: 'desktop:mcp-agent-status',
   mcpAgentAction: 'desktop:mcp-agent-action'
@@ -224,6 +238,26 @@ export interface DesktopBridge {
   revealProject: (projectId: string) => Promise<void>
   /** Pushed after every project list change; returns the unsubscribe function. */
   onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
+  /** The active workspace: the one project dbrowser runs (`null` for none). */
+  getActiveWorkspace: () => Promise<ActiveWorkspaceSnapshot>
+  /** The busy work the active workspace runs now; stops nothing. */
+  getActiveWorkspaceBusy: () => Promise<ActiveWorkspaceBusyReading>
+  /** What switching to a project (or to none) would stop, and whether to ask first. */
+  previewWorkspaceSwitch: (projectId: string | null) => Promise<WorkspaceSwitchPreview>
+  /**
+   * Stops everything the active workspace runs and makes `projectId` active
+   * (`null` for none). Failed teardown steps are reported, never thrown.
+   */
+  switchWorkspace: (projectId: string | null) => Promise<WorkspaceSwitchResult>
+  /** Pushed after every active workspace change; malformed pushes are dropped. */
+  onActiveWorkspaceChange: (listener: (snapshot: ActiveWorkspaceSnapshot) => void) => () => void
+  /**
+   * Tells main the workspace whose pull request review this window holds
+   * unsent (`null` for none), so a switch lists the review as closing.
+   */
+  reportWorkspaceReview: (projectId: string | null) => void
+  /** Pushed when a switch closes a workspace's review; malformed pushes are dropped. */
+  onWorkspaceReviewClosed: (listener: (projectId: string) => void) => () => void
   /**
    * Validates a Git URL and its destination (`<parentPath>/<repo>`, which must
    * not exist or be an empty directory) and starts cloning in the background;
@@ -334,6 +368,13 @@ export interface DesktopBridge {
    * works like any terminal: write, resize and close by its id.
    */
   openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  /**
+   * Opens the agent shell (`CLAUDE_AGENT_TERMINAL_ID`) in the active
+   * workspace's folder with Claude started at its prompt, or re-attaches to
+   * the one already running there. Rejects for any other workspace. The
+   * session then works like any terminal: write, resize and close by its id.
+   */
+  openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   /**
    * Types into a running terminal. Fire-and-forget (keystrokes are the hot
    * path): malformed input and unknown or exited terminals are ignored.
@@ -480,12 +521,6 @@ export interface DesktopBridge {
    * Resolves with the status, never the token.
    */
   regenerateMcpToken: () => Promise<McpServerStatus>
-  /**
-   * Tells main which project this window shows (`null` outside a project),
-   * so MCP tools can default to it. Fire-and-forget; malformed ids are
-   * ignored.
-   */
-  reportActiveProject: (projectId: string | null) => void
   /**
    * The projects an agent is driving through the MCP tools (a Playwright
    * session is connected to their browser). The listener gets the latest

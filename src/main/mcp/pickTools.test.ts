@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { PickedElement } from '@shared/contracts/pick'
 import { formatPickedElement } from '../preview/elementPick'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { registerPickTools } from './pickTools'
 import { createToolHarness, resultText } from './toolTestHarness'
 
@@ -19,11 +20,13 @@ const PICK: PickedElement = {
   source: null
 }
 
-function setup(activeProjectId: string | null = 'project-1'): ReturnType<typeof createToolHarness> {
+const WEB: McpActiveWorkspace = { projectId: 'project-1', title: 'web' }
+
+function setup(active: McpActiveWorkspace | null = WEB): ReturnType<typeof createToolHarness> {
   const harness = createToolHarness()
   registerPickTools(harness.server, {
     latest: (projectId) => (projectId === 'project-1' ? PICK : null),
-    activeProjectId: () => activeProjectId
+    activeWorkspace: async () => active
   })
   return harness
 }
@@ -37,15 +40,25 @@ describe('preview_picked_element', () => {
   })
 
   it('says clearly when nothing was picked yet', async () => {
-    const result = await setup().call('preview_picked_element', { projectId: 'project-2' })
+    const result = await setup({ projectId: 'project-2', title: 'api' }).call(
+      'preview_picked_element',
+      { projectId: 'project-2' }
+    )
     expect(result.isError).toBeFalsy()
     expect(resultText(result)).toMatch(/Nothing picked yet/)
     expect(result.structuredContent).toEqual({ projectId: 'project-2', picked: null })
   })
 
-  it('asks for a project id when dbrowser shows none', async () => {
+  it('refuses another workspace, naming the active one', async () => {
+    const result = await setup().call('preview_picked_element', { projectId: 'project-2' })
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toMatch(/"project-2" is not the active workspace/)
+    expect(resultText(result)).toContain('"web" (project-1)')
+  })
+
+  it('says there is no active workspace', async () => {
     const result = await setup(null).call('preview_picked_element')
     expect(result.isError).toBe(true)
-    expect(resultText(result)).toMatch(/projectId/)
+    expect(resultText(result)).toMatch(/No active workspace/)
   })
 })

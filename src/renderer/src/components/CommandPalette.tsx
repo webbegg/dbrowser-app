@@ -61,12 +61,12 @@ import {
 } from '@shared/projectPaths'
 import { useCloneStore } from '@renderer/cloneStore'
 import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
+import { useOpenWorkspace } from '@renderer/hooks/useOpenWorkspace'
 import { useTheme } from '@renderer/hooks/useTheme'
 import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
-import { requestSidebarToggle } from './AppSidebarLayout'
 import { CommandPaletteContent } from './CommandPaletteContent'
 import {
   ADDON_ICON_CLASS,
@@ -346,11 +346,13 @@ function OpenCommandPaletteDialog(props: {
     })
   }, [pushPaletteView])
 
+  // Opening a project switches the active workspace to it first.
+  const openWorkspace = useOpenWorkspace()
   const openProject = useCallback(
     async (project: Pick<Project, 'id'>): Promise<void> => {
-      await navigate({ to: '/projects/$projectId', params: { projectId: project.id } })
+      await openWorkspace(project.id)
     },
-    [navigate]
+    [openWorkspace]
   )
 
   const handlers = useMemo<RootActionHandlers>(
@@ -370,7 +372,6 @@ function OpenCommandPaletteDialog(props: {
       },
       goToPullRequests: () => navigate({ to: '/pull-requests' }),
       openSettings: () => navigate({ to: '/settings' }),
-      toggleSidebar: requestSidebarToggle,
       toggleRightPanel,
       appearanceMode,
       setAppearanceMode: (mode) => {

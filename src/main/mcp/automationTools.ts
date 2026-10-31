@@ -1,8 +1,9 @@
 /**
  * The MCP tools that drive a project's embedded browser with Playwright:
  * navigate, snapshot, click, type, press, hover, select, scroll, evaluate
- * and wait_for. Each takes an optional `projectId` (default: the project
- * dbrowser shows) and runs through the project's automation session
+ * and wait_for. Each acts on the active workspace only: an optional
+ * `projectId` may name it, and any other project is refused
+ * (`resolveProjectId`). Calls run through the project's automation session
  * (`automationSessions.ts`), so calls of one project never interleave and
  * the session outlives the per-request `McpServer` these tools register on.
  *
@@ -16,7 +17,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { Locator, Page } from 'playwright-core'
 import * as z from 'zod'
 
-import { MAX_MCP_PROJECT_ID_LENGTH } from '@shared/contracts/mcp'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
+import { MAX_PROJECT_ID_LENGTH } from '@shared/contracts/project'
 import type { AutomationSessions } from '../automation/automationSessions'
 import {
   DEFAULT_ACTION_TIMEOUT_MS,
@@ -29,14 +31,15 @@ import {
   resolveProjectId,
   serializeEvaluateValue,
   truncateText,
+  projectIdInputDescription,
   type ElementTarget
 } from './automationToolInputs'
 
 export interface AutomationToolDependencies {
   /** The projects with an open browser. */
   readonly openProjectIds: () => ReadonlyArray<string>
-  /** The project dbrowser shows, or `null`. */
-  readonly activeProjectId: () => string | null
+  /** The active workspace, or `null` for none. */
+  readonly activeWorkspace: () => Promise<McpActiveWorkspace | null>
   /** The automation sessions main keeps for the whole app run. */
   readonly sessions: Pick<AutomationSessions<Page>, 'run'>
 }
@@ -49,9 +52,9 @@ const MAX_EXPRESSION_LENGTH = 100_000
 const projectId = z
   .string()
   .min(1)
-  .max(MAX_MCP_PROJECT_ID_LENGTH)
+  .max(MAX_PROJECT_ID_LENGTH)
   .optional()
-  .describe('A dbrowser project id. Omit it to drive the project dbrowser currently shows.')
+  .describe(projectIdInputDescription('drive the active workspace'))
 const ref = z
   .string()
   .min(1)
@@ -91,7 +94,7 @@ export function registerAutomationTools(server: McpServer, deps: AutomationToolD
     action: (page: Page) => Promise<string>,
     timeoutMs = DEFAULT_ACTION_TIMEOUT_MS
   ): Promise<CallToolResult> => {
-    const project = resolveProjectId(requested, deps.activeProjectId(), deps.openProjectIds())
+    const project = resolveProjectId(requested, await deps.activeWorkspace(), deps.openProjectIds())
     if (!project.ok) return toolError(project.error)
     try {
       const text = await deps.sessions.run(project.value, action, {

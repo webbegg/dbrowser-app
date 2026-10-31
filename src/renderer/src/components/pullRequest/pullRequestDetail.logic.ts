@@ -69,12 +69,18 @@ export function decodePullRequestSelection(
   }
 }
 
+/**
+ * The pull request the search selects, only when it belongs to the active
+ * workspace: a link to a pull request of another project opens nothing.
+ */
 export function pullRequestSelectionFromSearch(
-  search: PullRequestSelectionSearch
+  search: PullRequestSelectionSearch,
+  activeProjectId: string | null
 ): PullRequestSelection | null {
   const { selectedProjectId, selectedRepository, selectedNumber } = search
   if (
     selectedProjectId === undefined ||
+    selectedProjectId !== activeProjectId ||
     selectedRepository === undefined ||
     selectedNumber === undefined
   ) {

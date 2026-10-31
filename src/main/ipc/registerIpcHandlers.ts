@@ -2,7 +2,6 @@ import { app, BrowserWindow, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
-  decodeMcpActiveProjectInput,
   decodeMcpAgentActionInput,
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
@@ -16,13 +15,18 @@ import {
   decodePullRequestListInput,
   decodePullRequestSetFilesViewedInput,
   decodeProviderRefreshInput,
+  decodeAgentTerminalOpenInput,
   decodeSetupTerminalOpenInput,
   decodeTerminalCloseInput,
   decodeTerminalListInput,
   decodeTerminalOpenInput,
   decodeTerminalResizeInput,
   decodeTerminalWriteInput,
+  decodeWorkspaceReviewReport,
+  decodeWorkspaceTargetInput,
   isThemeSource,
+  type ActiveWorkspaceBusyReading,
+  type ActiveWorkspaceSnapshot,
   type AddProjectResult,
   type AppInfo,
   type ClientSettings,
@@ -47,9 +51,13 @@ import {
   type PullRequestSetFilesViewedResponse,
   type PullRequestViewedFilesResponse,
   type PullRequestListResponse,
+  type AgentTerminalOpenInput,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
-  type TerminalSummary
+  type TerminalSummary,
+  type WorkspaceReviewClosed,
+  type WorkspaceSwitchPreview,
+  type WorkspaceSwitchResult
 } from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 import {
@@ -77,6 +85,8 @@ import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
+import type { ActiveWorkspaceService } from '../workspace/activeWorkspaceService'
+import type { WorkspaceReviews } from '../workspace/workspaceReviews'
 import type { TrustedIpc } from './trustedIpc'
 
 export interface IpcHandlerDependencies {
@@ -112,6 +122,8 @@ export interface IpcHandlerDependencies {
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
   /** Opens a provider's setup shell; main maps provider and action to the command. */
   readonly openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  /** Opens the active workspace's agent shell; main checks the workspace and picks the command. */
+  readonly openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
   readonly preview: Pick<
     PreviewService,
@@ -141,11 +153,13 @@ export interface IpcHandlerDependencies {
   readonly mcp: {
     readonly status: () => McpServerStatus
     readonly regenerateToken: () => Promise<McpServerStatus>
-    /** Remembers the project the window shows, for tools that default to it. */
-    readonly setActiveProject: (projectId: string | null) => void
     /** The agents' registrations of the server; main runs their CLIs. */
     readonly agents: Pick<AgentRegistrations, 'status' | 'apply'>
   }
+  /** The one project dbrowser runs at a time; only it changes the active workspace. */
+  readonly workspace: ActiveWorkspaceService
+  /** The pull request reviews the windows hold unsent; a switch closes the old workspace's. */
+  readonly workspaceReviews: Pick<WorkspaceReviews, 'report' | 'forget' | 'subscribe'>
   readonly now?: () => Date
 }
 
@@ -299,8 +313,10 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       deps.projectService.createNewProject(decodeCreateNewProjectInput(input))
   )
 
+  // Removing the active workspace switches to none first, so its work stops
+  // before the project's removal cleanup runs.
   ipc.handle(IPC_CHANNELS.removeProject, (_event, projectId: unknown): Promise<boolean> =>
-    deps.projectService.removeProject(requireProjectId(projectId))
+    deps.workspace.removeWorkspace(requireProjectId(projectId))
   )
 
   ipc.handle(IPC_CHANNELS.openProject, (_event, projectId: unknown): Promise<Project | null> =>
@@ -325,6 +341,70 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     for (const window of BrowserWindow.getAllWindows()) {
       if (window.isDestroyed()) continue
       window.webContents.send(IPC_CHANNELS.projectsChanged, projects)
+    }
+  })
+
+  // The active workspace: the renderer asks main to switch, main stops the
+  // previous workspace and pushes the result to every window.
+  ipc.handle(IPC_CHANNELS.activeWorkspaceGet, async (): Promise<ActiveWorkspaceSnapshot> => ({
+    activeProjectId: await deps.workspace.get()
+  }))
+
+  ipc.handle(IPC_CHANNELS.activeWorkspaceBusy, (): Promise<ActiveWorkspaceBusyReading> =>
+    deps.workspace.busy()
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.activeWorkspacePreview,
+    (_event, input: unknown): Promise<WorkspaceSwitchPreview> =>
+      deps.workspace.preview(
+        requireInput(input, decodeWorkspaceTargetInput, 'workspace target').projectId
+      )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.activeWorkspaceSwitch,
+    (_event, input: unknown): Promise<WorkspaceSwitchResult> =>
+      deps.workspace.switchTo(
+        requireInput(input, decodeWorkspaceTargetInput, 'workspace target').projectId
+      )
+  )
+
+  deps.workspace.subscribe((activeProjectId) => {
+    const snapshot: ActiveWorkspaceSnapshot = { activeProjectId }
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.activeWorkspaceChanged, snapshot)
+    }
+  })
+
+  // Each window reports the review it holds unsent; a window that reloads,
+  // crashes or closes holds none. A closed review goes to every window.
+  const reportingReviewWindows = new Set<number>()
+  ipc.on(IPC_CHANNELS.activeWorkspaceReviewReport, (event, input: unknown) => {
+    const report = decodeWorkspaceReviewReport(input)
+    if (!report) return
+    const sender = event.sender
+    const id = sender.id
+    if (!reportingReviewWindows.has(id)) {
+      reportingReviewWindows.add(id)
+      sender.once('destroyed', () => {
+        reportingReviewWindows.delete(id)
+        deps.workspaceReviews.forget(id)
+      })
+      sender.on('render-process-gone', () => deps.workspaceReviews.forget(id))
+      sender.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) deps.workspaceReviews.forget(id)
+      })
+    }
+    deps.workspaceReviews.report(id, report.projectId)
+  })
+
+  deps.workspaceReviews.subscribe((projectId) => {
+    const closed: WorkspaceReviewClosed = { projectId }
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.activeWorkspaceReviewClosed, closed)
     }
   })
 
@@ -471,6 +551,13 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   ipc.handle(IPC_CHANNELS.terminalOpenSetup, (_event, input: unknown): Promise<TerminalSnapshot> =>
     deps.openSetupTerminal(
       requireInput(input, decodeSetupTerminalOpenInput, 'setup terminal input')
+    )
+  )
+
+  // The agent shell: the renderer names a workspace and a size, never a command.
+  ipc.handle(IPC_CHANNELS.terminalOpenAgent, (_event, input: unknown): Promise<TerminalSnapshot> =>
+    deps.openAgentTerminal(
+      requireInput(input, decodeAgentTerminalOpenInput, 'agent terminal input')
     )
   )
 
@@ -621,15 +708,6 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   ipc.handle(IPC_CHANNELS.mcpAgentAction, (_event, input: unknown): Promise<McpAgentActionResult> =>
     deps.mcp.agents.apply(requireInput(input, decodeMcpAgentActionInput, 'agent action'))
   )
-
-  ipc.on(IPC_CHANNELS.mcpReportActiveProject, (_event, input: unknown) => {
-    const report = decodeMcpActiveProjectInput(input)
-    if (report === null) {
-      console.warn('Ignored a malformed active project report.')
-      return
-    }
-    deps.mcp.setActiveProject(report.projectId)
-  })
 
   // Env vars: the renderer names a project and a bare `.env*` file name;
   // main resolves every path. Secret values arrive only to be stored and

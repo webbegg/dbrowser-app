@@ -65,6 +65,7 @@ import { createWebviewSecurity, previewPartitionFor } from '../../src/main/previ
 import { saveClipboard } from './clipboardSnapshot'
 
 const PROJECT_ID = 'smoke-project'
+const ACTIVE_WORKSPACE = { projectId: PROJECT_ID, title: 'Smoke' }
 const PARTITION = previewPartitionFor(PROJECT_ID)
 const ROGUE_CHANNEL = 'smoke:rogue-guest'
 const CSP = "default-src 'none'; script-src 'nonce-smoke'; style-src 'self'"
@@ -230,7 +231,7 @@ async function run(): Promise<void> {
     registerTools: (mcp) =>
       registerPickTools(mcp, {
         latest: (projectId) => picks.latest(projectId),
-        activeProjectId: () => PROJECT_ID
+        activeWorkspace: async () => ACTIVE_WORKSPACE
       })
   })
   const client = new Client({ name: 'dbrowser-pick-smoke', version: '1.0.0' })

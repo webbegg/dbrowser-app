@@ -37,6 +37,14 @@ describe('decodePtyHostRequest', () => {
     })
   })
 
+  it('decodes a foreground process query', () => {
+    expect(decodePtyHostRequest({ type: 'foreground', id: 'pty-1', extra: true })).toEqual({
+      type: 'foreground',
+      id: 'pty-1'
+    })
+    expect(decodePtyHostRequest({ type: 'foreground' })).toBeNull()
+  })
+
   it('decodes a process group kill', () => {
     expect(
       decodePtyHostRequest({ type: 'kill', id: 'pty-1', signal: 'SIGTERM', group: true })
@@ -103,6 +111,16 @@ describe('decodePtyHostEvent', () => {
       exitCode: 1,
       signal: 15
     })
+    expect(decodePtyHostEvent({ type: 'foreground', id: 'pty-1', process: 'vim' })).toEqual({
+      type: 'foreground',
+      id: 'pty-1',
+      process: 'vim'
+    })
+    expect(decodePtyHostEvent({ type: 'foreground', id: 'pty-1', process: null })).toEqual({
+      type: 'foreground',
+      id: 'pty-1',
+      process: null
+    })
     expect(decodePtyHostEvent({ type: 'error', message: 'boom' })).toEqual({
       type: 'error',
       message: 'boom'
@@ -122,6 +140,11 @@ describe('decodePtyHostEvent', () => {
     ['non-string data', { type: 'data', id: 'pty-1', data: Buffer.from('x') }],
     ['a fractional exit code', { type: 'exit', id: 'pty-1', exitCode: 0.5, signal: null }],
     ['a missing signal', { type: 'exit', id: 'pty-1', exitCode: 0 }],
+    ['a missing foreground process', { type: 'foreground', id: 'pty-1' }],
+    [
+      'an oversized foreground process',
+      { type: 'foreground', id: 'pty-1', process: 'x'.repeat(1025) }
+    ],
     ['a non-string error message', { type: 'error', message: { text: 'boom' } }],
     ['an error with an empty id', { type: 'error', id: '', message: 'boom' }]
   ])('rejects %s', (_label, value) => {

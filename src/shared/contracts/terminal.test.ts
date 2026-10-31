@@ -9,7 +9,10 @@ import {
   decodeTerminalOpenInput,
   decodeTerminalResizeInput,
   decodeTerminalWriteInput,
+  CLAUDE_AGENT_TERMINAL_ID,
+  decodeAgentTerminalOpenInput,
   decodeSetupTerminalOpenInput,
+  isAgentTerminalId,
   isCommandTerminalId,
   isReservedTerminalId,
   isSetupTerminalId,
@@ -121,6 +124,7 @@ describe('isReservedTerminalId', () => {
   it('reserves the dev- and setup- prefixes for sessions main creates itself', () => {
     expect(isReservedTerminalId('dev-0123456789abcdef')).toBe(true)
     expect(isReservedTerminalId('setup-codex')).toBe(true)
+    expect(isReservedTerminalId('agent-claude')).toBe(true)
     expect(isReservedTerminalId('term-1')).toBe(false)
     expect(isReservedTerminalId('devtools')).toBe(false)
     expect(isReservedTerminalId('setupx')).toBe(false)
@@ -186,6 +190,39 @@ describe('decodeSetupTerminalOpenInput', () => {
       { ...valid, rows: '12' }
     ]) {
       expect(decodeSetupTerminalOpenInput(input)).toBeNull()
+    }
+  })
+})
+
+describe('agent sessions', () => {
+  it('names the Claude agent session with the reserved agent- prefix', () => {
+    expect(CLAUDE_AGENT_TERMINAL_ID).toBe('agent-claude')
+    expect(isAgentTerminalId('agent-claude')).toBe(true)
+    expect(isAgentTerminalId('setup-claudeAgent')).toBe(false)
+    expect(isAgentTerminalId('term-1')).toBe(false)
+  })
+
+  it('decodes an agent open to the project and size only', () => {
+    expect(
+      decodeAgentTerminalOpenInput({
+        projectId: 'project-1',
+        cols: 80,
+        rows: 24,
+        command: 'rm -rf /',
+        cwd: '/'
+      })
+    ).toEqual({ projectId: 'project-1', cols: 80, rows: 24 })
+  })
+
+  it('rejects an agent open without a project or a valid size', () => {
+    for (const input of [
+      null,
+      { cols: 80, rows: 24 },
+      { projectId: '', cols: 80, rows: 24 },
+      { projectId: 'project-1', cols: 0, rows: 24 },
+      { projectId: 'project-1', cols: 80, rows: 1.5 }
+    ]) {
+      expect(decodeAgentTerminalOpenInput(input)).toBeNull()
     }
   })
 })

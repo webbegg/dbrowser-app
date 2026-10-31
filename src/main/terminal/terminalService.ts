@@ -37,8 +37,10 @@
  */
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
+import { basename } from 'node:path'
 
 import {
+  isAgentTerminalId,
   isCommandTerminalId,
   isReservedTerminalId,
   isSetupTerminalId,
@@ -114,10 +116,28 @@ export interface SetupSessionInput {
   readonly rows: number
 }
 
+export interface AgentSessionInput {
+  readonly projectId: string
+  /** An agent id (see `isAgentTerminalId`). */
+  readonly terminalId: string
+  /** Typed at the prompt once the shell is ready; chosen by main, never by a renderer. */
+  readonly command: string
+  readonly cols: number
+  readonly rows: number
+}
+
 export interface RunCommandInput {
   readonly terminalId: string
   /** A command line built by main from known tokens, never from renderer input. */
   readonly command: string
+}
+
+/** A project's interactive shells, split by whether one runs a command. */
+export interface TerminalActivity {
+  /** Shells running a command, or whose foreground process is unknown. */
+  readonly busy: number
+  /** Shells at their prompt, and exited ones still listed. */
+  readonly idle: number
 }
 
 export interface TerminalService {
@@ -138,6 +158,11 @@ export interface TerminalService {
   /** A project's sessions in creation order, without history. */
   list(input: TerminalListInput): TerminalSummary[]
   /**
+   * Which of a project's shells (not its command sessions) run a command: a
+   * shell is idle while its foreground process is the shell itself.
+   */
+  activity(projectId: string): Promise<TerminalActivity>
+  /**
    * Creates the empty command session for a reserved id, so a renderer can
    * attach to it before (and between) runs. Does nothing when it exists.
    */
@@ -155,6 +180,14 @@ export interface TerminalService {
    * nothing typed again). An exited one is replaced by a fresh shell.
    */
   openSetupSession(input: SetupSessionInput): Promise<TerminalSnapshot>
+  /**
+   * Starts a shell in the project's folder, with its environment, and types
+   * `command` once it is ready, or re-attaches to the running one with that
+   * id for the same project (resized, nothing typed again). One that exited
+   * or belongs to another project is replaced. Agent sessions are not listed,
+   * but count in the project's activity and end with it.
+   */
+  openAgentSession(input: AgentSessionInput): Promise<TerminalSnapshot>
   /**
    * Ends and forgets every session of a removed project, its command session
    * included, waiting for those still being created; resolves once all ended
@@ -210,6 +243,11 @@ interface TerminalSession {
   stopping: Promise<void> | null
   /** Set once the session is forgotten: its late output and exit are ignored. */
   closed: boolean
+}
+
+/** A process name as a shell path is compared: `-zsh` and `/bin/zsh` are both `zsh`. */
+function processName(name: string): string {
+  return basename(name.trim()).replace(/^-/, '')
 }
 
 export function createTerminalService(options: TerminalServiceOptions): TerminalService {
@@ -378,9 +416,11 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
     return attach(session, input)
   }
 
+  /** Starts a project shell; `command`, when given, is typed once the shell is ready. */
   async function createSession(
     terminalId: string,
-    input: TerminalOpenInput
+    input: TerminalOpenInput,
+    command?: string
   ): Promise<TerminalSnapshot> {
     const project = await resolveProject(input.projectId)
     if (!project) throw new Error('Project not found')
@@ -417,8 +457,15 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       handle
     })
     sessions.set(terminalId, session)
-    handle.onData((data) => handleOutput(session, data))
-    handle.onExit((exit) => handleExit(session, exit))
+    const typing = command === undefined ? null : typeWhenReady(session, handle, command)
+    handle.onData((data) => {
+      handleOutput(session, data)
+      typing?.onOutput()
+    })
+    handle.onExit((exit) => {
+      typing?.cancel()
+      handleExit(session, exit)
+    })
     return snapshot(session)
   }
 
@@ -609,8 +656,28 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
 
     list({ projectId }) {
       return [...sessions.values()]
-        .filter((session) => session.projectId === projectId && !session.isCommandSession)
+        .filter(
+          (session) =>
+            session.projectId === projectId &&
+            !session.isCommandSession &&
+            !isAgentTerminalId(session.terminalId)
+        )
         .map(summary)
+    },
+
+    async activity(projectId) {
+      const shells = [...sessions.values()].filter(
+        (session) => session.projectId === projectId && !session.isCommandSession
+      )
+      const busy = await Promise.all(
+        shells.map(async (session) => {
+          if (!session.handle) return false
+          const foreground = await session.handle.foregroundProcess()
+          return foreground === null || processName(foreground) !== processName(session.shell)
+        })
+      )
+      const busyCount = busy.filter(Boolean).length
+      return { busy: busyCount, idle: shells.length - busyCount }
     },
 
     prepareCommandSession({ projectId, terminalId }) {
@@ -667,6 +734,36 @@ export function createTerminalService(options: TerminalServiceOptions): Terminal
       if (existing) forget(existing)
       const creating = createSetupSession(input)
       opening.set(terminalId, { projectId: SETUP_PROJECT_ID, creating })
+      try {
+        return await creating
+      } finally {
+        opening.delete(terminalId)
+      }
+    },
+
+    async openAgentSession(input) {
+      if (disposed) throw new Error('Terminals are shutting down.')
+      const { terminalId, projectId } = input
+      if (!isAgentTerminalId(terminalId)) throw new Error('Agent sessions need an agent id.')
+      // Same check-and-register rule as `open`: only yield while a creation
+      // is in flight or a replaced session ends, and look again after each
+      // wait, so two opens never both spawn.
+      for (;;) {
+        const inFlight = opening.get(terminalId)
+        if (inFlight) {
+          await inFlight.creating.catch(() => null)
+          continue
+        }
+        const existing = sessions.get(terminalId)
+        if (!existing) break
+        if (existing.handle && existing.projectId === projectId) return attach(existing, input)
+        // An exited shell, or another workspace's agent: replaced.
+        await stop(existing)
+        forget(existing)
+      }
+      if (disposed) throw new Error('Terminals are shutting down.')
+      const creating = createSession(terminalId, input, input.command)
+      opening.set(terminalId, { projectId, creating })
       try {
         return await creating
       } finally {

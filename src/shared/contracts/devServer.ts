@@ -3,7 +3,7 @@
  * detects how the project runs (Vite, its package manager and dev script),
  * keeps one dev server per project and pushes its state; the output streams
  * through the terminal channel, in the command session named by
- * `terminalId`, which the drawer attaches to like any terminal.
+ * `terminalId`, which the right panel attaches to like any terminal.
  *
  * The renderer only names a project: main resolves the folder, the commands
  * and the environment. Every input from the renderer goes through the

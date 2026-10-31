@@ -1,6 +1,6 @@
 /**
  * The pull request list request and answer that cross IPC. The main process
- * resolves the workspace's GitHub repositories, reads them with one search
+ * resolves the active workspace's GitHub repository, reads them with one search
  * per hundred repositories, and answers with rows or a typed error the page
  * can act on (connect GitHub, wait for the rate limit, check the network).
  */
@@ -18,8 +18,6 @@ export interface PullRequestListInput {
   readonly state: PullRequestListState
   readonly involvement?: PullRequestInvolvement
   readonly filters?: PullRequestListFilters
-  /** Only this project's repository. */
-  readonly projectId?: string
   /** Free text the host itself matches (titles, bodies, comments). */
   readonly query?: string
   /**
@@ -44,9 +42,9 @@ export interface PullRequestListResult {
   readonly errors: ReadonlyArray<PullRequestListProjectError>
   /** The host has more rows than one page holds. */
   readonly truncated: boolean
-  /** Workspace projects in scope. */
+  /** Projects in scope: 1 for the active workspace, 0 with none. */
   readonly projectCount: number
-  /** Distinct GitHub repositories those projects' remotes name. */
+  /** GitHub repositories its remote names (0 when it has none on github.com). */
   readonly repositoryCount: number
   /** ISO time the host answered (a cached answer keeps its time). */
   readonly fetchedAt: string
@@ -130,7 +128,7 @@ function decodeFilters(value: unknown): PullRequestListFilters {
  */
 export function decodePullRequestListInput(value: unknown): PullRequestListInput {
   if (!isRecord(value)) throw new TypeError('Invalid pull request list input')
-  const { state, involvement, filters, projectId, query, background } = value
+  const { state, involvement, filters, query, background } = value
   if (state !== 'all' && state !== 'open' && state !== 'closed' && state !== 'merged') {
     throw new TypeError('Invalid pull request state')
   }
@@ -149,7 +147,6 @@ export function decodePullRequestListInput(value: unknown): PullRequestListInput
     state,
     ...(involvement === undefined ? {} : { involvement }),
     ...(filters === undefined ? {} : { filters: decodeFilters(filters) }),
-    ...(projectId === undefined ? {} : { projectId: boundedString(projectId, 200, 'project') }),
     ...(query === undefined
       ? {}
       : { query: boundedString(query, PULL_REQUEST_QUERY_MAX_LENGTH, 'query') }),

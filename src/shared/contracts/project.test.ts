@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { decodeProject, decodeProjectList } from './project'
+import { MAX_PROJECT_ID_LENGTH, decodeProject, decodeProjectList, isProjectId } from './project'
 
 const valid = {
   id: 'p1',
@@ -36,5 +36,16 @@ describe('decodeProjectList', () => {
     expect(decodeProjectList(null)).toEqual([])
     expect(decodeProjectList({ projects: 'nope' })).toEqual([])
     expect(decodeProjectList([valid])).toEqual([])
+  })
+})
+
+describe('isProjectId', () => {
+  it('takes a non-empty id up to the length limit, and nothing else', () => {
+    expect(isProjectId('p1')).toBe(true)
+    expect(isProjectId('x'.repeat(MAX_PROJECT_ID_LENGTH))).toBe(true)
+    expect(isProjectId('x'.repeat(MAX_PROJECT_ID_LENGTH + 1))).toBe(false)
+    expect(isProjectId('')).toBe(false)
+    expect(isProjectId(7)).toBe(false)
+    expect(isProjectId(null)).toBe(false)
   })
 })

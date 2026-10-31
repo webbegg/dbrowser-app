@@ -1,3 +1,4 @@
+export * from './activeWorkspace'
 export * from './devServer'
 export * from './filesystem'
 export * from './ipc'

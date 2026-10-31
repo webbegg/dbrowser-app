@@ -5,11 +5,11 @@
  * dbrowser keys by project and has one fixed tab per kind, so a project only
  * remembers its visibility and active kind.
  *
- * Kinds are listed in tab order; later phases add theirs here (pull
- * requests, for instance).
+ * Kinds are listed in tab order. The dev server's output is the only one
+ * (the environment became a page of its own); later phases add theirs here.
  */
 
-export const RIGHT_PANEL_KINDS = ['environment'] as const
+export const RIGHT_PANEL_KINDS = ['devServer'] as const
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number]
 
 /** The tab a project's panel opens on the first time. */
@@ -95,8 +95,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Reads the persisted `{ byProjectId }` payload back, keeping only the known
- * fields of well-formed entries; an unknown kind falls back to the default
- * tab. Anything else (the global v1 payload included) reads as nothing.
+ * fields of well-formed entries; an unknown kind (one since removed, like
+ * the old Environment tab) falls back to the default tab. Anything else
+ * (the global v1 payload included) reads as nothing.
  */
 export function decodePersistedRightPanel(value: unknown): RightPanelByProject {
   if (!isRecord(value) || !isRecord(value.byProjectId)) return {}

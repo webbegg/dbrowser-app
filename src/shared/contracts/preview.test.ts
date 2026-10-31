@@ -155,8 +155,8 @@ describe('preview inputs', () => {
 describe('decodePreviewShortcutEvent', () => {
   it('accepts a known app command', () => {
     expect(
-      decodePreviewShortcutEvent({ projectId: 'p', command: 'sidebar.toggle', key: 'b' })
-    ).toEqual({ projectId: 'p', command: 'sidebar.toggle' })
+      decodePreviewShortcutEvent({ projectId: 'p', command: 'settings.open', key: 'b' })
+    ).toEqual({ projectId: 'p', command: 'settings.open' })
   })
 
   it('rejects an unknown command', () => {

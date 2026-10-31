@@ -92,8 +92,14 @@ describe('selection in the URL', () => {
   })
 
   it('reads the selection back as the pull request to show', () => {
-    expect(pullRequestSelectionFromSearch(selectPullRequestSearch({}, ENTRY))).toEqual(ENTRY)
-    expect(pullRequestSelectionFromSearch({})).toBeNull()
+    expect(pullRequestSelectionFromSearch(selectPullRequestSearch({}, ENTRY), 'p1')).toEqual(ENTRY)
+    expect(pullRequestSelectionFromSearch({}, 'p1')).toBeNull()
+  })
+
+  it('never opens a pull request of a workspace that is not the active one', () => {
+    const search = selectPullRequestSearch({}, ENTRY)
+    expect(pullRequestSelectionFromSearch(search, 'p2')).toBeNull()
+    expect(pullRequestSelectionFromSearch(search, null)).toBeNull()
   })
 
   it('knows which row is the open one', () => {

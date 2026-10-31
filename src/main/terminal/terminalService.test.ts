@@ -17,6 +17,8 @@ class FakePty implements PtyHandle {
   private dataListeners = new Set<(data: string) => void>()
   private exitListeners = new Set<(exit: PtyExit) => void>()
   private exit: PtyExit | null = null
+  /** The pty's foreground process, as the host names it; `null` when it cannot tell. */
+  foreground: string | null = 'bash'
 
   constructor(
     readonly id: string,
@@ -38,6 +40,10 @@ class FakePty implements PtyHandle {
 
   killGroup(signal: 'SIGTERM' | 'SIGKILL'): void {
     this.kill(signal)
+  }
+
+  async foregroundProcess(): Promise<string | null> {
+    return this.exit ? null : this.foreground
   }
 
   onData(listener: (data: string) => void): () => void {
@@ -560,6 +566,43 @@ describe('createTerminalService', () => {
     })
   })
 
+  describe('activity', () => {
+    it('counts a shell at its prompt as idle and one running a command as busy', async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      await service.open({ projectId: 'project-2', cols: 80, rows: 24 })
+      host.ptys[1]!.foreground = 'vim'
+      // Linux names the process by its argv[0]: a login shell or a full path.
+      host.ptys[2]!.foreground = '-bash'
+      host.ptys[3]!.foreground = 'node'
+
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 1, idle: 2 })
+      await expect(service.activity('project-2')).resolves.toEqual({ busy: 1, idle: 0 })
+    })
+
+    it('counts a shell whose foreground process is unknown as busy, so a switch asks first', async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]!.foreground = null
+
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 1, idle: 0 })
+    })
+
+    it('counts an exited shell as idle and leaves out command sessions', async () => {
+      const service = setup()
+      await service.open({ projectId: 'project-1', cols: 80, rows: 24 })
+      host.ptys[0]!.emitExit({ exitCode: 0, signal: null })
+      service.prepareCommandSession({ projectId: 'project-1', terminalId: 'dev-project-1' })
+      await service.runCommand({ terminalId: 'dev-project-1', command: 'pnpm dev' })
+      host.ptys[1]!.foreground = 'node'
+
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 0, idle: 1 })
+      await expect(service.activity('project-3')).resolves.toEqual({ busy: 0, idle: 0 })
+    })
+  })
+
   describe('command sessions', () => {
     const DEV = 'dev-0123456789abcdef'
 
@@ -885,6 +928,118 @@ describe('createTerminalService', () => {
       await expect(service.openSetupSession(CODEX_LOGIN)).rejects.toThrow(
         'Terminals are shutting down.'
       )
+    })
+  })
+
+  describe('agent sessions', () => {
+    const AGENT = 'agent-claude'
+    const SETTLE_MS = 250
+    const CLAUDE = {
+      projectId: 'project-1',
+      terminalId: AGENT,
+      command: 'claude\r',
+      cols: 80,
+      rows: 24
+    }
+
+    function setupAgent(
+      overrides: Partial<TerminalServiceOptions> = {}
+    ): ReturnType<typeof createTerminalService> {
+      return setup({ setupReadySettleMs: SETTLE_MS, setupReadyMaxWaitMs: 1_000, ...overrides })
+    }
+
+    it("starts a shell in the project's folder with its environment and types the agent once ready", async () => {
+      const service = setupAgent({
+        extraEnv: () => ({ API_URL: 'http://localhost:3000' }),
+        agentEnv: () => ({ DBROWSER_MCP_URL: 'http://127.0.0.1:1/mcp' })
+      })
+
+      const snapshot = await service.openAgentSession(CLAUDE)
+      const pty = host.ptys[0]
+      pty?.emitData('~/repo/app % ')
+      await vi.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(host.requests[0]).toMatchObject({
+        file: '/bin/bash',
+        cwd: '/repo/app',
+        env: { API_URL: 'http://localhost:3000', DBROWSER_MCP_URL: 'http://127.0.0.1:1/mcp' },
+        cols: 80,
+        rows: 24
+      })
+      expect(snapshot).toMatchObject({ terminalId: AGENT, projectId: 'project-1', pid: 1000 })
+      expect(pty?.writes).toEqual(['claude\r'])
+    })
+
+    it('refuses ids that are not agent ids', async () => {
+      const service = setupAgent()
+
+      for (const terminalId of ['term-1', 'setup-codex', 'dev-0123456789abcdef']) {
+        await expect(service.openAgentSession({ ...CLAUDE, terminalId })).rejects.toThrow(
+          'Agent sessions need an agent id.'
+        )
+      }
+      expect(host.requests).toHaveLength(0)
+    })
+
+    it('re-attaches to the running session of the project instead of starting another', async () => {
+      const service = setupAgent()
+
+      await Promise.all([service.openAgentSession(CLAUDE), service.openAgentSession(CLAUDE)])
+      host.ptys[0]?.emitData('% ')
+      await vi.advanceTimersByTimeAsync(SETTLE_MS)
+      const again = await service.openAgentSession({ ...CLAUDE, cols: 100, rows: 30 })
+
+      expect(host.requests).toHaveLength(1)
+      expect(again).toMatchObject({ pid: 1000, history: '% ' })
+      expect(host.ptys[0]?.resizes.at(-1)).toEqual([100, 30])
+      expect(host.ptys[0]?.writes).toEqual(['claude\r'])
+    })
+
+    it('replaces a session that exited or that belongs to another project', async () => {
+      const service = setupAgent()
+      await service.openAgentSession(CLAUDE)
+      host.ptys[0]?.emitExit({ exitCode: 0, signal: null })
+
+      const fresh = await service.openAgentSession(CLAUDE)
+      const other = await service.openAgentSession({ ...CLAUDE, projectId: 'project-2' })
+
+      expect(fresh).toMatchObject({ pid: 1001, projectId: 'project-1', history: '' })
+      expect(host.ptys[1]?.kills).toEqual(['SIGHUP'])
+      expect(other).toMatchObject({ pid: 1002, projectId: 'project-2' })
+      expect(host.requests[2]?.cwd).toBe('/repo/other')
+    })
+
+    it('is hidden from the project list, but counted in its activity and ended with it', async () => {
+      const service = setupAgent()
+      await service.openAgentSession(CLAUDE)
+      host.ptys[0]!.foreground = 'claude'
+
+      expect(service.list({ projectId: 'project-1' })).toEqual([])
+      await expect(service.activity('project-1')).resolves.toEqual({ busy: 1, idle: 0 })
+      await expect(
+        service.open({ projectId: 'project-1', terminalId: AGENT, cols: 80, rows: 24 })
+      ).rejects.toThrow('This terminal is not available.')
+
+      await service.closeProject('project-1')
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+      expect(service.write({ terminalId: AGENT, data: '\r' })).toBe(false)
+    })
+
+    it('is closable by a renderer', async () => {
+      const service = setupAgent()
+      await service.openAgentSession(CLAUDE)
+
+      await expect(service.close({ terminalId: AGENT })).resolves.toBe(true)
+      expect(host.ptys[0]?.kills).toEqual(['SIGHUP'])
+    })
+
+    it('fails for an unknown project without starting anything', async () => {
+      const service = setupAgent()
+
+      await expect(service.openAgentSession({ ...CLAUDE, projectId: 'missing' })).rejects.toThrow(
+        'Project not found'
+      )
+      expect(host.requests).toHaveLength(0)
     })
   })
 

@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Project } from '@shared/contracts'
+import { useDevServerStore } from '@renderer/devServerStore'
+import { EMPTY_DEV_SERVER, type DevServerInfo } from '@renderer/devServerStore.logic'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { RightPanel, RightPanelToggle } from './RightPanel'
@@ -17,11 +19,10 @@ vi.mock('@tanstack/react-router', () => ({
     select(routerMocks.params)
 }))
 
-// The section reads the project's environment through the bridge; the panel
-// only decides which project it shows.
-vi.mock('./projectEnv/EnvironmentSection', () => ({
-  EnvironmentSection: ({ projectId }: { projectId: string }) => (
-    <div data-testid="environment-section">{projectId}</div>
+// xterm needs a real layout; the view only has to show which session it attaches to.
+vi.mock('./terminal/TerminalView', () => ({
+  TerminalView: ({ tab }: { tab: { terminalId: string; title: string } }) => (
+    <div data-terminal-view={tab.terminalId}>{tab.title}</div>
   )
 }))
 
@@ -36,6 +37,7 @@ beforeEach(() => {
     projects: [{ id: 'project-1' } as Project, { id: 'project-2' } as Project]
   })
   useRightPanelStore.setState({ byProjectId: {} })
+  useDevServerStore.setState({ projects: {} })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -53,29 +55,57 @@ function panel(): HTMLElement | null {
 
 describe('RightPanel', () => {
   it('shows nothing while the project has its panel closed', () => {
-    useRightPanelStore.getState().open('project-2', 'environment')
+    useRightPanelStore.getState().toggle('project-2')
     act(() => root.render(<RightPanel />))
     expect(panel()).toBeNull()
   })
 
-  it("shows the current project's environment on the Environment tab", () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
+  it('opens on the Dev server tab, with no Environment', () => {
+    useRightPanelStore.getState().toggle('project-1')
     act(() => root.render(<RightPanel />))
-    const tab = container.querySelector<HTMLElement>('[role="tab"]')
-    expect(tab?.textContent).toBe('Environment')
-    expect(tab?.getAttribute('aria-selected')).toBe('true')
-    expect(container.querySelector('[data-testid="environment-section"]')?.textContent).toBe(
-      'project-1'
-    )
+    const tabs = container.querySelectorAll('[role="tab"]')
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0]?.textContent).toBe('Dev server')
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
+    expect(container.textContent).not.toContain('Environment')
+  })
+
+  it("shows the dev server's output once it ran, re-attached for each run", () => {
+    useDevServerStore.setState({
+      projects: {
+        'project-1': {
+          ...EMPTY_DEV_SERVER,
+          state: { status: 'starting' },
+          info: { terminalId: 'dev-1' } as DevServerInfo,
+          run: 1
+        }
+      }
+    })
+    useRightPanelStore.getState().open('project-1', 'devServer')
+    act(() => root.render(<RightPanel />))
+    expect(container.querySelector('[data-terminal-view="dev-1"]')).not.toBeNull()
+    expect(container.textContent).toContain('Starting…')
+  })
+
+  it('explains the empty output before the dev server ran', () => {
+    useDevServerStore.setState({
+      projects: {
+        'project-1': { ...EMPTY_DEV_SERVER, info: { terminalId: 'dev-1' } as DevServerInfo }
+      }
+    })
+    useRightPanelStore.getState().open('project-1', 'devServer')
+    act(() => root.render(<RightPanel />))
+    expect(container.querySelector('[data-terminal-view]')).toBeNull()
+    expect(container.textContent).toContain('No dev server output yet')
   })
 
   it('has no panel off a project page or for a project that is not in the list', () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
+    useRightPanelStore.getState().toggle('project-1')
     routerMocks.params = {}
     act(() => root.render(<RightPanel />))
     expect(panel()).toBeNull()
 
-    useRightPanelStore.getState().open('project-9', 'environment')
+    useRightPanelStore.getState().toggle('project-9')
     routerMocks.params = { projectId: 'project-9' }
     act(() => root.render(<RightPanel key="missing" />))
     expect(panel()).toBeNull()
@@ -98,7 +128,7 @@ describe('RightPanelToggle', () => {
     act(() => toggleButton().click())
     expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
       isOpen: true,
-      activeKind: 'environment'
+      activeKind: 'devServer'
     })
     expect(toggleButton().getAttribute('aria-pressed')).toBe('true')
 

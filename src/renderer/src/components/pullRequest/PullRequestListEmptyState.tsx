@@ -8,8 +8,9 @@
  * variants only decide whether the seam closes.
  *
  * An empty page and an unread one look the same, so the states that are showing a host's answer
- * offer to ask for it again. A workspace with no project to read from leaves the button out,
- * since pressing it could only ask nobody.
+ * offer to ask for it again. With no active workspace there is nobody to ask, so the page asks
+ * the reader to open one instead. A workspace whose remotes name no GitHub repository says pull
+ * requests are unavailable, and why; checking again reads its remotes anew.
  *
  * GitHub search leaves out repositories the token cannot see without saying so, so an empty
  * answer is as likely a token without access to a private repository as a narrow filter; both
@@ -17,7 +18,7 @@
  *
  * The in-flight search state (a loading ghost list) arrives with the pull request list itself.
  */
-import { FilterXIcon, PlusIcon, SearchIcon } from 'lucide-react'
+import { FilterXIcon, FolderOpenIcon, SearchIcon } from 'lucide-react'
 
 import { openCommandPalette } from '../../commandPaletteBus'
 import { Button } from '../ui/button'
@@ -87,10 +88,17 @@ function BranchMark({ joined }: { joined: boolean }) {
   )
 }
 
+/** The active workspace as the empty state speaks of it. */
+export interface PullRequestListWorkspace {
+  readonly title: string
+  /** Whether its remotes name a repository on github.com. */
+  readonly hasRepository: boolean
+}
+
 export function PullRequestListEmptyState({
   query,
   filtered,
-  hasProjects,
+  workspace,
   canLoadMore,
   loadingMore,
   refreshing,
@@ -101,13 +109,13 @@ export function PullRequestListEmptyState({
 }: {
   /** The text being searched for, so the reader is told what was searched rather than guessing. */
   query: string
-  /** True when a state, involvement or project filter is narrowing the list. */
+  /** True when a state, involvement or host filter is narrowing the list. */
   filtered: boolean
   /**
-   * Whether the workspace holds a project at all. The list is assembled from the projects'
-   * remotes, so without one there is no host to ask and no filter or search that could help.
+   * The active workspace, or null when none is. The list is read from its remote, so without
+   * one, or without a GitHub repository, no filter or search could help.
    */
-  hasProjects: boolean
+  workspace: PullRequestListWorkspace | null
   canLoadMore: boolean
   loadingMore: boolean
   /** A re-read of the hosts is already running, from here or from the header. */
@@ -118,21 +126,43 @@ export function PullRequestListEmptyState({
   onLoadMore: () => void
   onRefresh: () => void
 }) {
-  // Ahead of the search and the filters, because neither can produce a row until a project does.
-  if (!hasProjects) {
+  // Ahead of the search and the filters, because neither can produce a row until a workspace
+  // with a GitHub repository is open.
+  if (workspace === null) {
     return (
       <Empty>
         <BranchMark joined={false} />
         <EmptyHeader>
-          <EmptyTitle>No projects in this workspace</EmptyTitle>
+          <EmptyTitle>No workspace is open</EmptyTitle>
           <EmptyDescription>
-            Add a project, and the pull requests from its repository appear here.
+            Open a workspace, and the pull requests of its GitHub repository appear here.
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button size="sm" onClick={() => openCommandPalette({ open: 'add-project' })}>
-            <PlusIcon className="size-3.5" />
-            Add project
+          <Button size="sm" onClick={() => openCommandPalette()}>
+            <FolderOpenIcon className="size-3.5" />
+            Open a workspace
+          </Button>
+        </EmptyContent>
+      </Empty>
+    )
+  }
+
+  if (!workspace.hasRepository) {
+    return (
+      <Empty>
+        <BranchMark joined={false} />
+        <EmptyHeader>
+          <EmptyTitle>Pull requests are unavailable</EmptyTitle>
+          <EmptyDescription>
+            {workspace.title} has no GitHub repository. Pull requests appear here when its
+            `upstream` or `origin` remote is on github.com.
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button size="sm" variant="outline" disabled={refreshing} onClick={onRefresh}>
+            <RefreshIcon size="sm" refreshing={refreshing} />
+            {refreshing ? 'Checking...' : 'Check again'}
           </Button>
         </EmptyContent>
       </Empty>
@@ -177,8 +207,8 @@ export function PullRequestListEmptyState({
         <EmptyTitle>{filtered ? 'Nothing under these filters' : 'No pull requests'}</EmptyTitle>
         <EmptyDescription>
           {filtered
-            ? 'Widen the state, involvement or project filter to see more.'
-            : 'Pull requests from every project in this workspace appear here.'}
+            ? 'Widen the state or involvement filter to see more.'
+            : 'Pull requests from this workspace’s repository appear here.'}
         </EmptyDescription>
         <TokenAccessHint />
       </EmptyHeader>

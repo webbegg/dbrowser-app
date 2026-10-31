@@ -284,6 +284,21 @@ describe('createDevServerService', () => {
     expect(processes[0]?.kills).toEqual(['SIGTERM', 'SIGKILL'])
   })
 
+  it('tells whether a project runs its dev server', async () => {
+    trusted.add('/repo/app')
+    const service = setup()
+    expect(service.isRunning('project-1')).toBe(false)
+
+    await service.start({ projectId: 'project-1' })
+    expect(service.isRunning('project-1')).toBe(true)
+    expect(service.isRunning('project-2')).toBe(false)
+
+    const stopping = service.stop({ projectId: 'project-1' })
+    await vi.advanceTimersByTimeAsync(0)
+    await stopping
+    expect(service.isRunning('project-1')).toBe(false)
+  })
+
   it('waits on quit for a removal still stopping its dev server', async () => {
     trusted.add('/repo/app')
     const service = setup()

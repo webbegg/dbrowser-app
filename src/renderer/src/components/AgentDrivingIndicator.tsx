@@ -6,8 +6,8 @@
  */
 import { BotIcon } from 'lucide-react'
 
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { isProjectDriven, useAgentDrivingProjectIds } from '@renderer/hooks/useAgentDriving'
-import { useReportedActiveProjectId } from '@renderer/hooks/useReportActiveProject'
 import { Badge } from './ui/badge'
 
 export function AgentDrivingIndicator({
@@ -29,9 +29,9 @@ export function AgentDrivingIndicator({
   )
 }
 
-/** The badge for the project the window shows. */
+/** The badge for the active workspace. */
 export function ActiveProjectAgentDrivingIndicator(): React.JSX.Element | null {
-  const activeProjectId = useReportedActiveProjectId()
+  const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
   const drivingProjectIds = useAgentDrivingProjectIds()
   return <AgentDrivingIndicator driving={isProjectDriven(drivingProjectIds, activeProjectId)} />
 }

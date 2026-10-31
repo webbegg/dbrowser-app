@@ -19,7 +19,7 @@ import {
   type DevServerEntry
 } from '@renderer/devServerStore.logic'
 import { cn } from '@renderer/lib/utils'
-import { useTerminalStore } from '@renderer/terminalStore'
+import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { reportDevServerFailure, useDevServerRun } from './useDevServerRun'
 
 export function DevServerStatusDot({ status }: { status: string }): React.JSX.Element {
@@ -58,7 +58,7 @@ export function DevServerControl({
   const stopDevServer = useDevServerStore((state) => state.stopDevServer)
   const restartDevServer = useDevServerStore((state) => state.restartDevServer)
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
-  const showDevServerOutput = useTerminalStore((state) => state.showDevServerOutput)
+  const openRightPanel = useRightPanelStore((state) => state.open)
   const { run, dialog } = useDevServerRun(projectId, projectTitle)
   const { state, loadError } = entry
   const control = devServerControl(entry)
@@ -111,7 +111,7 @@ export function DevServerControl({
                 size="icon-xs"
                 variant="ghost"
                 aria-label="Show dev server output"
-                onClick={() => showDevServerOutput(projectId)}
+                onClick={() => openRightPanel(projectId, 'devServer')}
               />
             }
           >

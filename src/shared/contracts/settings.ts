@@ -11,12 +11,18 @@ export interface ClientSettings {
   readonly onboardingCompletedAt: string | null
   /** Last appearance mode chosen in the renderer; applied before the window opens. */
   readonly appearanceMode: ThemeSource
+  /**
+   * The workspace (project id) active when the app last ran; relaunch reopens
+   * it with nothing running. Only the active workspace service writes it.
+   */
+  readonly activeWorkspaceId: string | null
 }
 
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = {
   onboardingCompletedAt: null,
   // Matches the renderer's default appearance mode so a first launch paints dark.
-  appearanceMode: 'dark'
+  appearanceMode: 'dark',
+  activeWorkspaceId: null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -26,7 +32,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Decodes stored settings field by field; anything invalid falls back to its default. */
 export function decodeClientSettings(raw: unknown): ClientSettings {
   if (!isRecord(raw)) return DEFAULT_CLIENT_SETTINGS
-  const { onboardingCompletedAt, appearanceMode } = raw
+  const { onboardingCompletedAt, appearanceMode, activeWorkspaceId } = raw
   return {
     onboardingCompletedAt:
       typeof onboardingCompletedAt === 'string' && onboardingCompletedAt.length > 0
@@ -34,6 +40,10 @@ export function decodeClientSettings(raw: unknown): ClientSettings {
         : DEFAULT_CLIENT_SETTINGS.onboardingCompletedAt,
     appearanceMode: isThemeSource(appearanceMode)
       ? appearanceMode
-      : DEFAULT_CLIENT_SETTINGS.appearanceMode
+      : DEFAULT_CLIENT_SETTINGS.appearanceMode,
+    activeWorkspaceId:
+      typeof activeWorkspaceId === 'string' && activeWorkspaceId.length > 0
+        ? activeWorkspaceId
+        : DEFAULT_CLIENT_SETTINGS.activeWorkspaceId
   }
 }

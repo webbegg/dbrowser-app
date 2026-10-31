@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { DesktopBridge, Project } from '@shared/contracts'
-import { createProjectsStore, ipcErrorMessage, watchRemovedProjects } from './projectsStore'
+import {
+  createProjectsStore,
+  findProject,
+  ipcErrorMessage,
+  watchRemovedProjects
+} from './projectsStore'
 
 function project(id: string, overrides: Partial<Project> = {}): Project {
   return {
@@ -142,6 +147,17 @@ describe('createProjectsStore', () => {
     await expect(store.getState().addProject('/x')).rejects.toThrow(
       'Projects are only available in the desktop app.'
     )
+  })
+})
+
+describe('findProject', () => {
+  it('finds a project of a loaded list by id, and nothing otherwise', () => {
+    const projects = [project('web', { title: 'Web' }), project('api')]
+    expect(findProject(projects, 'web')?.title).toBe('Web')
+    expect(findProject(projects, 'gone')).toBeNull()
+    expect(findProject(projects, null)).toBeNull()
+    expect(findProject(projects, undefined)).toBeNull()
+    expect(findProject(null, 'web')).toBeNull()
   })
 })
 

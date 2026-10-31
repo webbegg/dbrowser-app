@@ -18,7 +18,7 @@ import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { electronApp, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { IPC_CHANNELS } from '@shared/contracts'
+import { IPC_CHANNELS, type McpActiveWorkspace } from '@shared/contracts'
 import { DEFAULT_RESOLVED_KEYBINDINGS } from '@shared/keybindings'
 import { createAutomationSessions } from './automation/automationSessions'
 import { createCdpEndpoint } from './automation/cdpEndpoint'
@@ -66,11 +66,14 @@ import {
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
+import { openAgentTerminal } from './providers/agentTerminal'
 import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
 import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
+import { createActiveWorkspaceService } from './workspace/activeWorkspaceService'
+import { createWorkspaceReviews } from './workspace/workspaceReviews'
 import { installShellEnvironment } from './shell/shellEnvironment'
 import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
 import { createGitHubCredentials } from './sourceControl/github/gitHubCredentials'
@@ -224,25 +227,24 @@ const automationSessions = createAutomationSessions({
 
 // dbrowser's MCP server for coding agents (`http://127.0.0.1:<port>/mcp`,
 // bearer token), started once the app is ready. Its port and token persist
-// in userData; tools reach the projects' open browsers and default to the
-// project the window reports on screen.
-let activeProjectId: string | null = null
+// in userData; tools act only on the active workspace (`mcpActiveWorkspace`,
+// below, once the services exist), read from its service on every call.
 const mcpServer = createMcpHttpServer({
   config: createMcpConfigStore({ filePath: join(app.getPath('userData'), MCP_CONFIG_FILE_NAME) }),
   serverInfo: { name: 'dbrowser', version: app.getVersion() },
   registerTools: (server) => {
     registerPreviewTools(server, {
       guests: () => previewService.openGuests(),
-      activeProjectId: () => activeProjectId
+      activeWorkspace: mcpActiveWorkspace
     })
     registerAutomationTools(server, {
       openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
-      activeProjectId: () => activeProjectId,
+      activeWorkspace: mcpActiveWorkspace,
       sessions: automationSessions
     })
     registerCaptureTools(server, {
       openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
-      activeProjectId: () => activeProjectId,
+      activeWorkspace: mcpActiveWorkspace,
       sessions: automationSessions,
       projectRoot: async (projectId) =>
         (await projectService.getProject(projectId))?.workspaceRoot ?? null,
@@ -250,7 +252,7 @@ const mcpServer = createMcpHttpServer({
     })
     registerPickTools(server, {
       latest: (projectId) => elementPicks.latest(projectId),
-      activeProjectId: () => activeProjectId
+      activeWorkspace: mcpActiveWorkspace
     })
   }
 })
@@ -321,6 +323,8 @@ const gitHubAuth = createGitHubAuth({
 })
 const pullRequestService = createPullRequestService({
   listProjects: () => projectService.list(),
+  // The list reads only the active workspace's repository (created below).
+  activeProjectId: () => activeWorkspace.get(),
   credentials: gitHubCredentials,
   resolver: createGitHubRepositoryResolver({
     runCommand,
@@ -385,6 +389,59 @@ const devServerService = createDevServerService({
     }
   }
 })
+
+// The pull request reviews the windows hold unsent (they live in renderer
+// memory until sent); a switch lists and closes the old workspace's.
+const workspaceReviews = createWorkspaceReviews()
+
+// The active workspace: the one project dbrowser runs at a time. A switch
+// stops everything the previous workspace runs (its agent session and CDP
+// leases, its browser, dev server, terminals and pull request review;
+// browser storage is kept)
+// and asks first when something is busy: a dev server, an agent driving
+// the browser, or a terminal running a command (a shell at its prompt stops
+// without asking). Relaunch restores the last workspace from the settings
+// with nothing started.
+const activeWorkspace = createActiveWorkspaceService({
+  storage: {
+    load: async () => (await settingsStore.load()).activeWorkspaceId,
+    save: async (projectId) => {
+      await settingsStore.update({ activeWorkspaceId: projectId })
+    }
+  },
+  projectExists: async (projectId) => (await projectService.getProject(projectId)) !== null,
+  // Runs after the switch to none finished, so the removal cleanup below
+  // (overrides, secrets, browser storage) starts once the workspace stopped.
+  removeProject: (projectId) => projectService.removeProject(projectId),
+  running: {
+    devServerRunning: (projectId) => devServerService.isRunning(projectId),
+    terminals: (projectId) => terminalService.activity(projectId),
+    agentDriving: (projectId) => automationSessions.drivingProjectIds().includes(projectId),
+    browserOpen: (projectId) =>
+      previewService.openGuests().some((guest) => guest.projectId === projectId),
+    prReviewOpen: (projectId) => workspaceReviews.isOpen(projectId)
+  },
+  teardown: {
+    automation: async (projectId) => {
+      await automationSessions.closeProject(projectId)
+      cdpEndpoint.guestChanged(projectId)
+    },
+    browser: (projectId) => {
+      previewService.removeProject(projectId)
+      elementPicks.removeProject(projectId)
+    },
+    devServer: (projectId) => devServerService.removeProject(projectId),
+    terminals: (projectId) => terminalService.closeProject(projectId),
+    prReview: (projectId) => workspaceReviews.close(projectId)
+  }
+})
+// The active workspace as the MCP tools name it in their refusals.
+async function mcpActiveWorkspace(): Promise<McpActiveWorkspace | null> {
+  const projectId = await activeWorkspace.get()
+  if (projectId === null) return null
+  const project = await projectService.getProject(projectId)
+  return { projectId, title: project?.title ?? projectId }
+}
 
 const providerRegistry = createProviderRegistry({
   ready: shellEnvironmentReady,
@@ -489,6 +546,8 @@ app.whenReady().then(async () => {
 
   registerIpcHandlers({
     ipc: trustedIpc,
+    workspace: activeWorkspace,
+    workspaceReviews,
     settingsStore,
     providerRegistry,
     projectService,
@@ -506,6 +565,11 @@ app.whenReady().then(async () => {
     openExternal: (url) => shell.openExternal(url),
     terminals: terminalService,
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
+    openAgentTerminal: (input) =>
+      openAgentTerminal(
+        { terminals: terminalService, activeProjectId: () => activeWorkspace.get() },
+        input
+      ),
     devServers: devServerService,
     preview: previewService,
     copyPreviewScreenshot,
@@ -515,9 +579,6 @@ app.whenReady().then(async () => {
     mcp: {
       status: () => mcpServer.status(),
       regenerateToken: () => mcpServer.regenerateToken(),
-      setActiveProject: (projectId) => {
-        activeProjectId = projectId
-      },
       agents: agentRegistrations
     }
   })

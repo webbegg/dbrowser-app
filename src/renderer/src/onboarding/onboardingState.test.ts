@@ -9,7 +9,8 @@ import { consumePendingAddProject, requestAddProjectAfterOnboarding } from './pe
 
 const COMPLETED: ClientSettings = {
   onboardingCompletedAt: '2026-10-14T10:00:00.000Z',
-  appearanceMode: 'dark'
+  appearanceMode: 'dark',
+  activeWorkspaceId: null
 }
 
 function provider(kind: ServerProvider['provider']): ServerProvider {

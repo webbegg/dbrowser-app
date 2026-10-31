@@ -16,7 +16,6 @@ function handlers(overrides: Partial<RootActionHandlers> = {}): RootActionHandle
     addProject: { onSetupProvider: vi.fn() },
     goToPullRequests: vi.fn(),
     openSettings: vi.fn(),
-    toggleSidebar: vi.fn(),
     toggleRightPanel: vi.fn(),
     appearanceMode: 'dark',
     setAppearanceMode: vi.fn(),
@@ -44,7 +43,6 @@ describe('buildRootActionItems', () => {
       'action:add-project',
       'action:pull-requests',
       'action:settings',
-      'action:toggle-sidebar',
       'action:toggle-right-panel',
       'action:appearance'
     ])
@@ -61,7 +59,6 @@ describe('buildRootActionItems', () => {
     )
     expect(shortcuts).toMatchObject({
       'action:settings': 'settings.open',
-      'action:toggle-sidebar': 'sidebar.toggle',
       'action:toggle-right-panel': 'rightPanel.toggle'
     })
   })
@@ -73,13 +70,11 @@ describe('buildRootActionItems', () => {
 
     await asAction(byValue.get('action:pull-requests')).run()
     await asAction(byValue.get('action:settings')).run()
-    await asAction(byValue.get('action:toggle-sidebar')).run()
     await asAction(byValue.get('action:toggle-right-panel')).run()
     await asAction(byValue.get('action:design-system')).run()
 
     expect(h.goToPullRequests).toHaveBeenCalledTimes(1)
     expect(h.openSettings).toHaveBeenCalledTimes(1)
-    expect(h.toggleSidebar).toHaveBeenCalledTimes(1)
     expect(h.toggleRightPanel).toHaveBeenCalledTimes(1)
     expect(h.openDesignSystem).toHaveBeenCalledTimes(1)
   })
