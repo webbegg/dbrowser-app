@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type {
   DesktopBridge,
-  PullRequestListInput,
   PullRequestListResponse,
   PullRequestListResult
 } from '@shared/contracts'
-import { createPullRequestsStore, pullRequestListKey } from './pullRequestsStore'
+import {
+  createPullRequestsStore,
+  pullRequestListKey,
+  type PullRequestListQuestion
+} from './pullRequestsStore'
 
 type Bridge = Pick<DesktopBridge, 'listPullRequests' | 'refreshPullRequests' | 'openPullRequestUrl'>
 
@@ -55,13 +58,20 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
-const OPEN: PullRequestListInput = { state: 'open' }
-const CLOSED: PullRequestListInput = { state: 'closed' }
+const OPEN: PullRequestListQuestion = { workspaceId: 'p1', state: 'open' }
+const CLOSED: PullRequestListQuestion = { workspaceId: 'p1', state: 'closed' }
+const MERGED: PullRequestListQuestion = { workspaceId: 'p1', state: 'merged' }
+/** The same question asked of another workspace. */
+const OTHER_OPEN: PullRequestListQuestion = { workspaceId: 'p2', state: 'open' }
 
 describe('pullRequestListKey', () => {
   it('names the question, not whether it was asked in the background', () => {
     expect(pullRequestListKey({ ...OPEN, background: true })).toBe(pullRequestListKey(OPEN))
     expect(pullRequestListKey(OPEN)).not.toBe(pullRequestListKey(CLOSED))
+  })
+
+  it('names the workspace the question is about', () => {
+    expect(pullRequestListKey(OPEN)).not.toBe(pullRequestListKey(OTHER_OPEN))
   })
 })
 
@@ -97,18 +107,51 @@ describe('createPullRequestsStore', () => {
     await store.getState().load(OPEN)
 
     const slow = store.getState().load(CLOSED)
-    const fast = store.getState().load({ state: 'merged' })
+    const fast = store.getState().load(MERGED)
     expect(store.getState().result?.fetchedAt).toBe('t0')
     second.resolve(ok('merged', [3]))
     await fast
     first.resolve(ok('closed', [2]))
     await slow
     expect(store.getState()).toMatchObject({
-      key: pullRequestListKey({ state: 'merged' }),
-      resultKey: pullRequestListKey({ state: 'merged' }),
+      key: pullRequestListKey(MERGED),
+      resultKey: pullRequestListKey(MERGED),
       loading: false
     })
     expect(store.getState().result?.fetchedAt).toBe('merged')
+  })
+
+  it('never shows the last workspace rows or error while the next workspace loads', async () => {
+    const next = deferred<PullRequestListResponse>()
+    const answers = [
+      Promise.resolve(ok('t0', [1])),
+      Promise.resolve<PullRequestListResponse>({
+        ok: false,
+        error: { kind: 'network', message: 'Offline.' }
+      }),
+      next.promise
+    ]
+    const bridge: Bridge = {
+      listPullRequests: vi.fn(() => answers.shift()!),
+      refreshPullRequests: vi.fn(),
+      openPullRequestUrl: vi.fn()
+    }
+    const store = createPullRequestsStore(() => bridge)
+    await store.getState().load(OPEN)
+    await store.getState().load(CLOSED)
+    expect(store.getState().result?.fetchedAt).toBe('t0')
+
+    const switching = store.getState().load(OTHER_OPEN)
+    expect(store.getState()).toMatchObject({
+      key: pullRequestListKey(OTHER_OPEN),
+      result: null,
+      resultKey: null,
+      error: null,
+      loading: true
+    })
+    next.resolve(ok('p2', [9]))
+    await switching
+    expect(store.getState().result?.entries.map((entry) => entry.number)).toEqual([9])
   })
 
   it('keeps the last rows when a read fails, and says why', async () => {
@@ -142,6 +185,7 @@ describe('createPullRequestsStore', () => {
     const store = createPullRequestsStore(() => bridge)
     const background = store.getState().load({ ...OPEN, background: true })
     expect(store.getState().loading).toBe(false)
+    // The workspace stays in the renderer: main reads its own active one.
     expect(bridge.listPullRequests).toHaveBeenCalledWith({ state: 'open', background: true })
     pending.resolve(ok('t1'))
     await background

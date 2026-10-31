@@ -321,6 +321,8 @@ const gitHubAuth = createGitHubAuth({
 })
 const pullRequestService = createPullRequestService({
   listProjects: () => projectService.list(),
+  // The list reads only the active workspace's repository (created below).
+  activeProjectId: () => activeWorkspace.get(),
   credentials: gitHubCredentials,
   resolver: createGitHubRepositoryResolver({
     runCommand,

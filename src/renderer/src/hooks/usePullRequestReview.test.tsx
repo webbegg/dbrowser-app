@@ -14,6 +14,7 @@ import type {
 import {
   REVIEW_COMPOSER_BOX,
   createPullRequestReviewStore,
+  dropReviewDraftsOnWorkspaceSwitch,
   usePullRequestReview,
   type PullRequestReviewStore,
   type PullRequestReviewView
@@ -284,6 +285,38 @@ describe('usePullRequestReview', () => {
     root = createRoot(document.createElement('div'))
     await render(f)
     expect(latest?.comments.map((entry) => entry.body)).toEqual(['For #7'])
+  })
+
+  it('drops the drafts of every other workspace when the workspace switches', async () => {
+    const f = fake()
+    const FOREIGN = { ...REF, projectId: 'p2' }
+    await render(f)
+    comment(1, 'For p1')
+    act(() => latest?.startComment({ path: 'a.ts', side: 'right', line: 2 }))
+    act(() => latest?.setText(REVIEW_COMPOSER_BOX, 'Half written in p1'))
+    await render(f, { pullRequest: FOREIGN })
+    comment(1, 'For p2')
+
+    let active: string | null = 'p1'
+    const listeners = new Set<() => void>()
+    const workspace = {
+      getState: () => ({ activeProjectId: active }),
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+    }
+    const stop = dropReviewDraftsOnWorkspaceSwitch(workspace, f.store)
+    active = 'p2'
+    act(() => listeners.forEach((listener) => listener()))
+    stop()
+
+    expect(latest?.comments.map((entry) => entry.body)).toEqual(['For p2'])
+    await render(f)
+    expect(latest?.comments).toEqual([])
+    expect(latest?.composer).toBeNull()
+    expect(latest?.text(REVIEW_COMPOSER_BOX)).toBe('')
+    expect(listeners.size).toBe(0)
   })
 
   it('cannot comment before the diff’s head is known', async () => {
