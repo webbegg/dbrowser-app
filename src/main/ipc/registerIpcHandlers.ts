@@ -15,6 +15,7 @@ import {
   decodePullRequestListInput,
   decodePullRequestSetFilesViewedInput,
   decodeProviderRefreshInput,
+  decodeAgentTerminalOpenInput,
   decodeSetupTerminalOpenInput,
   decodeTerminalCloseInput,
   decodeTerminalListInput,
@@ -50,6 +51,7 @@ import {
   type PullRequestSetFilesViewedResponse,
   type PullRequestViewedFilesResponse,
   type PullRequestListResponse,
+  type AgentTerminalOpenInput,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
   type TerminalSummary,
@@ -120,6 +122,8 @@ export interface IpcHandlerDependencies {
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
   /** Opens a provider's setup shell; main maps provider and action to the command. */
   readonly openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  /** Opens the active workspace's agent shell; main checks the workspace and picks the command. */
+  readonly openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
   readonly preview: Pick<
     PreviewService,
@@ -547,6 +551,13 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   ipc.handle(IPC_CHANNELS.terminalOpenSetup, (_event, input: unknown): Promise<TerminalSnapshot> =>
     deps.openSetupTerminal(
       requireInput(input, decodeSetupTerminalOpenInput, 'setup terminal input')
+    )
+  )
+
+  // The agent shell: the renderer names a workspace and a size, never a command.
+  ipc.handle(IPC_CHANNELS.terminalOpenAgent, (_event, input: unknown): Promise<TerminalSnapshot> =>
+    deps.openAgentTerminal(
+      requireInput(input, decodeAgentTerminalOpenInput, 'agent terminal input')
     )
   )
 

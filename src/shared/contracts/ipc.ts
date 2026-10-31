@@ -73,6 +73,7 @@ import type {
   TerminalCloseInput,
   TerminalEvent,
   TerminalListInput,
+  AgentTerminalOpenInput,
   SetupTerminalOpenInput,
   TerminalOpenInput,
   TerminalResizeInput,
@@ -129,6 +130,7 @@ export const IPC_CHANNELS = {
   submitPullRequestReview: 'desktop:submit-pull-request-review',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
+  terminalOpenAgent: 'desktop:terminal-open-agent',
   terminalWrite: 'desktop:terminal-write',
   terminalResize: 'desktop:terminal-resize',
   terminalClose: 'desktop:terminal-close',
@@ -366,6 +368,13 @@ export interface DesktopBridge {
    * works like any terminal: write, resize and close by its id.
    */
   openSetupTerminal: (input: SetupTerminalOpenInput) => Promise<TerminalSnapshot>
+  /**
+   * Opens the agent shell (`CLAUDE_AGENT_TERMINAL_ID`) in the active
+   * workspace's folder with Claude started at its prompt, or re-attaches to
+   * the one already running there. Rejects for any other workspace. The
+   * session then works like any terminal: write, resize and close by its id.
+   */
+  openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   /**
    * Types into a running terminal. Fire-and-forget (keystrokes are the hot
    * path): malformed input and unknown or exited terminals are ignored.

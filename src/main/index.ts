@@ -66,6 +66,7 @@ import {
 import { checkClaudeProviderStatus } from './providers/claudeProvider'
 import { checkCodexProviderStatus } from './providers/codexProvider'
 import { createProviderRegistry } from './providers/providerRegistry'
+import { openAgentTerminal } from './providers/agentTerminal'
 import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
 import { createPtyHostClient } from './pty/ptyHostClient'
@@ -564,6 +565,11 @@ app.whenReady().then(async () => {
     openExternal: (url) => shell.openExternal(url),
     terminals: terminalService,
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
+    openAgentTerminal: (input) =>
+      openAgentTerminal(
+        { terminals: terminalService, activeProjectId: () => activeWorkspace.get() },
+        input
+      ),
     devServers: devServerService,
     preview: previewService,
     copyPreviewScreenshot,

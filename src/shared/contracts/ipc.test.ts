@@ -34,6 +34,7 @@ describe('IPC_CHANNELS', () => {
   it('exposes the terminal channels', () => {
     expect(IPC_CHANNELS.terminalOpen).toBe('desktop:terminal-open')
     expect(IPC_CHANNELS.terminalOpenSetup).toBe('desktop:terminal-open-setup')
+    expect(IPC_CHANNELS.terminalOpenAgent).toBe('desktop:terminal-open-agent')
     expect(IPC_CHANNELS.terminalWrite).toBe('desktop:terminal-write')
     expect(IPC_CHANNELS.terminalResize).toBe('desktop:terminal-resize')
     expect(IPC_CHANNELS.terminalClose).toBe('desktop:terminal-close')
