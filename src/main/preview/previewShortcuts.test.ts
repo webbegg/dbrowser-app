@@ -27,9 +27,12 @@ const linux = { platform: 'linux', keybindings: DEFAULT_RESOLVED_KEYBINDINGS } a
 
 describe('forwardedShortcutCommand', () => {
   it('resolves app shortcuts with the platform mod key', () => {
-    expect(forwardedShortcutCommand(input({ meta: true }), mac)).toBe('sidebar.toggle')
-    expect(forwardedShortcutCommand(input({ control: true }), linux)).toBe('sidebar.toggle')
-    expect(forwardedShortcutCommand(input({ control: true }), mac)).toBeNull()
+    const k = { key: 'k', code: 'KeyK' } as const
+    expect(forwardedShortcutCommand(input({ ...k, meta: true }), mac)).toBe('commandPalette.toggle')
+    expect(forwardedShortcutCommand(input({ ...k, control: true }), linux)).toBe(
+      'commandPalette.toggle'
+    )
+    expect(forwardedShortcutCommand(input({ ...k, control: true }), mac)).toBeNull()
     expect(forwardedShortcutCommand(input({ key: 'k', code: 'KeyK', meta: true }), mac)).toBe(
       'commandPalette.toggle'
     )
