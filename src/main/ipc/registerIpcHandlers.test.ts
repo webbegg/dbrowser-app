@@ -90,7 +90,8 @@ const PROJECT_ENV: ProjectEnvSnapshot = {
   files: [],
   overrides: [],
   secrets: [{ key: 'TOKEN' }],
-  secretsAvailable: true
+  secretsAvailable: true,
+  inheritedKeys: [{ key: 'NPM_TOKEN', overridden: false }]
 }
 
 const GLOBAL_ENV: GlobalEnvSnapshot = { secrets: [{ key: 'NPM_TOKEN' }], secretsAvailable: true }

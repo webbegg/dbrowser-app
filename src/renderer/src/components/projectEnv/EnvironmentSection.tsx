@@ -8,8 +8,12 @@
  *
  * The snapshot is read when the section mounts and again when the window
  * regains focus, so edits made in an editor show up.
+ *
+ * Under the tabs, the global secrets the project inherits are listed by key,
+ * with a link to Settings where they are edited; with none, nothing is shown.
  */
 import { Tabs } from '@base-ui/react/tabs'
+import { useNavigate } from '@tanstack/react-router'
 import { RotateCcwIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -31,6 +35,7 @@ import { isDevServerActive } from '@shared/contracts/devServer'
 import { EnvFilesPanel } from './EnvFilesPanel'
 import { EnvOverridesPanel } from './EnvOverridesPanel'
 import { EnvSecretsPanel, type SecretsPanelActions } from './EnvSecretsPanel'
+import { InheritedSecretsList } from './InheritedSecretsList'
 
 type EnvTab = 'files' | 'overrides' | 'secrets'
 
@@ -79,6 +84,7 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
   const refreshProjectEnv = useProjectEnvStore((state) => state.refreshProjectEnv)
   const devServer = useDevServerStore((state) => state.projects[projectId]) ?? EMPTY_DEV_SERVER
   const restartDevServer = useDevServerStore((state) => state.restartDevServer)
+  const navigate = useNavigate()
   const [tab, setTab] = useState<EnvTab>('files')
   const { snapshot, loadError } = entry
 
@@ -108,6 +114,9 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
       })
     })
   }
+
+  const openGlobalSecrets = (): void =>
+    void navigate({ to: '/settings', search: { section: 'environment' } })
 
   return (
     <div className="flex flex-col gap-3">
@@ -145,37 +154,40 @@ export function EnvironmentSection({ projectId }: { projectId: string }): React.
           <Spinner size="sm" />
         )
       ) : (
-        <Tabs.Root
-          value={tab}
-          onValueChange={(value) => setTab(value as EnvTab)}
-          className="flex flex-col gap-3"
-        >
-          <Tabs.List
-            aria-label="Environment sources"
-            className="flex w-fit gap-0.5 rounded-lg bg-input/40 p-0.5"
+        <>
+          <Tabs.Root
+            value={tab}
+            onValueChange={(value) => setTab(value as EnvTab)}
+            className="flex flex-col gap-3"
           >
-            <Tabs.Tab value="files" className={TAB_CLASS}>
-              Files
-            </Tabs.Tab>
-            <Tabs.Tab value="overrides" className={TAB_CLASS}>
-              Overrides
-            </Tabs.Tab>
-            <Tabs.Tab value="secrets" className={TAB_CLASS}>
-              Secrets
-            </Tabs.Tab>
-          </Tabs.List>
-          {/* Kept mounted so unsaved drafts survive a tab switch. Secrets are not:
+            <Tabs.List
+              aria-label="Environment sources"
+              className="flex w-fit gap-0.5 rounded-lg bg-input/40 p-0.5"
+            >
+              <Tabs.Tab value="files" className={TAB_CLASS}>
+                Files
+              </Tabs.Tab>
+              <Tabs.Tab value="overrides" className={TAB_CLASS}>
+                Overrides
+              </Tabs.Tab>
+              <Tabs.Tab value="secrets" className={TAB_CLASS}>
+                Secrets
+              </Tabs.Tab>
+            </Tabs.List>
+            {/* Kept mounted so unsaved drafts survive a tab switch. Secrets are not:
               a revealed value is dropped when its tab is left. */}
-          <Tabs.Panel value="files" keepMounted className="outline-none">
-            <EnvFilesPanel projectId={projectId} entry={entry} />
-          </Tabs.Panel>
-          <Tabs.Panel value="overrides" keepMounted className="outline-none">
-            <EnvOverridesPanel projectId={projectId} entry={entry} />
-          </Tabs.Panel>
-          <Tabs.Panel value="secrets" className="outline-none">
-            <ProjectSecretsPanel projectId={projectId} entry={entry} />
-          </Tabs.Panel>
-        </Tabs.Root>
+            <Tabs.Panel value="files" keepMounted className="outline-none">
+              <EnvFilesPanel projectId={projectId} entry={entry} />
+            </Tabs.Panel>
+            <Tabs.Panel value="overrides" keepMounted className="outline-none">
+              <EnvOverridesPanel projectId={projectId} entry={entry} />
+            </Tabs.Panel>
+            <Tabs.Panel value="secrets" className="outline-none">
+              <ProjectSecretsPanel projectId={projectId} entry={entry} />
+            </Tabs.Panel>
+          </Tabs.Root>
+          <InheritedSecretsList keys={snapshot.inheritedKeys} onOpenSettings={openGlobalSecrets} />
+        </>
       )}
     </div>
   )

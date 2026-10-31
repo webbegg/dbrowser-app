@@ -159,7 +159,11 @@ describe('decodeProjectEnvSnapshot', () => {
     ],
     overrides: [{ key: 'A', value: '1' }],
     secrets: [{ key: 'TOKEN', value: 'must not survive' }],
-    secretsAvailable: true
+    secretsAvailable: true,
+    inheritedKeys: [
+      { key: 'NPM_TOKEN', overridden: false, value: 'must not survive' },
+      { key: 'TOKEN', overridden: true }
+    ]
   }
 
   it('keeps only the known fields and never a secret value', () => {
@@ -176,7 +180,11 @@ describe('decodeProjectEnvSnapshot', () => {
       ],
       overrides: [{ key: 'A', value: '1' }],
       secrets: [{ key: 'TOKEN' }],
-      secretsAvailable: true
+      secretsAvailable: true,
+      inheritedKeys: [
+        { key: 'NPM_TOKEN', overridden: false },
+        { key: 'TOKEN', overridden: true }
+      ]
     })
   })
 
@@ -189,6 +197,23 @@ describe('decodeProjectEnvSnapshot', () => {
       decodeProjectEnvSnapshot({ ...snapshot, files: [{ ...snapshot.files[0], gitIgnored: 1 }] })
     ).toBeNull()
     expect(decodeProjectEnvSnapshot({ ...snapshot, secrets: [{ key: 'a-b' }] })).toBeNull()
+  })
+
+  it('rejects malformed inherited keys', () => {
+    expect(decodeProjectEnvSnapshot({ ...snapshot, inheritedKeys: undefined })).toBeNull()
+    for (const inheritedKeys of [
+      null,
+      [{ key: 'a-b', overridden: false }],
+      [{ key: 'A' }],
+      [{ key: 'A', overridden: 'yes' }],
+      ['A'],
+      Array.from({ length: MAX_ENV_ENTRIES + 1 }, (_, index) => ({
+        key: `K${index}`,
+        overridden: false
+      }))
+    ]) {
+      expect(decodeProjectEnvSnapshot({ ...snapshot, inheritedKeys })).toBeNull()
+    }
   })
 })
 

@@ -13,8 +13,9 @@
  * overwrites a variable already in its environment, so an override or a
  * secret wins over the same key in a `.env*` file.
  *
- * Snapshots carry secret keys only; a value leaves main only through an
- * explicit `revealSecret`. Errors never quote values.
+ * Snapshots carry secret keys only, and a project's snapshot the keys of the
+ * global secrets it inherits; a value leaves main only through an explicit
+ * `revealSecret` or `revealGlobalSecret`. Errors never quote values.
  */
 import {
   type GlobalEnvSnapshot,
@@ -135,17 +136,22 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
 
   async function snapshot(projectId: string): Promise<ProjectEnvSnapshot> {
     const root = await requireRoot(projectId)
-    const [files, overrides, secrets] = await Promise.all([
+    const [files, overrides, secrets, inherited] = await Promise.all([
       readFiles(root),
       store.readOverrides(projectId),
-      store.readSecrets(projectId)
+      store.readSecrets(projectId),
+      // Unreadable global secrets leave the project's own environment shown;
+      // spawns warn about them.
+      globalSecrets.readSecrets().catch(() => [])
     ])
+    const own = new Set([...overrides, ...secrets].map(({ key }) => key))
     return {
       projectId,
       files,
       overrides,
       secrets: secrets.map(({ key }) => ({ key })),
-      secretsAvailable: store.secretsAvailable()
+      secretsAvailable: store.secretsAvailable(),
+      inheritedKeys: inherited.map(({ key }) => ({ key, overridden: own.has(key) }))
     }
   }
 

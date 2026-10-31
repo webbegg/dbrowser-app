@@ -380,6 +380,83 @@ describe('global secrets', () => {
   })
 })
 
+describe('inherited global keys in the project snapshot', () => {
+  it('lists the inherited keys without values, flagging the ones the project defines', async () => {
+    const env = service()
+    await env.setGlobalSecret({ key: 'ONLY_GLOBAL', value: 'dummy-only' })
+    await env.setGlobalSecret({ key: 'BY_OVERRIDE', value: 'dummy-override' })
+    await env.setGlobalSecret({ key: 'BY_SECRET', value: 'dummy-secret' })
+    await env.setOverrides({
+      projectId: 'project-1',
+      entries: [{ key: 'BY_OVERRIDE', value: 'p-override' }]
+    })
+    const snapshot = await env.setSecret({
+      projectId: 'project-1',
+      key: 'BY_SECRET',
+      value: 'p-secret'
+    })
+
+    // In the order of the Settings list.
+    expect(snapshot.inheritedKeys).toEqual([
+      { key: 'ONLY_GLOBAL', overridden: false },
+      { key: 'BY_OVERRIDE', overridden: true },
+      { key: 'BY_SECRET', overridden: true }
+    ])
+    expect(JSON.stringify(snapshot)).not.toMatch(/dummy/)
+    // Another project inherits the same keys, overriding none of them.
+    expect((await env.get({ projectId: 'project-2' })).inheritedKeys).toEqual([
+      { key: 'ONLY_GLOBAL', overridden: false },
+      { key: 'BY_OVERRIDE', overridden: false },
+      { key: 'BY_SECRET', overridden: false }
+    ])
+  })
+
+  it('updates the inherited keys after each change, with none when there are no global secrets', async () => {
+    const env = service()
+    expect((await env.get({ projectId: 'project-1' })).inheritedKeys).toEqual([])
+
+    await env.setGlobalSecret({ key: 'TOKEN', value: 'dummy' })
+    expect((await env.get({ projectId: 'project-1' })).inheritedKeys).toEqual([
+      { key: 'TOKEN', overridden: false }
+    ])
+
+    let snapshot = await env.setOverrides({
+      projectId: 'project-1',
+      entries: [{ key: 'TOKEN', value: 'mine' }]
+    })
+    expect(snapshot.inheritedKeys).toEqual([{ key: 'TOKEN', overridden: true }])
+
+    snapshot = await env.setOverrides({ projectId: 'project-1', entries: [] })
+    expect(snapshot.inheritedKeys).toEqual([{ key: 'TOKEN', overridden: false }])
+
+    await env.setSecret({ projectId: 'project-1', key: 'TOKEN', value: 'mine' })
+    snapshot = await env.deleteSecret({ projectId: 'project-1', key: 'TOKEN' })
+    expect(snapshot.inheritedKeys).toEqual([{ key: 'TOKEN', overridden: false }])
+
+    await env.deleteGlobalSecret({ key: 'TOKEN' })
+    expect((await env.get({ projectId: 'project-1' })).inheritedKeys).toEqual([])
+  })
+
+  it('shows the project with no inherited keys when the global secrets cannot be read', async () => {
+    const userData = join(root, 'userData')
+    const env = createProjectEnvService({
+      resolveProject: async () => ({ workspaceRoot: project }),
+      store: createProjectEnvStore({ directory: userData, safeStorage }),
+      globalSecrets: {
+        ...createGlobalSecretsStore({ directory: userData, safeStorage }),
+        readSecrets: () => Promise.reject(new Error('EACCES: dummy-secret-value'))
+      },
+      runCommand: fakeGit,
+      warn: () => undefined
+    })
+    await env.setOverrides({ projectId: 'project-1', entries: [{ key: 'A', value: '1' }] })
+
+    const snapshot = await env.get({ projectId: 'project-1' })
+    expect(snapshot.overrides).toEqual([{ key: 'A', value: '1' }])
+    expect(snapshot.inheritedKeys).toEqual([])
+  })
+})
+
 describe('global secrets: storage and lifecycle', () => {
   it('leaves spawns exactly as before when there are no global secrets', async () => {
     const env = service()

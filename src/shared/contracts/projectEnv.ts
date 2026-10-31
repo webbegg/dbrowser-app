@@ -49,6 +49,13 @@ export interface ProjectEnvSecret {
   readonly key: string
 }
 
+/** A global secret a project inherits: its key only, never its value. */
+export interface InheritedEnvKey {
+  readonly key: string
+  /** Whether the project defines the same key, as an override or a secret, which wins. */
+  readonly overridden: boolean
+}
+
 /** What `getProjectEnv` (and every env action) answers. */
 export interface ProjectEnvSnapshot {
   readonly projectId: string
@@ -57,6 +64,8 @@ export interface ProjectEnvSnapshot {
   readonly secrets: readonly ProjectEnvSecret[]
   /** Whether the OS offers encryption; without it secrets cannot be saved. */
   readonly secretsAvailable: boolean
+  /** The global secrets the project's spawns inherit, in the order Settings lists them. */
+  readonly inheritedKeys: readonly InheritedEnvKey[]
 }
 
 /** What `getGlobalEnv` (and every global secret action) answers. */
@@ -256,6 +265,16 @@ function decodeSecretKeys(value: unknown): ProjectEnvSecret[] | null {
   return secrets
 }
 
+function decodeInheritedKeys(value: unknown): InheritedEnvKey[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ENV_ENTRIES) return null
+  const keys: InheritedEnvKey[] = []
+  for (const item of value) {
+    if (!isRecord(item) || !isEnvKey(item.key) || typeof item.overridden !== 'boolean') return null
+    keys.push({ key: item.key, overridden: item.overridden })
+  }
+  return keys
+}
+
 function decodeEnvFile(value: unknown): ProjectEnvFile | null {
   if (!isRecord(value) || !isEnvFileName(value.name)) return null
   const entries = decodeEntries(value.entries, FILE_ENTRY_LIMITS)
@@ -282,12 +301,15 @@ export function decodeProjectEnvSnapshot(value: unknown): ProjectEnvSnapshot | n
   if (!overrides) return null
   const secrets = decodeSecretKeys(value.secrets)
   if (!secrets) return null
+  const inheritedKeys = decodeInheritedKeys(value.inheritedKeys)
+  if (!inheritedKeys) return null
   return {
     projectId: value.projectId,
     files,
     overrides,
     secrets,
-    secretsAvailable: value.secretsAvailable
+    secretsAvailable: value.secretsAvailable,
+    inheritedKeys
   }
 }
 
