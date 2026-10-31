@@ -34,7 +34,7 @@ import {
 import { isDevServerActive } from '@shared/contracts/devServer'
 import { EnvFilesPanel } from './EnvFilesPanel'
 import { EnvOverridesPanel } from './EnvOverridesPanel'
-import { EnvSecretsPanel, type SecretsPanelActions } from './EnvSecretsPanel'
+import { EnvSecretsPanel, type SecretsPanelActions, type SecretsPanelCopy } from './EnvSecretsPanel'
 import { InheritedSecretsList } from './InheritedSecretsList'
 
 type EnvTab = 'files' | 'overrides' | 'secrets'
@@ -44,6 +44,17 @@ const TAB_CLASS = cn(
   'hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
   'data-[active]:bg-background data-[active]:text-foreground data-[active]:shadow-xs'
 )
+
+const PROJECT_SECRETS_COPY: SecretsPanelCopy = {
+  intro:
+    'Encrypted with your system keychain and injected like overrides; a secret wins over an override with the same name.',
+  unavailable:
+    'This system offers no encryption for dbrowser to use, so secrets cannot be saved or read. Use overrides for values that are not sensitive.',
+  dialogDescription:
+    "Stored encrypted with your system keychain and injected into this project's dev server and new terminals.",
+  deleteDescription:
+    'The secret is removed from dbrowser. New dev server runs and terminals no longer get it.'
+}
 
 /** The secrets panel bound to this project's secrets in the environment store. */
 function ProjectSecretsPanel({
@@ -74,6 +85,7 @@ function ProjectSecretsPanel({
       secrets={secrets}
       available={entry.snapshot?.secretsAvailable ?? false}
       actions={actions}
+      copy={PROJECT_SECRETS_COPY}
     />
   )
 }

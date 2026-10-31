@@ -3,7 +3,19 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { EnvSecretsPanel, type SecretsPanelActions } from './EnvSecretsPanel'
+import { EnvSecretsPanel, type SecretsPanelActions, type SecretsPanelCopy } from './EnvSecretsPanel'
+
+/** The copy the project's panel passes (EnvironmentSection). */
+const COPY: SecretsPanelCopy = {
+  intro:
+    'Encrypted with your system keychain and injected like overrides; a secret wins over an override with the same name.',
+  unavailable:
+    'This system offers no encryption for dbrowser to use, so secrets cannot be saved or read. Use overrides for values that are not sensitive.',
+  dialogDescription:
+    "Stored encrypted with your system keychain and injected into this project's dev server and new terminals.",
+  deleteDescription:
+    'The secret is removed from dbrowser. New dev server runs and terminals no longer get it.'
+}
 
 let root: Root
 let container: HTMLDivElement
@@ -60,6 +72,7 @@ describe('EnvSecretsPanel', () => {
           secrets={[{ key: 'API_TOKEN' }, { key: 'NPM_TOKEN' }]}
           available
           actions={fakeActions()}
+          copy={COPY}
         />
       )
     )
@@ -78,6 +91,7 @@ describe('EnvSecretsPanel', () => {
           secrets={[{ key: 'API_TOKEN' }]}
           available={false}
           actions={fakeActions()}
+          copy={COPY}
         />
       )
     )
@@ -98,6 +112,7 @@ describe('EnvSecretsPanel', () => {
           secrets={[{ key: 'API_TOKEN' }, { key: 'NPM_TOKEN' }]}
           available
           actions={actions}
+          copy={COPY}
         />
       )
     )
@@ -112,7 +127,9 @@ describe('EnvSecretsPanel', () => {
 
   it('adds a secret through the given action', async () => {
     const actions = fakeActions()
-    await act(async () => root.render(<EnvSecretsPanel secrets={[]} available actions={actions} />))
+    await act(async () =>
+      root.render(<EnvSecretsPanel secrets={[]} available actions={actions} copy={COPY} />)
+    )
     expect(container.textContent).toContain('No secrets.')
     await click(button('Add secret'))
     const [keyInput, valueInput] = [
@@ -133,7 +150,9 @@ describe('EnvSecretsPanel', () => {
   it('deletes a secret through the given action after confirming', async () => {
     const actions = fakeActions()
     await act(async () =>
-      root.render(<EnvSecretsPanel secrets={[{ key: 'API_TOKEN' }]} available actions={actions} />)
+      root.render(
+        <EnvSecretsPanel secrets={[{ key: 'API_TOKEN' }]} available actions={actions} copy={COPY} />
+      )
     )
     await click(button('Delete API_TOKEN'))
     expect(actions.deleteSecret).not.toHaveBeenCalled()
@@ -151,6 +170,7 @@ describe('EnvSecretsPanel', () => {
           ]}
           available
           actions={fakeActions()}
+          copy={COPY}
         />
       )
     )

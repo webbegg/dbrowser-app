@@ -7,8 +7,8 @@
  *
  * The panel knows no scope: its caller hands it the secret keys (with each
  * row's pending and error state), whether encryption is available, the
- * actions that write, reveal and delete them, and (optionally) the copy that
- * says where the secrets go; a project's copy by default.
+ * actions that write, reveal and delete them, and the copy that says where
+ * the secrets go.
  */
 import { EyeIcon, EyeOffIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -55,17 +55,6 @@ export interface SecretsPanelCopy {
   readonly unavailable: string
   readonly dialogDescription: string
   readonly deleteDescription: string
-}
-
-const PROJECT_SECRETS_COPY: SecretsPanelCopy = {
-  intro:
-    'Encrypted with your system keychain and injected like overrides; a secret wins over an override with the same name.',
-  unavailable:
-    'This system offers no encryption for dbrowser to use, so secrets cannot be saved or read. Use overrides for values that are not sensitive.',
-  dialogDescription:
-    "Stored encrypted with your system keychain and injected into this project's dev server and new terminals.",
-  deleteDescription:
-    'The secret is removed from dbrowser. New dev server runs and terminals no longer get it.'
 }
 
 /** Sets a new secret, or replaces one (`fixedKey`). Saving is the confirmation. */
@@ -285,13 +274,13 @@ export function EnvSecretsPanel({
   secrets,
   available,
   actions,
-  copy = PROJECT_SECRETS_COPY
+  copy
 }: {
   secrets: readonly SecretsPanelItem[]
   /** Whether the system offers encryption; without it nothing can be saved or read. */
   available: boolean
   actions: SecretsPanelActions
-  copy?: SecretsPanelCopy
+  copy: SecretsPanelCopy
 }): React.JSX.Element {
   const [adding, setAdding] = useState(false)
   const keys = secrets.map((secret) => secret.key)
