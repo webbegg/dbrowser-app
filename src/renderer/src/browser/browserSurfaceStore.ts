@@ -19,6 +19,7 @@
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useProjectsStore, watchRemovedProjects } from '@renderer/projectsStore'
 import { sameSurfaceRect, type SurfaceRect } from './hostedWebviewStyle.logic'
 
@@ -44,6 +45,8 @@ export interface BrowserSurfaceStoreState {
   remount: (projectId: string) => void
   /** Drops a removed project's browser. */
   forget: (projectId: string) => void
+  /** Drops every browser but the active workspace's (`null`: drops them all). */
+  retainOnly: (projectId: string | null) => void
 }
 
 export interface BrowserSurfaceLease {
@@ -62,7 +65,7 @@ export function createBrowserSurfaceStore(): UseBoundStore<StoreApi<BrowserSurfa
   /** Not state: nothing renders from who owns a surface. */
   const owners = new Map<string, symbol>()
 
-  return create<BrowserSurfaceStoreState>()((set) => ({
+  return create<BrowserSurfaceStoreState>()((set, get) => ({
     openedProjectIds: [],
     surfaces: {},
     generations: {},
@@ -117,6 +120,12 @@ export function createBrowserSurfaceStore(): UseBoundStore<StoreApi<BrowserSurfa
         surfaces: without(state.surfaces, projectId),
         generations: without(state.generations, projectId)
       }))
+    },
+
+    retainOnly: (projectId) => {
+      for (const opened of get().openedProjectIds) {
+        if (opened !== projectId) get().forget(opened)
+      }
     }
   }))
 }
@@ -145,3 +154,10 @@ export const useBrowserSurfaceStore = createBrowserSurfaceStore()
 watchRemovedProjects(useProjectsStore, (projectId) =>
   useBrowserSurfaceStore.getState().forget(projectId)
 )
+
+// Only the active workspace keeps a browser: leaving one unmounts its page.
+useActiveWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeProjectId !== previous.activeProjectId) {
+    useBrowserSurfaceStore.getState().retainOnly(state.activeProjectId)
+  }
+})

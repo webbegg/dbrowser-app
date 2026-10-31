@@ -29,6 +29,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@renderer
 import { toastManager } from '@renderer/components/ui/toast'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerHasOutput } from '@renderer/devServerStore.logic'
+import { useWorkspacePageGate } from '@renderer/hooks/useWorkspacePageGate'
 import { getLocalFileManagerName } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useTerminalStore } from '@renderer/terminalStore'
@@ -44,7 +45,8 @@ export const Route = createFileRoute('/projects/$projectId')({
  * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
  * the folder, opens the right panel on the environment (`.env*` files,
  * overrides and secrets), zooms the page and opens its DevTools, and removes
- * the project.
+ * the project. It renders only for the active workspace: reaching another
+ * project's page switches to it first (see `useWorkspacePageGate`).
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -65,26 +67,29 @@ function ProjectHomeRoute(): React.JSX.Element {
   })
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const projectExists = project !== null
+  // Only the active workspace's page renders; another project's switches first.
+  const isActive = useWorkspacePageGate(projectId, projectExists)
+  const ready = projectExists && isActive
 
   // Opening a project bumps it to the top of the palette's quick switcher.
   useEffect(() => {
-    if (!projectExists) return
+    if (!ready) return
     void openProject(projectId).catch((cause: unknown) => {
       console.warn('Could not mark the project opened.', cause)
     })
-  }, [openProject, projectExists, projectId])
+  }, [openProject, projectId, ready])
 
   // Shells outlive the page in the main process; bring their tabs back.
   useEffect(() => {
-    if (!projectExists) return
+    if (!ready) return
     void loadTerminals(projectId)
-  }, [loadTerminals, projectExists, projectId])
+  }, [loadTerminals, projectId, ready])
 
   // The dev server keeps running across pages; read where it stands.
   useEffect(() => {
-    if (!projectExists) return
+    if (!ready) return
     void loadDevServer(projectId)
-  }, [loadDevServer, projectExists, projectId])
+  }, [loadDevServer, projectId, ready])
 
   // Once the dev server ran, its output gets a drawer tab.
   useEffect(() => {
@@ -112,6 +117,11 @@ function ProjectHomeRoute(): React.JSX.Element {
         ) : null}
       </WorkspacePage>
     )
+  }
+
+  // Waiting for the switch (or the user's answer); nothing of the project runs yet.
+  if (!isActive) {
+    return <WorkspacePage title={project.title}>{null}</WorkspacePage>
   }
 
   const fileManagerName = getLocalFileManagerName(navigator.platform)

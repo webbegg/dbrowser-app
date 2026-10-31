@@ -4,18 +4,14 @@
  * command palette wraps the sidebar layout, which wraps the routed page. The
  * toast provider is mounted once, around everything, with the clone toasts
  * (Git URL clones keep reporting while the palette is closed). The browser host
- * sits beside the routed page so each project's embedded browser survives
- * route changes. The first-run gate holds everything back until settings
- * load; `/welcome` renders outside the shell.
+ * sits beside the routed page so the active workspace's embedded browser
+ * survives route changes. Opening another project switches the active
+ * workspace, and the switch dialog asks before stopping busy work. The
+ * first-run gate holds everything back until settings load; `/welcome`
+ * renders outside the shell.
  */
-import {
-  createRootRoute,
-  Outlet,
-  useLocation,
-  useNavigate,
-  useParams
-} from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { createRootRoute, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
 
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { BrowserHost } from '@renderer/browser/BrowserHost'
@@ -28,6 +24,8 @@ import { ProjectCloneToastCoordinator } from '@renderer/components/projectClone/
 import { ProjectsSidebar } from '@renderer/components/ProjectsSidebar'
 import { RightPanel } from '@renderer/components/RightPanel'
 import { ToastProvider } from '@renderer/components/ui/toast'
+import { SwitchWorkspaceDialog } from '@renderer/components/workspace/SwitchWorkspaceDialog'
+import { useOpenWorkspace } from '@renderer/hooks/useOpenWorkspace'
 import { WELCOME_PATH } from '@renderer/onboarding/firstRun.logic'
 import { useProjectsStore } from '@renderer/projectsStore'
 
@@ -37,10 +35,7 @@ export const Route = createRootRoute({
 
 function RootRouteView(): React.JSX.Element {
   const isWelcome = useLocation({ select: (location) => location.pathname === WELCOME_PATH })
-  const loadActiveWorkspace = useActiveWorkspaceStore((state) => state.load)
-  useEffect(() => {
-    void loadActiveWorkspace()
-  }, [loadActiveWorkspace])
+  useReopenActiveWorkspace()
   return (
     <ToastProvider>
       <ProjectCloneToastCoordinator />
@@ -58,6 +53,7 @@ function RootRouteView(): React.JSX.Element {
               </AppSidebarLayout>
             </CommandPalette>
             <PendingAddProjectOpener />
+            <SwitchWorkspaceDialog />
           </>
         )}
       </FirstRunGate>
@@ -65,16 +61,38 @@ function RootRouteView(): React.JSX.Element {
   )
 }
 
+/**
+ * On launch the last active workspace comes back (main restored it with
+ * nothing running): the home page opens its page instead, once.
+ */
+function useReopenActiveWorkspace(): void {
+  const navigate = useNavigate()
+  const isHome = useLocation({ select: (location) => location.pathname === '/' })
+  const loaded = useActiveWorkspaceStore((state) => state.loaded)
+  const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
+  const loadActiveWorkspace = useActiveWorkspaceStore((state) => state.load)
+  const reopened = useRef(false)
+
+  useEffect(() => {
+    void loadActiveWorkspace()
+  }, [loadActiveWorkspace])
+
+  useEffect(() => {
+    if (!loaded || reopened.current) return
+    reopened.current = true
+    if (isHome && activeProjectId !== null) {
+      void navigate({ to: '/projects/$projectId', params: { projectId: activeProjectId } })
+    }
+  }, [activeProjectId, isHome, loaded, navigate])
+}
+
 const NO_PROJECTS: never[] = []
 
 function ConnectedProjectsSidebar(): React.JSX.Element {
-  const navigate = useNavigate()
+  const openWorkspace = useOpenWorkspace()
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
   const loadProjects = useProjectsStore((state) => state.load)
-  const activeProjectId = useParams({
-    strict: false,
-    select: (params) => params.projectId ?? null
-  })
+  const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
 
   useEffect(() => {
     void loadProjects()
@@ -85,7 +103,7 @@ function ConnectedProjectsSidebar(): React.JSX.Element {
       projects={projects}
       activeProjectId={activeProjectId}
       onSelectProject={(project) => {
-        void navigate({ to: '/projects/$projectId', params: { projectId: project.id } })
+        void openWorkspace(project.id)
       }}
     />
   )

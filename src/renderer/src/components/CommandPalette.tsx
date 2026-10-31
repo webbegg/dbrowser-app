@@ -61,6 +61,7 @@ import {
 } from '@shared/projectPaths'
 import { useCloneStore } from '@renderer/cloneStore'
 import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
+import { useOpenWorkspace } from '@renderer/hooks/useOpenWorkspace'
 import { useTheme } from '@renderer/hooks/useTheme'
 import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
@@ -346,11 +347,13 @@ function OpenCommandPaletteDialog(props: {
     })
   }, [pushPaletteView])
 
+  // Opening a project switches the active workspace to it first.
+  const openWorkspace = useOpenWorkspace()
   const openProject = useCallback(
     async (project: Pick<Project, 'id'>): Promise<void> => {
-      await navigate({ to: '/projects/$projectId', params: { projectId: project.id } })
+      await openWorkspace(project.id)
     },
-    [navigate]
+    [openWorkspace]
   )
 
   const handlers = useMemo<RootActionHandlers>(
