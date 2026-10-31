@@ -44,10 +44,13 @@ export interface ProjectEnvFile {
   readonly likelySecret: boolean
 }
 
-/** A stored secret: its key only, never its value. */
-export interface ProjectEnvSecret {
+/** A stored secret, project or global: its key only, never its value. */
+export interface EnvSecretKey {
   readonly key: string
 }
+
+/** A project's stored secret. */
+export type ProjectEnvSecret = EnvSecretKey
 
 /** A global secret a project inherits: its key only, never its value. */
 export interface InheritedEnvKey {
@@ -70,7 +73,7 @@ export interface ProjectEnvSnapshot {
 
 /** What `getGlobalEnv` (and every global secret action) answers. */
 export interface GlobalEnvSnapshot {
-  readonly secrets: readonly ProjectEnvSecret[]
+  readonly secrets: readonly EnvSecretKey[]
   /** Whether the OS offers encryption; without it secrets cannot be saved. */
   readonly secretsAvailable: boolean
 }
@@ -255,24 +258,33 @@ export function decodeGlobalSecretKeyInput(value: unknown): GlobalSecretKeyInput
   return { key: value.key }
 }
 
-function decodeSecretKeys(value: unknown): ProjectEnvSecret[] | null {
+/**
+ * At most `MAX_ENV_ENTRIES` items, each with a valid `key`, copied by
+ * `decodeItem` (which keeps only the known fields); `null` when any is invalid.
+ */
+function decodeKeyed<T>(
+  value: unknown,
+  decodeItem: (key: string, item: UnknownRecord) => T | null
+): T[] | null {
   if (!Array.isArray(value) || value.length > MAX_ENV_ENTRIES) return null
-  const secrets: ProjectEnvSecret[] = []
+  const decoded: T[] = []
   for (const item of value) {
     if (!isRecord(item) || !isEnvKey(item.key)) return null
-    secrets.push({ key: item.key })
+    const copy = decodeItem(item.key, item)
+    if (copy === null) return null
+    decoded.push(copy)
   }
-  return secrets
+  return decoded
+}
+
+function decodeSecretKeys(value: unknown): EnvSecretKey[] | null {
+  return decodeKeyed(value, (key) => ({ key }))
 }
 
 function decodeInheritedKeys(value: unknown): InheritedEnvKey[] | null {
-  if (!Array.isArray(value) || value.length > MAX_ENV_ENTRIES) return null
-  const keys: InheritedEnvKey[] = []
-  for (const item of value) {
-    if (!isRecord(item) || !isEnvKey(item.key) || typeof item.overridden !== 'boolean') return null
-    keys.push({ key: item.key, overridden: item.overridden })
-  }
-  return keys
+  return decodeKeyed(value, (key, { overridden }) =>
+    typeof overridden === 'boolean' ? { key, overridden } : null
+  )
 }
 
 function decodeEnvFile(value: unknown): ProjectEnvFile | null {
