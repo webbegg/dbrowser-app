@@ -1,8 +1,10 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * Pull Requests: every open pull request of the workspace's GitHub
- * repositories in one list. All list state lives in the URL query (state,
- * involvement, sort, project, host, typed query and the filter menu), and the
+ * Pull Requests: the pull requests of the active workspace's GitHub
+ * repository. The list follows the active workspace: a switch reads the new
+ * repository and never shows the previous one. All list state lives in the
+ * URL query (state, involvement, sort, host, typed query and the filter
+ * menu), and the
  * last controls used are remembered in localStorage so the page reopens the
  * way it was left. Free text waits 250 ms before it is sent to GitHub; until
  * the answer lands, the rows already on screen are narrowed locally.
@@ -196,7 +198,6 @@ function searchLabels(raw: unknown): ReadonlyArray<string> | undefined {
 
 export function validatePullRequestsSearch(raw: Record<string, unknown>): PullRequestsSearch {
   const q = typeof raw.q === 'string' && raw.q ? raw.q.slice(0, MAX_SEARCH_VALUE_LENGTH) : undefined
-  const projectId = boundedSearchString(raw.projectId)
   const host = boundedSearchString(raw.host)
   const author = boundedSearchString(raw.author)
   const labels = searchLabels(raw.labels)
@@ -204,7 +205,6 @@ export function validatePullRequestsSearch(raw: Record<string, unknown>): PullRe
     ...(isPullRequestInvolvement(raw.involvement) ? { involvement: raw.involvement } : {}),
     ...(isPullRequestListState(raw.state) ? { state: raw.state } : {}),
     ...(isPullRequestListSort(raw.sort) && raw.sort !== 'ready' ? { sort: raw.sort } : {}),
-    ...(projectId ? { projectId } : {}),
     ...(host ? { host } : {}),
     ...(q ? { q } : {}),
     ...(isPullRequestDraftFilter(raw.draft) ? { draft: raw.draft } : {}),
@@ -435,12 +435,6 @@ function PullRequestsRoute(): React.JSX.Element {
 
   const projectsKnown = projects !== null
   const hasProjects = (projects?.length ?? 0) > 0
-  // A project id in the URL that no longer exists would narrow to nothing.
-  const scopedProjectId =
-    search.projectId !== undefined &&
-    (!projectsKnown || projects.some((project) => project.id === search.projectId))
-      ? search.projectId
-      : undefined
   const projectsKey = (projects ?? []).map((project) => project.id).join('|')
 
   // Main answers for its own active workspace; the id keys the answer to it.
@@ -478,19 +472,11 @@ function PullRequestsRoute(): React.JSX.Element {
   const shownEntries = useMemo((): ReadonlyArray<PullRequestListEntry> => {
     const entries = result?.entries ?? []
     if (settled && querySettled)
-      return narrowPullRequestsToFilters(entries, {
-        state,
-        projectId: scopedProjectId,
-        host: search.host
-      })
+      return narrowPullRequestsToFilters(entries, { state, host: search.host })
     // The answer is for an earlier question: narrow what was read to the new
     // one locally until the host's own answer lands.
     const narrowed = filterPullRequestsByInvolvement(
-      narrowPullRequestsToFilters(entries, {
-        state,
-        projectId: scopedProjectId,
-        host: search.host
-      }),
+      narrowPullRequestsToFilters(entries, { state, host: search.host }),
       viewers,
       involvement
     ).filter((entry) =>
@@ -504,7 +490,6 @@ function PullRequestsRoute(): React.JSX.Element {
     localFilters,
     querySettled,
     result?.entries,
-    scopedProjectId,
     search.host,
     settled,
     state,
@@ -529,10 +514,6 @@ function PullRequestsRoute(): React.JSX.Element {
   const facets = useMemo(
     () => collectPullRequestListFacets(result?.entries ?? [], state),
     [result?.entries, state]
-  )
-  const unavailableProjects = useMemo(
-    () => new Map((result?.errors ?? []).map((error) => [error.projectId, error.message] as const)),
-    [result?.errors]
   )
 
   const { selectedProjectId, selectedRepository, selectedNumber } = search
@@ -639,11 +620,7 @@ function PullRequestsRoute(): React.JSX.Element {
       <PullRequestListEmptyState
         query={typedQuery}
         filtered={
-          menuFiltered ||
-          state !== 'open' ||
-          involvement !== 'all' ||
-          scopedProjectId !== undefined ||
-          search.host !== undefined
+          menuFiltered || state !== 'open' || involvement !== 'all' || search.host !== undefined
         }
         hasProjects
         canLoadMore={false}
@@ -721,10 +698,6 @@ function PullRequestsRoute(): React.JSX.Element {
           host={search.host}
           hostOptions={HOST_OPTIONS}
           onHost={(host) => updateListScope({ host })}
-          projects={projects ?? []}
-          projectId={scopedProjectId}
-          unavailable={unavailableProjects}
-          onProject={(projectId) => updateListScope({ projectId })}
         />
         <CompactFilterMenu
           label="Filter by provider"
