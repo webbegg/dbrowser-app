@@ -323,6 +323,7 @@ beforeEach(() => {
       activeProjectId: projectId,
       failures: []
     })),
+    removeWorkspace: vi.fn(async () => true),
     subscribe: (listener) => {
       workspaceListeners.push(listener)
       return () => undefined
@@ -513,18 +514,23 @@ describe('registerIpcHandlers', () => {
     expect(registry.refreshProvider).toHaveBeenCalledTimes(1)
   })
 
-  it('lists, adds, opens and removes projects through the project service', async () => {
+  it('lists, adds and opens projects through the project service', async () => {
     await expect(invoke(IPC_CHANNELS.listProjects)).resolves.toEqual([PROJECT])
     await expect(invoke(IPC_CHANNELS.addProject, '~/code/app')).resolves.toEqual({
       created: true,
       project: PROJECT
     })
     await expect(invoke(IPC_CHANNELS.openProject, PROJECT.id)).resolves.toEqual(PROJECT)
-    await expect(invoke(IPC_CHANNELS.removeProject, PROJECT.id)).resolves.toBe(true)
 
     expect(projectService.addProject).toHaveBeenCalledWith('~/code/app')
     expect(projectService.openProject).toHaveBeenCalledWith(PROJECT.id)
-    expect(projectService.removeProject).toHaveBeenCalledWith(PROJECT.id)
+  })
+
+  it('removes projects through the active workspace, which stops it first when active', async () => {
+    await expect(invoke(IPC_CHANNELS.removeProject, PROJECT.id)).resolves.toBe(true)
+
+    expect(workspace.removeWorkspace).toHaveBeenCalledWith(PROJECT.id)
+    expect(projectService.removeProject).not.toHaveBeenCalled()
   })
 
   it('validates and forwards new project requests', async () => {

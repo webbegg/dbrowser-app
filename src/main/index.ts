@@ -401,6 +401,9 @@ const activeWorkspace = createActiveWorkspaceService({
     }
   },
   projectExists: async (projectId) => (await projectService.getProject(projectId)) !== null,
+  // Runs after the switch to none finished, so the removal cleanup below
+  // (overrides, secrets, browser storage) starts once the workspace stopped.
+  removeProject: (projectId) => projectService.removeProject(projectId),
   running: {
     devServerRunning: (projectId) => devServerService.isRunning(projectId),
     terminals: (projectId) => {

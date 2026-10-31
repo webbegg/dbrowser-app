@@ -8,6 +8,10 @@
  * (a dev server, a busy terminal, an agent driving the browser) makes the
  * preview ask first. On launch the persisted workspace is restored with
  * nothing started, and cleared when its project no longer exists.
+ *
+ * Removing the active workspace's project switches to none first, so its
+ * work stops before the project's own removal cleanup runs; no other
+ * workspace becomes active.
  */
 import {
   WORKSPACE_TEARDOWN_STEPS,
@@ -38,6 +42,8 @@ export interface WorkspaceRunningReaders {
 export interface ActiveWorkspaceServiceOptions {
   readonly storage: ActiveWorkspaceStorage
   readonly projectExists: (projectId: string) => Promise<boolean>
+  /** Removes a project from the list (and starts its cleanup); `false` for an unknown id. */
+  readonly removeProject: (projectId: string) => Promise<boolean>
   readonly running: WorkspaceRunningReaders
   /** Stops one kind of work of a workspace; a missing step is skipped. */
   readonly teardown: Partial<
@@ -57,6 +63,12 @@ export interface ActiveWorkspaceService {
    * target still ends up the only active workspace.
    */
   switchTo(to: string | null): Promise<WorkspaceSwitchResult>
+  /**
+   * Removes a project. When it is the active workspace, first switches to
+   * none (its teardown finishes, the persisted id is cleared), then removes
+   * it. An inactive project is removed with the active workspace untouched.
+   */
+  removeWorkspace(projectId: string): Promise<boolean>
   /** Calls `listener` with the new active workspace after each change. */
   subscribe(listener: (projectId: string | null) => void): () => void
 }
@@ -144,6 +156,13 @@ export function createActiveWorkspaceService(
     return closes
   }
 
+  /** Runs `run` after every earlier switch or removal has settled. */
+  const queued = <T>(run: () => Promise<T>): Promise<T> => {
+    const result = switching.then(run)
+    switching = result.catch(() => undefined)
+    return result
+  }
+
   return {
     get: () => restore().then(() => active),
     preview: async (to) => {
@@ -153,11 +172,13 @@ export function createActiveWorkspaceService(
       const blockers = closes.filter(isBusy)
       return { from, to, closes, blockers, needsConfirm: blockers.length > 0 }
     },
-    switchTo: (to) => {
-      const result = switching.then(() => commit(to))
-      switching = result.catch(() => undefined)
-      return result
-    },
+    switchTo: (to) => queued(() => commit(to)),
+    removeWorkspace: (projectId) =>
+      queued(async () => {
+        await restore()
+        if (active === projectId) await commit(null)
+        return options.removeProject(projectId)
+      }),
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {

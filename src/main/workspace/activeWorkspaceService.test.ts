@@ -37,6 +37,8 @@ function harness(
   teardowns: string[]
   saved: (string | null)[]
   events: (string | null)[]
+  /** Teardown steps and project removals, in the order they ran. */
+  log: string[]
 } {
   const projects = new Set(options.projects ?? ['web', 'api'])
   const running = (projectId: string): Running => ({
@@ -46,8 +48,10 @@ function harness(
   const teardowns: string[] = []
   const saved: (string | null)[] = []
   const events: (string | null)[] = []
+  const log: string[] = []
   const step = (name: string) => async (projectId: string) => {
     teardowns.push(`${name}:${projectId}`)
+    log.push(`${name}:${projectId}`)
     const failure = options.failing?.[name]
     if (failure) throw failure
   }
@@ -69,6 +73,10 @@ function harness(
       }
     },
     projectExists: async (projectId) => projects.has(projectId),
+    removeProject: async (projectId) => {
+      log.push(`remove:${projectId}`)
+      return projects.delete(projectId)
+    },
     running: readers,
     teardown: {
       automation: step('automation'),
@@ -80,7 +88,7 @@ function harness(
     warn: () => undefined
   })
   service.subscribe((projectId) => events.push(projectId))
-  return { service, teardowns, saved, events }
+  return { service, teardowns, saved, events, log }
 }
 
 describe('createActiveWorkspaceService.preview', () => {
@@ -257,5 +265,60 @@ describe('createActiveWorkspaceService on launch', () => {
 
     expect(await service.get()).toBeNull()
     expect(saved).toEqual([null])
+  })
+})
+
+describe('createActiveWorkspaceService.removeWorkspace', () => {
+  it('stops the active workspace before removing it and ends with none active', async () => {
+    const { service, saved, events, log } = harness({ persisted: 'web' })
+
+    expect(await service.removeWorkspace('web')).toBe(true)
+
+    expect(log).toEqual([
+      'automation:web',
+      'browser:web',
+      'devServer:web',
+      'terminals:web',
+      'prReview:web',
+      'remove:web'
+    ])
+    expect(await service.get()).toBeNull()
+    expect(saved).toEqual([null])
+    expect(events).toEqual([null])
+  })
+
+  it('removes an inactive workspace without stopping or changing the active one', async () => {
+    const { service, saved, events, log } = harness({
+      persisted: 'web',
+      running: { web: { devServer: true } }
+    })
+
+    expect(await service.removeWorkspace('api')).toBe(true)
+
+    expect(log).toEqual(['remove:api'])
+    expect(await service.get()).toBe('web')
+    expect(saved).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  it('does not pick another workspace after removing the active one', async () => {
+    const { service, events } = harness({ projects: ['web', 'api', 'docs'], persisted: 'api' })
+
+    await service.removeWorkspace('api')
+
+    expect(await service.get()).toBeNull()
+    expect(events).toEqual([null])
+  })
+
+  it('lets a switch requested during the removal start only after it', async () => {
+    const { service, log } = harness({ persisted: 'web' })
+
+    const removal = service.removeWorkspace('web')
+    const switchBack = service.switchTo('web')
+
+    expect(await removal).toBe(true)
+    await expect(switchBack).rejects.toThrow('Project not found')
+    expect(log.at(-1)).toBe('remove:web')
+    expect(await service.get()).toBeNull()
   })
 })

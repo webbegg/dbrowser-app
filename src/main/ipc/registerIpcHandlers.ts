@@ -305,8 +305,10 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       deps.projectService.createNewProject(decodeCreateNewProjectInput(input))
   )
 
+  // Removing the active workspace switches to none first, so its work stops
+  // before the project's removal cleanup runs.
   ipc.handle(IPC_CHANNELS.removeProject, (_event, projectId: unknown): Promise<boolean> =>
-    deps.projectService.removeProject(requireProjectId(projectId))
+    deps.workspace.removeWorkspace(requireProjectId(projectId))
   )
 
   ipc.handle(IPC_CHANNELS.openProject, (_event, projectId: unknown): Promise<Project | null> =>
