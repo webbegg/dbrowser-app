@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Project } from '@shared/contracts'
+import { useDevServerStore } from '@renderer/devServerStore'
+import { EMPTY_DEV_SERVER, type DevServerInfo } from '@renderer/devServerStore.logic'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { RightPanel, RightPanelToggle } from './RightPanel'
@@ -17,6 +19,13 @@ vi.mock('@tanstack/react-router', () => ({
     select(routerMocks.params)
 }))
 
+// xterm needs a real layout; the view only has to show which session it attaches to.
+vi.mock('./terminal/TerminalView', () => ({
+  TerminalView: ({ tab }: { tab: { terminalId: string; title: string } }) => (
+    <div data-terminal-view={tab.terminalId}>{tab.title}</div>
+  )
+}))
+
 let root: Root
 let container: HTMLDivElement
 
@@ -28,6 +37,7 @@ beforeEach(() => {
     projects: [{ id: 'project-1' } as Project, { id: 'project-2' } as Project]
   })
   useRightPanelStore.setState({ byProjectId: {} })
+  useDevServerStore.setState({ projects: {} })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -50,13 +60,43 @@ describe('RightPanel', () => {
     expect(panel()).toBeNull()
   })
 
-  it('opens as an empty shell: no tabs and no Environment', () => {
+  it('opens on the Dev server tab, with no Environment', () => {
     useRightPanelStore.getState().toggle('project-1')
     act(() => root.render(<RightPanel />))
-    expect(panel()).not.toBeNull()
-    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0)
-    expect(container.querySelector('[data-right-panel-surface-content]')?.textContent).toBe('')
+    const tabs = container.querySelectorAll('[role="tab"]')
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0]?.textContent).toBe('Dev server')
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
     expect(container.textContent).not.toContain('Environment')
+  })
+
+  it("shows the dev server's output once it ran, re-attached for each run", () => {
+    useDevServerStore.setState({
+      projects: {
+        'project-1': {
+          ...EMPTY_DEV_SERVER,
+          state: { status: 'starting' },
+          info: { terminalId: 'dev-1' } as DevServerInfo,
+          run: 1
+        }
+      }
+    })
+    useRightPanelStore.getState().open('project-1', 'devServer')
+    act(() => root.render(<RightPanel />))
+    expect(container.querySelector('[data-terminal-view="dev-1"]')).not.toBeNull()
+    expect(container.textContent).toContain('Starting…')
+  })
+
+  it('explains the empty output before the dev server ran', () => {
+    useDevServerStore.setState({
+      projects: {
+        'project-1': { ...EMPTY_DEV_SERVER, info: { terminalId: 'dev-1' } as DevServerInfo }
+      }
+    })
+    useRightPanelStore.getState().open('project-1', 'devServer')
+    act(() => root.render(<RightPanel />))
+    expect(container.querySelector('[data-terminal-view]')).toBeNull()
+    expect(container.textContent).toContain('No dev server output yet')
   })
 
   it('has no panel off a project page or for a project that is not in the list', () => {
@@ -88,7 +128,7 @@ describe('RightPanelToggle', () => {
     act(() => toggleButton().click())
     expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
       isOpen: true,
-      activeKind: null
+      activeKind: 'devServer'
     })
     expect(toggleButton().getAttribute('aria-pressed')).toBe('true')
 

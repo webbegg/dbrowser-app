@@ -10,7 +10,7 @@
  * titlebar toggle hides the panel.
  */
 import { Tabs } from '@base-ui/react/tabs'
-import type { LucideIcon } from 'lucide-react'
+import { SquareTerminalIcon, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { isElectron } from '@renderer/lib/env'
@@ -22,7 +22,9 @@ interface RightPanelTab {
   readonly Icon: LucideIcon
 }
 
-const RIGHT_PANEL_TABS: Record<RightPanelKind, RightPanelTab> = {}
+const RIGHT_PANEL_TABS: Record<RightPanelKind, RightPanelTab> = {
+  devServer: { title: 'Dev server', Icon: SquareTerminalIcon }
+}
 
 const SURFACE_CLASS = 'flex min-h-0 flex-1 flex-col outline-none'
 
@@ -31,8 +33,7 @@ export function RightPanelTabs({
   onSelectKind,
   children
 }: {
-  /** `null` shows no tab: the panel is an empty shell while there are no kinds. */
-  activeKind: RightPanelKind | null
+  activeKind: RightPanelKind
   onSelectKind: (kind: RightPanelKind) => void
   /** The active tab's content. */
   children: ReactNode
@@ -40,9 +41,7 @@ export function RightPanelTabs({
   return (
     <Tabs.Root
       value={activeKind}
-      onValueChange={(value: RightPanelKind | null) => {
-        if (value !== null) onSelectKind(value)
-      }}
+      onValueChange={(value: RightPanelKind) => onSelectKind(value)}
       className="flex min-h-0 flex-1 flex-col"
     >
       <div
@@ -58,8 +57,7 @@ export function RightPanelTabs({
           data-right-panel-tab-list
         >
           {RIGHT_PANEL_KINDS.map((kind) => {
-            // Annotated: while there are no kinds the lookup is typed `never`.
-            const { title, Icon }: RightPanelTab = RIGHT_PANEL_TABS[kind]
+            const { title, Icon } = RIGHT_PANEL_TABS[kind]
             return (
               <Tabs.Tab
                 key={kind}
@@ -78,15 +76,9 @@ export function RightPanelTabs({
           })}
         </Tabs.List>
       </div>
-      {activeKind === null ? (
-        <div className={SURFACE_CLASS} data-right-panel-surface-content>
-          {children}
-        </div>
-      ) : (
-        <Tabs.Panel value={activeKind} className={SURFACE_CLASS} data-right-panel-surface-content>
-          {children}
-        </Tabs.Panel>
-      )}
+      <Tabs.Panel value={activeKind} className={SURFACE_CLASS} data-right-panel-surface-content>
+        {children}
+      </Tabs.Panel>
     </Tabs.Root>
   )
 }

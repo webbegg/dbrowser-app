@@ -30,7 +30,6 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@renderer
 import { toastManager } from '@renderer/components/ui/toast'
 import { describeSwitchStops } from '@renderer/components/workspace/switchWorkspace.logic'
 import { useDevServerStore } from '@renderer/devServerStore'
-import { devServerHasOutput } from '@renderer/devServerStore.logic'
 import { useWorkspacePageGate } from '@renderer/hooks/useWorkspacePageGate'
 import { getLocalFileManagerName } from '@renderer/lib/utils'
 import { findProject, ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
@@ -43,10 +42,10 @@ export const Route = createFileRoute('/projects/$projectId')({
 /**
  * A project's home: the embedded browser fills the page, its controls (back,
  * forward, reload, URL bar, dev server control) in the titlebar instead of
- * the project title, with the terminal drawer at the bottom (shell tabs plus
- * the dev server output). The titlebar's menu reveals the folder, zooms the
- * page and opens its DevTools, and removes the project; its environment is a
- * page of its own, reached from the rail. It renders only for the active
+ * the project title, with the terminal drawer of the user's shells at the
+ * bottom and the dev server output in the right panel. The titlebar's menu
+ * reveals the folder, zooms the page and opens its DevTools, and removes the
+ * project; its environment is a page of its own, reached from the rail. It renders only for the active
  * workspace: reaching another project's page switches to it first (see
  * `useWorkspacePageGate`). Removing it ends with no active workspace; when
  * that stops busy work, the one remove dialog lists everything that stops.
@@ -61,12 +60,7 @@ function ProjectHomeRoute(): React.JSX.Element {
   const removeProject = useProjectsStore((state) => state.removeProject)
   const previewRemoval = useActiveWorkspaceStore((state) => state.previewRemoval)
   const loadTerminals = useTerminalStore((state) => state.loadTerminals)
-  const setDevServerTerminal = useTerminalStore((state) => state.setDevServerTerminal)
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
-  const devServerTerminalId = useDevServerStore((state) => {
-    const entry = state.projects[projectId]
-    return entry?.info && devServerHasOutput(entry.state) ? entry.info.terminalId : null
-  })
   // The open remove dialog, with what the removal stops (`null`: nothing to warn about).
   const [removal, setRemoval] = useState<{ preview: WorkspaceSwitchPreview | null } | null>(null)
   const projectExists = project !== null
@@ -93,11 +87,6 @@ function ProjectHomeRoute(): React.JSX.Element {
     if (!ready) return
     void loadDevServer(projectId)
   }, [loadDevServer, projectId, ready])
-
-  // Once the dev server ran, its output gets a drawer tab.
-  useEffect(() => {
-    if (devServerTerminalId !== null) setDevServerTerminal(projectId, devServerTerminalId)
-  }, [devServerTerminalId, projectId, setDevServerTerminal])
 
   if (!project) {
     return (

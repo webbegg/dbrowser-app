@@ -38,7 +38,7 @@ describe('rightPanelStore', () => {
     useRightPanelStore.getState().close('project-1')
     expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
       isOpen: false,
-      activeKind: null
+      activeKind: 'devServer'
     })
   })
 
@@ -53,7 +53,7 @@ describe('rightPanelStore', () => {
     expect(RIGHT_PANEL_STORAGE_KEY).toBe('dbrowser:right-panel-state:v2')
     const stored = JSON.parse(window.localStorage.getItem(RIGHT_PANEL_STORAGE_KEY) ?? 'null')
     expect(stored).toEqual({
-      state: { byProjectId: { 'project-1': { isOpen: true, activeKind: null } } },
+      state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'devServer' } } },
       version: 2
     })
   })
@@ -74,7 +74,7 @@ describe('rightPanelStore rehydration', () => {
     return import('./rightPanelStore')
   }
 
-  it('reads back the decoded per-project state, a stored Environment tab as no tab', async () => {
+  it('reads back the decoded per-project state, a stored Environment tab as the default tab', async () => {
     window.localStorage.setItem(
       RIGHT_PANEL_STORAGE_KEY,
       JSON.stringify({
@@ -89,8 +89,8 @@ describe('rightPanelStore rehydration', () => {
     )
     const fresh = await loadFreshStore()
     expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({
-      'project-1': { isOpen: true, activeKind: null },
-      'project-2': { isOpen: true, activeKind: null }
+      'project-1': { isOpen: true, activeKind: 'devServer' },
+      'project-2': { isOpen: true, activeKind: 'devServer' }
     })
   })
 

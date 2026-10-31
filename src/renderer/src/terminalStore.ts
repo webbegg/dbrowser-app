@@ -11,10 +11,6 @@
  * Following the contract, a terminal's events are dropped while its `open`
  * is in flight: the snapshot it answers already holds them.
  *
- * A project with a dev server also has its output tab (`devServerTerminalId`,
- * a session main owns): it can be activated like a shell tab and is never
- * closed from here, and an open drawer showing it starts no shell.
- *
  * The drawer height and the projects whose drawer is open are kept in
  * localStorage. Only the user opening a drawer starts a shell: a drawer left
  * open by the last launch (or a workspace switch, which ended its shells)
@@ -54,11 +50,8 @@ export type TerminalBridge = Pick<
 
 export interface ProjectTerminals {
   readonly tabs: TerminalTab[]
-  /** A shell tab's id, or `devServerTerminalId` when the dev server output is shown. */
   readonly activeTerminalId: string | null
   readonly drawerOpen: boolean
-  /** The dev server's output session, once the project's dev server ran. */
-  readonly devServerTerminalId: string | null
   /** Whether main's sessions were folded in at least once. */
   readonly loaded: boolean
 }
@@ -93,10 +86,6 @@ export interface TerminalState {
   /** Adds a tab and activates it; its view starts the session. Returns its id. */
   newTerminal: (projectId: string) => string
   setActiveTerminal: (projectId: string, terminalId: string) => void
-  /** Records the project's dev server output session, which adds its tab. */
-  setDevServerTerminal: (projectId: string, terminalId: string) => void
-  /** Opens the drawer on the dev server output tab. */
-  showDevServerOutput: (projectId: string) => void
   /** Removes the tab and ends its session. */
   closeTerminal: (projectId: string, terminalId: string) => Promise<void>
   /** Replaces an exited session with a fresh shell under the same id. */
@@ -124,7 +113,6 @@ const EMPTY_PROJECT: ProjectTerminals = {
   tabs: [],
   activeTerminalId: null,
   drawerOpen: false,
-  devServerTerminalId: null,
   loaded: false
 }
 
@@ -240,15 +228,10 @@ export function createTerminalStore(
           })
         }
 
-        /** Starts the first terminal of an open drawer that has no tab, not even the dev server's. */
+        /** Starts the first terminal of an open drawer that has no tab. */
         const ensureTerminal = (projectId: string): void => {
           const entry = project(projectId)
-          if (
-            entry.drawerOpen &&
-            entry.loaded &&
-            entry.tabs.length === 0 &&
-            entry.devServerTerminalId === null
-          ) {
+          if (entry.drawerOpen && entry.loaded && entry.tabs.length === 0) {
             get().newTerminal(projectId)
           }
         }
@@ -271,12 +254,11 @@ export function createTerminalStore(
                   openedSince: idsSince(openedAt, requestedAt),
                   closedSince: idsSince(closedAt, requestedAt)
                 })
-                const activeTerminalId =
-                  tabs.some((tab) => tab.terminalId === entry.activeTerminalId) ||
-                  (entry.activeTerminalId !== null &&
-                    entry.activeTerminalId === entry.devServerTerminalId)
-                    ? entry.activeTerminalId
-                    : (tabs[0]?.terminalId ?? entry.devServerTerminalId)
+                const activeTerminalId = tabs.some(
+                  (tab) => tab.terminalId === entry.activeTerminalId
+                )
+                  ? entry.activeTerminalId
+                  : (tabs[0]?.terminalId ?? null)
                 return { ...entry, tabs, activeTerminalId, loaded: true }
               })
             } catch (cause) {
@@ -292,9 +274,7 @@ export function createTerminalStore(
               return
             }
             updateProject(projectId, (entry) =>
-              entry.drawerOpen && entry.tabs.length === 0 && entry.devServerTerminalId === null
-                ? { ...entry, drawerOpen: false }
-                : entry
+              entry.drawerOpen && entry.tabs.length === 0 ? { ...entry, drawerOpen: false } : entry
             )
           },
 
@@ -342,28 +322,10 @@ export function createTerminalStore(
 
           setActiveTerminal: (projectId, terminalId) => {
             updateProject(projectId, (entry) =>
-              entry.tabs.some((tab) => tab.terminalId === terminalId) ||
-              terminalId === entry.devServerTerminalId
+              entry.tabs.some((tab) => tab.terminalId === terminalId)
                 ? { ...entry, activeTerminalId: terminalId }
                 : entry
             )
-          },
-
-          setDevServerTerminal: (projectId, terminalId) => {
-            if (project(projectId).devServerTerminalId === terminalId) return
-            ensureSubscribed()
-            updateProject(projectId, (entry) => ({ ...entry, devServerTerminalId: terminalId }))
-          },
-
-          showDevServerOutput: (projectId) => {
-            const terminalId = project(projectId).devServerTerminalId
-            if (terminalId === null) return
-            updateProject(projectId, (entry) => ({
-              ...entry,
-              drawerOpen: true,
-              activeTerminalId: terminalId
-            }))
-            if (!project(projectId).loaded) void get().loadTerminals(projectId)
           },
 
           closeTerminal: async (projectId, terminalId) => {
@@ -372,17 +334,15 @@ export function createTerminalStore(
             if (listsInFlight > 0) closedAt.set(terminalId, ++clock)
             updateProject(projectId, (entry) => {
               const tabs = entry.tabs.filter((tab) => tab.terminalId !== terminalId)
-              const devServer = entry.devServerTerminalId
-              const activeTerminalId =
-                devServer !== null && entry.activeTerminalId === devServer
-                  ? devServer
-                  : (nextActiveAfterClose(entry.tabs, terminalId, entry.activeTerminalId) ??
-                    devServer)
               return {
                 ...entry,
                 tabs,
-                activeTerminalId,
-                drawerOpen: entry.drawerOpen && (tabs.length > 0 || devServer !== null)
+                activeTerminalId: nextActiveAfterClose(
+                  entry.tabs,
+                  terminalId,
+                  entry.activeTerminalId
+                ),
+                drawerOpen: entry.drawerOpen && tabs.length > 0
               }
             })
             try {

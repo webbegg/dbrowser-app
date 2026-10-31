@@ -352,60 +352,13 @@ describe('terminalStore', () => {
     ])
   })
 
-  describe('dev server tab', () => {
-    const DEV = 'dev-0123456789abcdef'
+  it('does not activate an id that is not a tab', async () => {
+    const store = setup()
+    await store.getState().loadTerminals('project-1')
 
-    it('opens the drawer on the dev server output without starting a shell', async () => {
-      const store = setup()
-      store.getState().setDevServerTerminal('project-1', DEV)
+    store.getState().setActiveTerminal('project-1', 'dev-0123456789abcdef')
 
-      store.getState().showDevServerOutput('project-1')
-      await vi.waitFor(() => expect(store.getState().projects['project-1']?.loaded).toBe(true))
-
-      expect(store.getState().projects['project-1']).toMatchObject({
-        drawerOpen: true,
-        activeTerminalId: DEV,
-        devServerTerminalId: DEV,
-        tabs: []
-      })
-      expect(bridge.openTerminal).not.toHaveBeenCalled()
-    })
-
-    it('can be activated like a tab and stays active when a shell tab closes', async () => {
-      const store = setup()
-      bridge.listed = [listed('a'), listed('b')]
-      await store.getState().loadTerminals('project-1')
-      store.getState().setDevServerTerminal('project-1', DEV)
-
-      store.getState().setActiveTerminal('project-1', DEV)
-      await store.getState().closeTerminal('project-1', 'a')
-
-      expect(store.getState().projects['project-1']?.activeTerminalId).toBe(DEV)
-    })
-
-    it('keeps the drawer open on the dev server output when the last shell closes', async () => {
-      const store = setup()
-      bridge.listed = [listed('a')]
-      await store.getState().loadTerminals('project-1')
-      store.getState().setDevServerTerminal('project-1', DEV)
-      store.getState().toggleDrawer('project-1')
-
-      await store.getState().closeTerminal('project-1', 'a')
-
-      expect(store.getState().projects['project-1']).toMatchObject({
-        drawerOpen: true,
-        activeTerminalId: DEV
-      })
-    })
-
-    it('does not activate an id that is neither a tab nor the dev server', async () => {
-      const store = setup()
-      await store.getState().loadTerminals('project-1')
-
-      store.getState().setActiveTerminal('project-1', DEV)
-
-      expect(store.getState().projects['project-1']?.activeTerminalId).toBeNull()
-    })
+    expect(store.getState().projects['project-1']?.activeTerminalId).toBeNull()
   })
 
   it('subscribes to terminal events once', async () => {
@@ -420,7 +373,6 @@ describe('terminalStore', () => {
   it("forgets a removed project's tabs and drawer, and ignores its late events", async () => {
     const store = setup()
     store.getState().toggleDrawer('project-1')
-    store.getState().setDevServerTerminal('project-1', 'dev-1')
     store.getState().toggleDrawer('project-2')
     await vi.waitFor(() => expect(store.getState().projects['project-2']?.tabs).toHaveLength(1))
 

@@ -3,8 +3,8 @@
  * Right-panel visibility and active tab, per project.
  *
  * Upstream keeps an ordered set of surfaces per chat thread. dbrowser keys
- * the panel by project and has one tab per kind (none for now: it opens as
- * an empty shell), so each project remembers whether its panel is open and
+ * the panel by project and has one tab per kind (only the dev server's
+ * output for now), so each project remembers whether its panel is open and
  * which tab it shows; the pure transitions live in `rightPanelStore.logic.ts`.
  * Pages that are not a project have no panel.
  *

@@ -5,25 +5,20 @@
  * dbrowser keys by project and has one fixed tab per kind, so a project only
  * remembers its visibility and active kind.
  *
- * Kinds are listed in tab order. There are none for now (the environment
- * became a page of its own), so the panel opens as an empty shell with no
- * tab; later phases add their kinds here.
+ * Kinds are listed in tab order. The dev server's output is the only one
+ * (the environment became a page of its own); later phases add theirs here.
  */
 
-export const RIGHT_PANEL_KINDS = [] as const
+export const RIGHT_PANEL_KINDS = ['devServer'] as const
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number]
 
-/** The tab a project's panel opens on the first time; `null` while there are no kinds. */
-export const DEFAULT_RIGHT_PANEL_KIND: RightPanelKind | null =
-  (RIGHT_PANEL_KINDS as readonly RightPanelKind[])[0] ?? null
+/** The tab a project's panel opens on the first time. */
+export const DEFAULT_RIGHT_PANEL_KIND: RightPanelKind = RIGHT_PANEL_KINDS[0]
 
 export interface ProjectRightPanel {
   readonly isOpen: boolean
-  /**
-   * The tab the panel shows, kept while it is hidden so reopening restores
-   * it; `null` for no tab.
-   */
-  readonly activeKind: RightPanelKind | null
+  /** The tab the panel shows, kept while it is hidden so reopening restores it. */
+  readonly activeKind: RightPanelKind
 }
 
 export type RightPanelByProject = Readonly<Record<string, ProjectRightPanel>>

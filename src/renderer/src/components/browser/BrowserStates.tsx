@@ -29,7 +29,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerControl, EMPTY_DEV_SERVER } from '@renderer/devServerStore.logic'
 import { useProjectLocalServers } from '@renderer/localServersStore'
-import { useTerminalStore } from '@renderer/terminalStore'
+import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { LocalServerList } from './LocalServerList'
 
 /**
@@ -47,7 +47,7 @@ export function BrowserEmptyState({
 }): React.JSX.Element {
   const entry = useDevServerStore((state) => state.projects[projectId]) ?? EMPTY_DEV_SERVER
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
-  const showDevServerOutput = useTerminalStore((state) => state.showDevServerOutput)
+  const openRightPanel = useRightPanelStore((state) => state.open)
   const { run, dialog } = useDevServerRun(projectId, projectTitle)
   const localServers = useProjectLocalServers(projectId, true)
   const { state, info, loadError } = entry
@@ -69,7 +69,7 @@ export function BrowserEmptyState({
     title = state.status === 'installing' ? 'Installing dependencies' : 'Starting the dev server'
     description = 'The app opens here once the dev server answers.'
     content = (
-      <Button size="sm" variant="outline" onClick={() => showDevServerOutput(projectId)}>
+      <Button size="sm" variant="outline" onClick={() => openRightPanel(projectId, 'devServer')}>
         <SquareTerminalIcon />
         Show output
       </Button>

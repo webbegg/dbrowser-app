@@ -15,24 +15,24 @@ import {
 const NONE: RightPanelByProject = {}
 
 describe('projectRightPanel', () => {
-  it('starts closed with no tab: the panel has no kinds yet', () => {
-    expect(RIGHT_PANEL_KINDS).toEqual([])
-    expect(DEFAULT_RIGHT_PANEL_KIND).toBeNull()
-    expect(projectRightPanel(NONE, 'project-1')).toEqual({ isOpen: false, activeKind: null })
+  it('starts closed on the Dev server tab, its only kind', () => {
+    expect(RIGHT_PANEL_KINDS).toEqual(['devServer'])
+    expect(DEFAULT_RIGHT_PANEL_KIND).toBe('devServer')
+    expect(projectRightPanel(NONE, 'project-1')).toEqual({ isOpen: false, activeKind: 'devServer' })
   })
 })
 
 describe('closeRightPanel', () => {
   it('hides the panel and keeps its tab for the next open', () => {
-    const before: RightPanelByProject = { 'project-1': { isOpen: true, activeKind: null } }
+    const before: RightPanelByProject = { 'project-1': { isOpen: true, activeKind: 'devServer' } }
     expect(closeRightPanel(before, 'project-1')).toEqual({
-      'project-1': { isOpen: false, activeKind: null }
+      'project-1': { isOpen: false, activeKind: 'devServer' }
     })
   })
 
   it('is a no-op for a closed or unknown project', () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: false, activeKind: null }
+      'project-1': { isOpen: false, activeKind: 'devServer' }
     }
     expect(closeRightPanel(before, 'project-1')).toBe(before)
     expect(closeRightPanel(before, 'project-2')).toBe(before)
@@ -40,20 +40,20 @@ describe('closeRightPanel', () => {
 })
 
 describe('toggleRightPanel', () => {
-  it('opens a project on its last tab, with no tab while there are no kinds', () => {
+  it('opens a project on its last tab, the Dev server tab at first', () => {
     expect(toggleRightPanel(NONE, 'project-1')).toEqual({
-      'project-1': { isOpen: true, activeKind: null }
+      'project-1': { isOpen: true, activeKind: 'devServer' }
     })
   })
 
   it('closes an open project and leaves the others as they are', () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: true, activeKind: null },
-      'project-2': { isOpen: true, activeKind: null }
+      'project-1': { isOpen: true, activeKind: 'devServer' },
+      'project-2': { isOpen: true, activeKind: 'devServer' }
     }
     expect(toggleRightPanel(before, 'project-1')).toEqual({
-      'project-1': { isOpen: false, activeKind: null },
-      'project-2': { isOpen: true, activeKind: null }
+      'project-1': { isOpen: false, activeKind: 'devServer' },
+      'project-2': { isOpen: true, activeKind: 'devServer' }
     })
   })
 })
@@ -61,11 +61,11 @@ describe('toggleRightPanel', () => {
 describe('forgetRightPanelProject', () => {
   it("drops a removed project's state", () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: true, activeKind: null },
-      'project-2': { isOpen: false, activeKind: null }
+      'project-1': { isOpen: true, activeKind: 'devServer' },
+      'project-2': { isOpen: false, activeKind: 'devServer' }
     }
     expect(forgetRightPanelProject(before, 'project-1')).toEqual({
-      'project-2': { isOpen: false, activeKind: null }
+      'project-2': { isOpen: false, activeKind: 'devServer' }
     })
   })
 
@@ -78,12 +78,12 @@ describe('decodePersistedRightPanel', () => {
   it('keeps well-formed project entries', () => {
     expect(
       decodePersistedRightPanel({
-        byProjectId: { 'project-1': { isOpen: true, activeKind: null } }
+        byProjectId: { 'project-1': { isOpen: true, activeKind: 'devServer' } }
       })
-    ).toEqual({ 'project-1': { isOpen: true, activeKind: null } })
+    ).toEqual({ 'project-1': { isOpen: true, activeKind: 'devServer' } })
   })
 
-  it('drops unknown fields and reads a removed kind (Environment included) as no tab', () => {
+  it('drops unknown fields and reads a removed kind (Environment included) as the default tab', () => {
     expect(
       decodePersistedRightPanel({
         byProjectId: {
@@ -93,8 +93,8 @@ describe('decodePersistedRightPanel', () => {
         extra: true
       })
     ).toEqual({
-      'project-1': { isOpen: true, activeKind: null },
-      'project-2': { isOpen: false, activeKind: null }
+      'project-1': { isOpen: true, activeKind: 'devServer' },
+      'project-2': { isOpen: false, activeKind: 'devServer' }
     })
   })
 

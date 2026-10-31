@@ -1,9 +1,9 @@
 /**
  * The workspace's right panel and its titlebar toggle. The panel belongs to
  * the project being viewed: each project remembers whether it is open and
- * which tab it shows (`rightPanelStore`). It has no kinds for now (the
- * environment is a page of its own), so it opens as an empty shell that
- * later kinds fill. Pages that are not a project (home, settings, pull
+ * which tab it shows (`rightPanelStore`). Its only kind for now is the dev
+ * server's output, which opens only when the user asks for it (the toggle
+ * or a "Show output" control); the environment is a page of its own. Pages that are not a project (home, settings, pull
  * requests) have no panel, so the toggle is disabled there, as upstream
  * disables it without an active project.
  *
@@ -21,6 +21,7 @@ import {
   type RightPanelKind
 } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
+import { DevServerOutputPanel } from './devServer/DevServerOutputPanel'
 import { PanelLayoutControls } from './PanelLayoutControls'
 import { RightPanelTabs } from './RightPanelTabs'
 
@@ -61,20 +62,19 @@ export function RightPanelToggle({ projectId }: { projectId: string | null }): R
 
 type RightPanelSurface = (projectId: string) => React.JSX.Element
 
-/** What each kind shows for a project; empty while there are no kinds. */
-const RIGHT_PANEL_CONTENT: Record<RightPanelKind, RightPanelSurface> = {}
+/** What each kind shows for a project. */
+const RIGHT_PANEL_CONTENT: Record<RightPanelKind, RightPanelSurface> = {
+  devServer: (projectId) => <DevServerOutputPanel projectId={projectId} />
+}
 
 function RightPanelContent({
   kind,
   projectId
 }: {
-  kind: RightPanelKind | null
+  kind: RightPanelKind
   projectId: string
-}): React.JSX.Element | null {
-  if (kind === null) return null
-  // Annotated: while there are no kinds the lookup is typed `never`.
-  const surface: RightPanelSurface = RIGHT_PANEL_CONTENT[kind]
-  return surface(projectId)
+}): React.JSX.Element {
+  return RIGHT_PANEL_CONTENT[kind](projectId)
 }
 
 export function RightPanel(): React.JSX.Element | null {
