@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC_CHANNELS,
+  decodeActiveWorkspaceSnapshot,
   decodeMcpDrivingSnapshot,
   type DesktopBridge,
   type DevServerEvent,
@@ -60,6 +61,21 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.projectsChanged, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.projectsChanged, handler)
+    }
+  },
+  getActiveWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceGet),
+  previewWorkspaceSwitch: (projectId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.activeWorkspacePreview, { projectId }),
+  switchWorkspace: (projectId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceSwitch, { projectId }),
+  onActiveWorkspaceChange: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const snapshot = decodeActiveWorkspaceSnapshot(payload)
+      if (snapshot) listener(snapshot)
+    }
+    ipcRenderer.on(IPC_CHANNELS.activeWorkspaceChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.activeWorkspaceChanged, handler)
     }
   },
   startProjectClone: (input) => ipcRenderer.invoke(IPC_CHANNELS.startProjectClone, input),
@@ -190,9 +206,6 @@ const bridge: DesktopBridge = {
   },
   getMcpServerStatus: () => ipcRenderer.invoke(IPC_CHANNELS.mcpGetStatus),
   regenerateMcpToken: () => ipcRenderer.invoke(IPC_CHANNELS.mcpRegenerateToken),
-  // Fire-and-forget like terminal writes: main decodes and keeps the id.
-  reportActiveProject: (projectId) =>
-    ipcRenderer.send(IPC_CHANNELS.mcpReportActiveProject, { projectId }),
   onAgentDriving: (listener) => {
     agentDrivingListeners.add(listener)
     listener(agentDriving)

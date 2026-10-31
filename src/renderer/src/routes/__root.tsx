@@ -17,6 +17,7 @@ import {
 } from '@tanstack/react-router'
 import { useEffect } from 'react'
 
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { BrowserHost } from '@renderer/browser/BrowserHost'
 import { AppSidebarLayout } from '@renderer/components/AppSidebarLayout'
 import { CommandPalette } from '@renderer/components/CommandPalette'
@@ -27,7 +28,6 @@ import { ProjectCloneToastCoordinator } from '@renderer/components/projectClone/
 import { ProjectsSidebar } from '@renderer/components/ProjectsSidebar'
 import { RightPanel } from '@renderer/components/RightPanel'
 import { ToastProvider } from '@renderer/components/ui/toast'
-import { useReportActiveProject } from '@renderer/hooks/useReportActiveProject'
 import { WELCOME_PATH } from '@renderer/onboarding/firstRun.logic'
 import { useProjectsStore } from '@renderer/projectsStore'
 
@@ -37,8 +37,10 @@ export const Route = createRootRoute({
 
 function RootRouteView(): React.JSX.Element {
   const isWelcome = useLocation({ select: (location) => location.pathname === WELCOME_PATH })
-  // The MCP tools default to the project on screen.
-  useReportActiveProject(useParams({ strict: false, select: (params) => params.projectId ?? null }))
+  const loadActiveWorkspace = useActiveWorkspaceStore((state) => state.load)
+  useEffect(() => {
+    void loadActiveWorkspace()
+  }, [loadActiveWorkspace])
   return (
     <ToastProvider>
       <ProjectCloneToastCoordinator />

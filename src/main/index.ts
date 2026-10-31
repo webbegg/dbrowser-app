@@ -71,6 +71,7 @@ import { runCommand } from './providers/runCommand'
 import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
+import { createActiveWorkspaceService } from './workspace/activeWorkspaceService'
 import { installShellEnvironment } from './shell/shellEnvironment'
 import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
 import { createGitHubCredentials } from './sourceControl/github/gitHubCredentials'
@@ -225,7 +226,7 @@ const automationSessions = createAutomationSessions({
 // dbrowser's MCP server for coding agents (`http://127.0.0.1:<port>/mcp`,
 // bearer token), started once the app is ready. Its port and token persist
 // in userData; tools reach the projects' open browsers and default to the
-// project the window reports on screen.
+// active workspace (kept in step below, once the services exist).
 let activeProjectId: string | null = null
 const mcpServer = createMcpHttpServer({
   config: createMcpConfigStore({ filePath: join(app.getPath('userData'), MCP_CONFIG_FILE_NAME) }),
@@ -386,6 +387,48 @@ const devServerService = createDevServerService({
   }
 })
 
+// The active workspace: the one project dbrowser runs at a time. A switch
+// stops everything the previous workspace runs (its agent session and CDP
+// leases, its browser, dev server and terminals; browser storage is kept)
+// and asks first when something is busy. Main can't see a shell's
+// foreground job, so every live terminal counts as busy. Relaunch restores
+// the last workspace from the settings with nothing started.
+const activeWorkspace = createActiveWorkspaceService({
+  storage: {
+    load: async () => (await settingsStore.load()).activeWorkspaceId,
+    save: async (projectId) => {
+      await settingsStore.update({ activeWorkspaceId: projectId })
+    }
+  },
+  projectExists: async (projectId) => (await projectService.getProject(projectId)) !== null,
+  running: {
+    devServerRunning: (projectId) => devServerService.isRunning(projectId),
+    terminals: (projectId) => {
+      const sessions = terminalService.list({ projectId })
+      const busy = sessions.filter((session) => session.status === 'running').length
+      return { busy, idle: sessions.length - busy }
+    },
+    agentDriving: (projectId) => automationSessions.drivingProjectIds().includes(projectId),
+    browserOpen: (projectId) =>
+      previewService.openGuests().some((guest) => guest.projectId === projectId)
+  },
+  teardown: {
+    automation: async (projectId) => {
+      await automationSessions.closeProject(projectId)
+      cdpEndpoint.guestChanged(projectId)
+    },
+    browser: (projectId) => {
+      previewService.removeProject(projectId)
+      elementPicks.removeProject(projectId)
+    },
+    devServer: (projectId) => devServerService.removeProject(projectId),
+    terminals: (projectId) => terminalService.closeProject(projectId)
+  }
+})
+activeWorkspace.subscribe((projectId) => {
+  activeProjectId = projectId
+})
+
 const providerRegistry = createProviderRegistry({
   ready: shellEnvironmentReady,
   probes: {
@@ -487,8 +530,12 @@ app.whenReady().then(async () => {
   const settings = await settingsStore.load()
   nativeTheme.themeSource = settings.appearanceMode
 
+  // Restores the last workspace (nothing starts) so the MCP tools default to it.
+  activeProjectId = await activeWorkspace.get()
+
   registerIpcHandlers({
     ipc: trustedIpc,
+    workspace: activeWorkspace,
     settingsStore,
     providerRegistry,
     projectService,
@@ -515,9 +562,6 @@ app.whenReady().then(async () => {
     mcp: {
       status: () => mcpServer.status(),
       regenerateToken: () => mcpServer.regenerateToken(),
-      setActiveProject: (projectId) => {
-        activeProjectId = projectId
-      },
       agents: agentRegistrations
     }
   })

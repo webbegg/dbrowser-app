@@ -6,6 +6,11 @@
  * convention of the upstream desktop IPC channels.
  */
 
+import type {
+  ActiveWorkspaceSnapshot,
+  WorkspaceSwitchPreview,
+  WorkspaceSwitchResult
+} from './activeWorkspace'
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { LocalServersSnapshot } from './localServers'
@@ -92,6 +97,10 @@ export const IPC_CHANNELS = {
   openProject: 'desktop:open-project',
   revealProject: 'desktop:reveal-project',
   projectsChanged: 'desktop:projects-changed',
+  activeWorkspaceGet: 'desktop:active-workspace-get',
+  activeWorkspacePreview: 'desktop:active-workspace-preview',
+  activeWorkspaceSwitch: 'desktop:active-workspace-switch',
+  activeWorkspaceChanged: 'desktop:active-workspace-changed',
   startProjectClone: 'desktop:start-project-clone',
   cancelProjectClone: 'desktop:cancel-project-clone',
   retryProjectClone: 'desktop:retry-project-clone',
@@ -155,7 +164,6 @@ export const IPC_CHANNELS = {
   localServersChanged: 'desktop:local-servers-changed',
   mcpGetStatus: 'desktop:mcp-get-status',
   mcpRegenerateToken: 'desktop:mcp-regenerate-token',
-  mcpReportActiveProject: 'desktop:mcp-report-active-project',
   mcpDrivingChanged: 'desktop:mcp-driving-changed',
   mcpAgentStatus: 'desktop:mcp-agent-status',
   mcpAgentAction: 'desktop:mcp-agent-action'
@@ -224,6 +232,17 @@ export interface DesktopBridge {
   revealProject: (projectId: string) => Promise<void>
   /** Pushed after every project list change; returns the unsubscribe function. */
   onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
+  /** The active workspace: the one project dbrowser runs (`null` for none). */
+  getActiveWorkspace: () => Promise<ActiveWorkspaceSnapshot>
+  /** What switching to a project (or to none) would stop, and whether to ask first. */
+  previewWorkspaceSwitch: (projectId: string | null) => Promise<WorkspaceSwitchPreview>
+  /**
+   * Stops everything the active workspace runs and makes `projectId` active
+   * (`null` for none). Failed teardown steps are reported, never thrown.
+   */
+  switchWorkspace: (projectId: string | null) => Promise<WorkspaceSwitchResult>
+  /** Pushed after every active workspace change; malformed pushes are dropped. */
+  onActiveWorkspaceChange: (listener: (snapshot: ActiveWorkspaceSnapshot) => void) => () => void
   /**
    * Validates a Git URL and its destination (`<parentPath>/<repo>`, which must
    * not exist or be an empty directory) and starts cloning in the background;
@@ -480,12 +499,6 @@ export interface DesktopBridge {
    * Resolves with the status, never the token.
    */
   regenerateMcpToken: () => Promise<McpServerStatus>
-  /**
-   * Tells main which project this window shows (`null` outside a project),
-   * so MCP tools can default to it. Fire-and-forget; malformed ids are
-   * ignored.
-   */
-  reportActiveProject: (projectId: string | null) => void
   /**
    * The projects an agent is driving through the MCP tools (a Playwright
    * session is connected to their browser). The listener gets the latest

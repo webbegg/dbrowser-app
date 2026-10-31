@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { McpDrivingSnapshot } from '@shared/contracts'
-import { useReportActiveProject } from '@renderer/hooks/useReportActiveProject'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { ActiveProjectAgentDrivingIndicator, AgentDrivingIndicator } from './AgentDrivingIndicator'
 
 let root: Root
 let container: HTMLDivElement
 let push: ((snapshot: McpDrivingSnapshot) => void) | null
 
-function ReportActive({ projectId }: { projectId: string | null }): null {
-  useReportActiveProject(projectId)
+/** Makes `projectId` the active workspace, as main's push would. */
+function ActiveWorkspace({ projectId }: { projectId: string | null }): null {
+  useEffect(() => {
+    useActiveWorkspaceStore.setState({ activeProjectId: projectId })
+  }, [projectId])
   return null
 }
 
@@ -21,7 +24,6 @@ beforeEach(() => {
   push = null
   Object.assign(window, {
     desktopBridge: {
-      reportActiveProject: vi.fn(),
       onAgentDriving: (listener: (snapshot: McpDrivingSnapshot) => void) => {
         push = listener
         listener({ projectIds: [] })
@@ -63,7 +65,7 @@ describe('ActiveProjectAgentDrivingIndicator', () => {
     await act(async () =>
       root.render(
         <>
-          <ReportActive projectId="p1" />
+          <ActiveWorkspace projectId="p1" />
           <ActiveProjectAgentDrivingIndicator />
         </>
       )
@@ -76,7 +78,7 @@ describe('ActiveProjectAgentDrivingIndicator', () => {
     await act(async () =>
       root.render(
         <>
-          <ReportActive projectId="p3" />
+          <ActiveWorkspace projectId="p3" />
           <ActiveProjectAgentDrivingIndicator />
         </>
       )

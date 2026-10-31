@@ -35,29 +35,10 @@ export interface McpDrivingSnapshot {
   readonly projectIds: ReadonlyArray<string>
 }
 
-/** The project the window shows, or `null` outside a project. */
-export interface McpActiveProjectInput {
-  readonly projectId: string | null
-}
-
 type UnknownRecord = Record<string, unknown>
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export function decodeMcpActiveProjectInput(value: unknown): McpActiveProjectInput | null {
-  if (!isRecord(value)) return null
-  const { projectId } = value
-  if (projectId === null) return { projectId: null }
-  if (
-    typeof projectId !== 'string' ||
-    projectId.length === 0 ||
-    projectId.length > MAX_MCP_PROJECT_ID_LENGTH
-  ) {
-    return null
-  }
-  return { projectId }
 }
 
 function isProjectId(value: unknown): value is string {

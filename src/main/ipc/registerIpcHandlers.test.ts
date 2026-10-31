@@ -24,7 +24,8 @@ import {
   type PullRequestViewedFilesResponse,
   type PullRequestListResponse,
   type ServerProvider,
-  type TerminalSnapshot
+  type TerminalSnapshot,
+  type WorkspaceSwitchPreview
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
@@ -39,6 +40,14 @@ import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
 import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
 import { createTrustedIpc } from './trustedIpc'
+
+const SWITCH_PREVIEW: WorkspaceSwitchPreview = {
+  from: 'project-1',
+  to: 'project-2',
+  closes: ['devServer', 'browser'],
+  blockers: ['devServer'],
+  needsConfirm: true
+}
 
 const NOW = new Date('2026-10-14T12:00:00.000Z')
 
@@ -79,6 +88,8 @@ let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
 let localServers: IpcHandlerDependencies['localServers']
 let mcp: IpcHandlerDependencies['mcp']
+let workspace: IpcHandlerDependencies['workspace']
+let workspaceListeners: Array<(projectId: string | null) => void>
 let copyPreviewScreenshot: ReturnType<typeof vi.fn<IpcHandlerDependencies['copyPreviewScreenshot']>>
 let previewPick: {
   start: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['start']>>
@@ -299,10 +310,22 @@ beforeEach(() => {
   mcp = {
     status: vi.fn(() => MCP_STATUS),
     regenerateToken: vi.fn(async () => MCP_STATUS),
-    setActiveProject: vi.fn(),
     agents: {
       status: vi.fn(async () => [AGENT_REGISTRATION]),
       apply: vi.fn(async () => ({ ok: true, registration: AGENT_REGISTRATION }))
+    }
+  }
+  workspaceListeners = []
+  workspace = {
+    get: vi.fn(async () => 'project-1'),
+    preview: vi.fn(async () => SWITCH_PREVIEW),
+    switchTo: vi.fn(async (projectId: string | null) => ({
+      activeProjectId: projectId,
+      failures: []
+    })),
+    subscribe: (listener) => {
+      workspaceListeners.push(listener)
+      return () => undefined
     }
   }
   copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
@@ -321,6 +344,7 @@ beforeEach(() => {
   }
   deps = {
     ipc,
+    workspace,
     copyPreviewScreenshot,
     previewPick,
     mcp,
@@ -1119,17 +1143,45 @@ describe('registerIpcHandlers', () => {
     expect(mcp.agents.apply).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the active project reported by the renderer and drops malformed reports', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: 'project-1' })
-    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: null })
-    send(IPC_CHANNELS.mcpReportActiveProject, { projectId: 7 })
-    send(IPC_CHANNELS.mcpReportActiveProject, 'project-1')
-    expect(mcp.setActiveProject).toHaveBeenCalledTimes(2)
-    expect(mcp.setActiveProject).toHaveBeenNthCalledWith(1, 'project-1')
-    expect(mcp.setActiveProject).toHaveBeenNthCalledWith(2, null)
-    expect(warn).toHaveBeenCalledTimes(2)
-    warn.mockRestore()
+  it('reads, previews and switches the active workspace through decoded input only', async () => {
+    await expect(invoke(IPC_CHANNELS.activeWorkspaceGet)).resolves.toEqual({
+      activeProjectId: 'project-1'
+    })
+    await expect(
+      invoke(IPC_CHANNELS.activeWorkspacePreview, { projectId: 'project-2' })
+    ).resolves.toEqual(SWITCH_PREVIEW)
+    expect(workspace.preview).toHaveBeenCalledWith('project-2')
+    await expect(invoke(IPC_CHANNELS.activeWorkspaceSwitch, { projectId: null })).resolves.toEqual({
+      activeProjectId: null,
+      failures: []
+    })
+    expect(workspace.switchTo).toHaveBeenCalledWith(null)
+    for (const input of [{ projectId: 7 }, { projectId: '' }, 'project-2', null]) {
+      await expect(invoke(IPC_CHANNELS.activeWorkspacePreview, input)).rejects.toThrow(
+        'Invalid workspace target'
+      )
+      await expect(invoke(IPC_CHANNELS.activeWorkspaceSwitch, input)).rejects.toThrow(
+        'Invalid workspace target'
+      )
+    }
+    expect(workspace.preview).toHaveBeenCalledTimes(1)
+    expect(workspace.switchTo).toHaveBeenCalledTimes(1)
+  })
+
+  it('pushes every active workspace change to every window', () => {
+    const send = vi.fn()
+    electron.windows = [
+      { isDestroyed: () => false, webContents: { send } },
+      { isDestroyed: () => true, webContents: { send: vi.fn() } }
+    ]
+    for (const listener of workspaceListeners) listener('project-2')
+    expect(send).toHaveBeenCalledWith(IPC_CHANNELS.activeWorkspaceChanged, {
+      activeProjectId: 'project-2'
+    })
+  })
+
+  it('no longer takes an active project reported by the renderer', () => {
+    expect(electron.listeners.has('desktop:mcp-report-active-project')).toBe(false)
   })
 })
 

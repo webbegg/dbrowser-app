@@ -2,7 +2,6 @@ import { app, BrowserWindow, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
-  decodeMcpActiveProjectInput,
   decodeMcpAgentActionInput,
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
@@ -51,6 +50,12 @@ import {
   type TerminalSnapshot,
   type TerminalSummary
 } from '@shared/contracts'
+import {
+  decodeWorkspaceTargetInput,
+  type ActiveWorkspaceSnapshot,
+  type WorkspaceSwitchPreview,
+  type WorkspaceSwitchResult
+} from '@shared/contracts/activeWorkspace'
 import type { ServerProvider } from '@shared/contracts/provider'
 import {
   decodePullRequestReplyToReviewThreadInput,
@@ -77,6 +82,7 @@ import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
+import type { ActiveWorkspaceService } from '../workspace/activeWorkspaceService'
 import type { TrustedIpc } from './trustedIpc'
 
 export interface IpcHandlerDependencies {
@@ -141,11 +147,11 @@ export interface IpcHandlerDependencies {
   readonly mcp: {
     readonly status: () => McpServerStatus
     readonly regenerateToken: () => Promise<McpServerStatus>
-    /** Remembers the project the window shows, for tools that default to it. */
-    readonly setActiveProject: (projectId: string | null) => void
     /** The agents' registrations of the server; main runs their CLIs. */
     readonly agents: Pick<AgentRegistrations, 'status' | 'apply'>
   }
+  /** The one project dbrowser runs at a time; only it changes the active workspace. */
+  readonly workspace: ActiveWorkspaceService
   readonly now?: () => Date
 }
 
@@ -325,6 +331,36 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     for (const window of BrowserWindow.getAllWindows()) {
       if (window.isDestroyed()) continue
       window.webContents.send(IPC_CHANNELS.projectsChanged, projects)
+    }
+  })
+
+  // The active workspace: the renderer asks main to switch, main stops the
+  // previous workspace and pushes the result to every window.
+  ipc.handle(IPC_CHANNELS.activeWorkspaceGet, async (): Promise<ActiveWorkspaceSnapshot> => ({
+    activeProjectId: await deps.workspace.get()
+  }))
+
+  ipc.handle(
+    IPC_CHANNELS.activeWorkspacePreview,
+    (_event, input: unknown): Promise<WorkspaceSwitchPreview> =>
+      deps.workspace.preview(
+        requireInput(input, decodeWorkspaceTargetInput, 'workspace target').projectId
+      )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.activeWorkspaceSwitch,
+    (_event, input: unknown): Promise<WorkspaceSwitchResult> =>
+      deps.workspace.switchTo(
+        requireInput(input, decodeWorkspaceTargetInput, 'workspace target').projectId
+      )
+  )
+
+  deps.workspace.subscribe((activeProjectId) => {
+    const snapshot: ActiveWorkspaceSnapshot = { activeProjectId }
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.activeWorkspaceChanged, snapshot)
     }
   })
 
@@ -621,15 +657,6 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   ipc.handle(IPC_CHANNELS.mcpAgentAction, (_event, input: unknown): Promise<McpAgentActionResult> =>
     deps.mcp.agents.apply(requireInput(input, decodeMcpAgentActionInput, 'agent action'))
   )
-
-  ipc.on(IPC_CHANNELS.mcpReportActiveProject, (_event, input: unknown) => {
-    const report = decodeMcpActiveProjectInput(input)
-    if (report === null) {
-      console.warn('Ignored a malformed active project report.')
-      return
-    }
-    deps.mcp.setActiveProject(report.projectId)
-  })
 
   // Env vars: the renderer names a project and a bare `.env*` file name;
   // main resolves every path. Secret values arrive only to be stored and
