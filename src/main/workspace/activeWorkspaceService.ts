@@ -82,6 +82,13 @@ export interface ActiveWorkspaceService {
    * it. An inactive project is removed with the active workspace untouched.
    */
   removeWorkspace(projectId: string): Promise<boolean>
+  /**
+   * Runs `run` when `projectId` is the active workspace, with no switch or
+   * removal in between: it waits for one in flight, and holds the next one
+   * until `run` settles. Resolves `null`, running nothing, for any other
+   * workspace. For work a switch's teardown must stop, such as a new shell.
+   */
+  whileActive<T>(projectId: string, run: () => Promise<T>): Promise<T | null>
   /** Calls `listener` with the new active workspace after each change. */
   subscribe(listener: (projectId: string | null) => void): () => void
 }
@@ -169,7 +176,7 @@ export function createActiveWorkspaceService(
     return closes
   }
 
-  /** Runs `run` after every earlier switch or removal has settled. */
+  /** Runs `run` after every earlier switch, removal or `whileActive` work has settled. */
   const queued = <T>(run: () => Promise<T>): Promise<T> => {
     const result = switching.then(run)
     switching = result.catch(() => undefined)
@@ -197,6 +204,11 @@ export function createActiveWorkspaceService(
         await restore()
         if (active === projectId) await commit(null)
         return options.removeProject(projectId)
+      }),
+    whileActive: (projectId, run) =>
+      queued(async () => {
+        await restore()
+        return active === projectId ? run() : null
       }),
     subscribe: (listener) => {
       listeners.add(listener)
