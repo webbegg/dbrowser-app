@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   TerminalEvent,
@@ -6,7 +6,11 @@ import type {
   TerminalSnapshot,
   TerminalSummary
 } from '@shared/contracts/terminal'
-import { createTerminalStore, type TerminalBridge } from './terminalStore'
+import {
+  createTerminalStore,
+  TERMINAL_DRAWER_STORAGE_KEY,
+  type TerminalBridge
+} from './terminalStore'
 
 function snapshotFor(input: TerminalOpenInput, history = ''): TerminalSnapshot {
   return {
@@ -85,6 +89,25 @@ beforeEach(() => {
   ids = 1
 })
 
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+/** A localStorage holding a drawer left open on `projectIds` by the last launch. */
+function persistOpenDrawers(projectIds: string[]): void {
+  const items = new Map<string, string>([
+    [
+      TERMINAL_DRAWER_STORAGE_KEY,
+      JSON.stringify({ state: { drawerHeight: 280, openProjectIds: projectIds }, version: 1 })
+    ]
+  ])
+  vi.stubGlobal('localStorage', {
+    getItem: (name: string) => items.get(name) ?? null,
+    setItem: (name: string, value: string) => items.set(name, value),
+    removeItem: (name: string) => items.delete(name)
+  })
+}
+
 describe('terminalStore', () => {
   it('opens the drawer with a first terminal once the sessions are loaded', async () => {
     const store = setup()
@@ -96,6 +119,49 @@ describe('terminalStore', () => {
       drawerOpen: true,
       activeTerminalId: 'term-1',
       tabs: [{ terminalId: 'term-1', title: 'Terminal 1', status: 'starting' }]
+    })
+  })
+
+  it('starts no shell on relaunch for a drawer left open, and closes it when nothing runs', async () => {
+    persistOpenDrawers(['project-1'])
+    const store = setup()
+    expect(store.getState().projects['project-1']?.drawerOpen).toBe(true)
+
+    await store.getState().loadTerminals('project-1')
+
+    expect(store.getState().projects['project-1']).toMatchObject({
+      drawerOpen: false,
+      tabs: [],
+      activeTerminalId: null
+    })
+    expect(bridge.openTerminal).not.toHaveBeenCalled()
+  })
+
+  it("keeps a drawer left open on relaunch when main still runs the project's shells", async () => {
+    persistOpenDrawers(['project-1'])
+    bridge.listed = [listed('kept-1')]
+    const store = setup()
+
+    await store.getState().loadTerminals('project-1')
+
+    expect(store.getState().projects['project-1']).toMatchObject({
+      drawerOpen: true,
+      activeTerminalId: 'kept-1'
+    })
+    expect(store.getState().projects['project-1']?.tabs).toHaveLength(1)
+  })
+
+  it('starts the first shell when the user opens the drawer while the page loads', async () => {
+    const store = setup()
+
+    const pageLoad = store.getState().loadTerminals('project-1')
+    store.getState().setDrawerOpen('project-1', true)
+    await pageLoad
+    await vi.waitFor(() => expect(store.getState().projects['project-1']?.tabs).toHaveLength(1))
+
+    expect(store.getState().projects['project-1']).toMatchObject({
+      drawerOpen: true,
+      activeTerminalId: 'term-1'
     })
   })
 

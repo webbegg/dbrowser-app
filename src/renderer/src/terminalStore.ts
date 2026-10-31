@@ -16,7 +16,9 @@
  * closed from here, and an open drawer showing it starts no shell.
  *
  * The drawer height and the projects whose drawer is open are kept in
- * localStorage. dbrowser changes from upstream's `terminalUiStateStore`:
+ * localStorage. Only the user opening a drawer starts a shell: a drawer left
+ * open by the last launch (or a workspace switch, which ended its shells)
+ * starts none and closes when main has nothing for it to show. dbrowser changes from upstream's `terminalUiStateStore`:
  * keyed by project instead of thread, no split groups, and the session
  * routing lives here instead of in the drawer component.
  */
@@ -78,9 +80,12 @@ export interface TerminalAttachInput {
 export interface TerminalState {
   readonly projects: Readonly<Record<string, ProjectTerminals>>
   readonly drawerHeight: number
-  /** Folds main's sessions for the project into tabs (a project page mounted). */
+  /**
+   * Folds main's sessions for the project into tabs (a project page mounted).
+   * Starts no shell: an open drawer left with nothing to show closes.
+   */
   loadTerminals: (projectId: string) => Promise<void>
-  /** Opening a drawer without tabs starts the first terminal. */
+  /** The user opening a drawer without tabs starts the first terminal. */
   toggleDrawer: (projectId: string) => void
   setDrawerOpen: (projectId: string, open: boolean) => void
   setDrawerHeight: (height: number) => void
@@ -172,6 +177,8 @@ export function createTerminalStore(
   const closedAt = new Map<string, number>()
   const appliedListAt = new Map<string, number>()
   let listsInFlight = 0
+  /** Projects whose drawer the user opened before their sessions were loaded. */
+  const startRequested = new Set<string>()
 
   const idsSince = (times: ReadonlyMap<string, number>, since: number): Set<string> =>
     new Set([...times].filter(([, at]) => at > since).map(([terminalId]) => terminalId))
@@ -279,7 +286,15 @@ export function createTerminalStore(
               // Only lists in flight read the close times.
               if (listsInFlight === 0) closedAt.clear()
             }
-            ensureTerminal(projectId)
+            if (startRequested.delete(projectId)) {
+              ensureTerminal(projectId)
+              return
+            }
+            updateProject(projectId, (entry) =>
+              entry.drawerOpen && entry.tabs.length === 0 && entry.devServerTerminalId === null
+                ? { ...entry, drawerOpen: false }
+                : entry
+            )
           },
 
           toggleDrawer: (projectId) => {
@@ -288,9 +303,16 @@ export function createTerminalStore(
 
           setDrawerOpen: (projectId, open) => {
             updateProject(projectId, (entry) => ({ ...entry, drawerOpen: open }))
-            if (!open) return
-            if (project(projectId).loaded) ensureTerminal(projectId)
-            else void get().loadTerminals(projectId)
+            if (!open) {
+              startRequested.delete(projectId)
+              return
+            }
+            if (project(projectId).loaded) {
+              ensureTerminal(projectId)
+              return
+            }
+            startRequested.add(projectId)
+            void get().loadTerminals(projectId)
           },
 
           setDrawerHeight: (height) => set({ drawerHeight: height }),
@@ -436,6 +458,7 @@ export function createTerminalStore(
           },
 
           forgetProject: (projectId) => {
+            startRequested.delete(projectId)
             const entry = get().projects[projectId]
             if (!entry) return
             for (const { terminalId } of entry.tabs) {
