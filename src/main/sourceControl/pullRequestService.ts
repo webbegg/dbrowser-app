@@ -1,11 +1,11 @@
 /**
- * The pull request list for the whole workspace, in the main process so the
+ * The pull request list for the active workspace, in the main process so the
  * token never reaches the renderer. Following the upstream pull request
  * service:
  *
- * 1. every project's GitHub repository is resolved from `git remote -v`
- *    (twelve at a time) and deduplicated by `owner/repo`, so a repository
- *    cloned twice is listed once, under the first project;
+ * 1. the active workspace's GitHub repository is resolved from
+ *    `git remote -v` (none without an active workspace, whatever the
+ *    renderer asks);
  * 2. the repositories are read with one GitHub search per hundred;
  * 3. a search GitHub could not run reports its projects in `errors[]` rather
  *    than failing the page, while a refused token, a rate limit or a network
@@ -436,6 +436,8 @@ function toEntry(
 
 export function createPullRequestService(options: {
   readonly listProjects: () => Promise<Project[]>
+  /** The active workspace (`null` for none): the only project the list reads. */
+  readonly activeProjectId: () => Promise<string | null>
   readonly credentials: GitHubCredentials
   readonly resolver: GitHubRepositoryResolver
   readonly client: GitHubGraphQlClient
@@ -554,11 +556,12 @@ export function createPullRequestService(options: {
   ): Promise<PullRequestListResponse> => {
     const refresh = listOptions?.refresh === true
     const interactive = input.background !== true
-    const allProjects = await options.listProjects()
+    // Read per call: a switch between two reads moves the list with it.
+    const activeId = await options.activeProjectId()
     const projects =
-      input.projectId === undefined
-        ? allProjects
-        : allProjects.filter((project) => project.id === input.projectId)
+      activeId === null
+        ? []
+        : (await options.listProjects()).filter((project) => project.id === activeId)
     const empty = (repositoryCount: number): PullRequestListResponse => ({
       ok: true,
       result: {

@@ -15,12 +15,17 @@ describe('decodePullRequestListInput', () => {
         excludedLabels: ['wip'],
         author: 'me'
       },
-      projectId: 'project-1',
       query: 'sidebar',
       background: true
     }
     expect(decodePullRequestListInput(input)).toEqual(input)
     expect(decodePullRequestListInput({ state: 'all' })).toEqual({ state: 'all' })
+  })
+
+  it('drops a project id: the list is always the active workspace', () => {
+    expect(decodePullRequestListInput({ state: 'open', projectId: 'project-1' })).toEqual({
+      state: 'open'
+    })
   })
 
   it('refuses anything outside the contract', () => {
@@ -38,7 +43,6 @@ describe('decodePullRequestListInput', () => {
       { state: 'open', filters: { excludedLabels: Array.from({ length: 11 }, () => 'a') } },
       { state: 'open', filters: { author: 7 } },
       { state: 'open', query: 'x'.repeat(201) },
-      { state: 'open', projectId: 42 },
       { state: 'open', background: 'yes' }
     ]) {
       expect(() => decodePullRequestListInput(value), JSON.stringify(value)).toThrow(TypeError)

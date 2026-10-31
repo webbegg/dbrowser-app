@@ -43,9 +43,9 @@ import type {
   PullRequestListEntry,
   PullRequestListError,
   PullRequestListFilters,
-  PullRequestListInput,
   PullRequestListState
 } from '@shared/contracts'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { PullRequestListEmptyState } from '@renderer/components/pullRequest/PullRequestListEmptyState'
 import {
@@ -113,7 +113,11 @@ import { Separator } from '@renderer/components/ui/separator'
 import { toastManager } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
-import { pullRequestListKey, usePullRequestsStore } from '@renderer/pullRequestsStore'
+import {
+  pullRequestListKey,
+  usePullRequestsStore,
+  type PullRequestListQuestion
+} from '@renderer/pullRequestsStore'
 
 /**
  * Every list control is optional in the URL; absent ones fall back to the
@@ -364,6 +368,7 @@ function PullRequestsRoute(): React.JSX.Element {
   const sort = search.sort ?? 'ready'
 
   const projects = useProjectsStore((store) => store.projects)
+  const activeProjectId = useActiveWorkspaceStore((store) => store.activeProjectId)
   const result = usePullRequestsStore((store) => store.result)
   const resultKey = usePullRequestsStore((store) => store.resultKey)
   const listError = usePullRequestsStore((store) => store.error)
@@ -438,31 +443,35 @@ function PullRequestsRoute(): React.JSX.Element {
       : undefined
   const projectsKey = (projects ?? []).map((project) => project.id).join('|')
 
+  // Main answers for its own active workspace; the id keys the answer to it.
   const input = useMemo(
-    (): PullRequestListInput => ({
+    (): PullRequestListQuestion => ({
+      workspaceId: activeProjectId ?? '',
       state,
       involvement,
       ...(Object.keys(filters).length > 0 ? { filters } : {}),
-      ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
       ...(sentParsed.text ? { query: sentParsed.text } : {})
     }),
-    [filters, involvement, scopedProjectId, sentParsed.text, state]
+    [activeProjectId, filters, involvement, sentParsed.text, state]
   )
   const inputKey = pullRequestListKey(input)
 
   useEffect(() => {
-    if (!projectsKnown) return
+    if (!projectsKnown || activeProjectId === null) return
     void load(input)
-    // The input is keyed by its JSON; a new project means new repositories to read.
+    // The input is keyed by its JSON, the active workspace included; a project
+    // that changed may name another repository.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inputKey, projectsKey, projectsKnown, load])
 
   useLiveRefresh(() => void load({ ...input, background: true }), {
-    enabled: hasProjects,
+    enabled: activeProjectId !== null,
     intervalMs: LIVE_REFRESH_INTERVAL_MS
   })
 
-  const refreshFromHost = (): void => void refresh(input)
+  const refreshFromHost = (): void => {
+    if (activeProjectId !== null) void refresh(input)
+  }
 
   const settled = resultKey === inputKey
   const viewers = useMemo(() => result?.viewers ?? {}, [result?.viewers])
