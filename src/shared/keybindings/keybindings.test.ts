@@ -74,7 +74,6 @@ function compile(bindings: TestBinding[]): ResolvedKeybindingsConfig {
 }
 
 const DEFAULT_BINDINGS = compile([
-  { shortcut: modShortcut('b'), command: 'sidebar.toggle' },
   { shortcut: modShortcut('b', { altKey: true }), command: 'rightPanel.toggle' },
   {
     shortcut: modShortcut('k'),
@@ -178,7 +177,7 @@ describe('when clauses', () => {
         command: 'rightPanel.toggle',
         whenAst: whenAnd(whenIdentifier('terminalOpen'), whenNot(whenIdentifier('terminalFocus')))
       },
-      { shortcut: modShortcut('j'), command: 'sidebar.toggle' }
+      { shortcut: modShortcut('j'), command: 'preview.devtools' }
     ])
     assert.strictEqual(
       resolveShortcutCommand(event({ key: '\\', ctrlKey: true }), keybindings, {
@@ -197,15 +196,15 @@ describe('when clauses', () => {
 
   it('supports when boolean literals', () => {
     const keybindings = compile([
-      { shortcut: modShortcut('n'), command: 'sidebar.toggle', whenAst: whenIdentifier('true') },
-      { shortcut: modShortcut('m'), command: 'sidebar.toggle', whenAst: whenIdentifier('false') }
+      { shortcut: modShortcut('n'), command: 'preview.devtools', whenAst: whenIdentifier('true') },
+      { shortcut: modShortcut('m'), command: 'preview.devtools', whenAst: whenIdentifier('false') }
     ])
 
     assert.strictEqual(
       resolveShortcutCommand(event({ key: 'n', ctrlKey: true }), keybindings, {
         platform: 'Linux'
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
     assert.isNull(
       resolveShortcutCommand(event({ key: 'm', ctrlKey: true }), keybindings, {
@@ -239,10 +238,7 @@ describe('shortcutLabelForCommand', () => {
   })
 
   it('returns effective labels for app commands', () => {
-    assert.strictEqual(
-      shortcutLabelForCommand(DEFAULT_BINDINGS, 'sidebar.toggle', 'MacIntel'),
-      '⌘B'
-    )
+    assert.strictEqual(shortcutLabelForCommand(DEFAULT_BINDINGS, 'settings.open', 'MacIntel'), '⌘,')
     assert.strictEqual(
       shortcutLabelForCommand(DEFAULT_BINDINGS, 'rightPanel.toggle', 'MacIntel'),
       '⌥⌘B'
@@ -263,17 +259,17 @@ describe('shortcutLabelForCommand', () => {
 
   it('returns null for commands shadowed by a later conflicting shortcut', () => {
     const bindings = compile([
-      { shortcut: modShortcut('1', { shiftKey: true }), command: 'sidebar.toggle' },
+      { shortcut: modShortcut('1', { shiftKey: true }), command: 'preview.devtools' },
       { shortcut: modShortcut('1', { shiftKey: true }), command: 'rightPanel.toggle' }
     ])
 
-    assert.isNull(shortcutLabelForCommand(bindings, 'sidebar.toggle', 'MacIntel'))
+    assert.isNull(shortcutLabelForCommand(bindings, 'preview.devtools', 'MacIntel'))
     assert.strictEqual(shortcutLabelForCommand(bindings, 'rightPanel.toggle', 'MacIntel'), '⇧⌘1')
   })
 
   it('respects when-context while resolving labels', () => {
     const bindings = compile([
-      { shortcut: modShortcut('d'), command: 'sidebar.toggle' },
+      { shortcut: modShortcut('d'), command: 'preview.devtools' },
       {
         shortcut: modShortcut('d'),
         command: 'rightPanel.toggle',
@@ -282,14 +278,14 @@ describe('shortcutLabelForCommand', () => {
     ])
 
     assert.strictEqual(
-      shortcutLabelForCommand(bindings, 'sidebar.toggle', {
+      shortcutLabelForCommand(bindings, 'preview.devtools', {
         platform: 'Linux',
         context: { terminalFocus: false }
       }),
       'Ctrl+D'
     )
     assert.isNull(
-      shortcutLabelForCommand(bindings, 'sidebar.toggle', {
+      shortcutLabelForCommand(bindings, 'preview.devtools', {
         platform: 'Linux',
         context: { terminalFocus: true }
       })
@@ -309,7 +305,7 @@ describe('effectiveShortcutsForCommand', () => {
     const bindings = compile([
       { shortcut: modShortcut('k'), command: 'commandPalette.toggle' },
       { shortcut: modShortcut('p', { shiftKey: true }), command: 'commandPalette.toggle' },
-      { shortcut: modShortcut('k'), command: 'sidebar.toggle' }
+      { shortcut: modShortcut('k'), command: 'preview.devtools' }
     ])
     assert.deepEqual(
       effectiveShortcutsForCommand(bindings, 'commandPalette.toggle', { platform: 'MacIntel' }),
@@ -340,7 +336,7 @@ describe('app shortcuts', () => {
 describe('cross-command precedence', () => {
   it('uses when + order so a later focused rule overrides a global rule', () => {
     const keybindings = compile([
-      { shortcut: modShortcut('n'), command: 'sidebar.toggle' },
+      { shortcut: modShortcut('n'), command: 'preview.devtools' },
       {
         shortcut: modShortcut('n'),
         command: 'rightPanel.toggle',
@@ -360,7 +356,7 @@ describe('cross-command precedence', () => {
         platform: 'MacIntel',
         context: { terminalFocus: false }
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
   })
 
@@ -371,7 +367,7 @@ describe('cross-command precedence', () => {
         command: 'rightPanel.toggle',
         whenAst: whenIdentifier('terminalFocus')
       },
-      { shortcut: modShortcut('n'), command: 'sidebar.toggle' }
+      { shortcut: modShortcut('n'), command: 'preview.devtools' }
     ])
 
     assert.strictEqual(
@@ -379,12 +375,19 @@ describe('cross-command precedence', () => {
         platform: 'Linux',
         context: { terminalFocus: true }
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
   })
 })
 
 describe('resolveShortcutCommand', () => {
+  it('binds no command to mod+b, since there is no sidebar to toggle', () => {
+    const cmdB = event({ key: 'b', code: 'KeyB', metaKey: true })
+    assert.isNull(
+      resolveShortcutCommand(cmdB, DEFAULT_RESOLVED_KEYBINDINGS, { platform: 'MacIntel' })
+    )
+  })
+
   it('toggles the terminal drawer with mod+j, from inside the terminal only on macOS', () => {
     const cmdJ = event({ key: 'j', code: 'KeyJ', metaKey: true })
     const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
@@ -536,7 +539,7 @@ describe('resolveShortcutCommand', () => {
 
   it('matches punctuation shortcuts by physical key across keyboard layouts', () => {
     const keybindings = compile([
-      { shortcut: modShortcut("'", { shiftKey: true }), command: 'sidebar.toggle' }
+      { shortcut: modShortcut("'", { shiftKey: true }), command: 'preview.devtools' }
     ])
 
     assert.strictEqual(
@@ -545,7 +548,7 @@ describe('resolveShortcutCommand', () => {
         keybindings,
         { platform: 'MacIntel' }
       ),
-      'sidebar.toggle'
+      'preview.devtools'
     )
     assert.isNull(
       resolveShortcutCommand(
@@ -559,7 +562,7 @@ describe('resolveShortcutCommand', () => {
   it('does not let a punctuation position shadow a Latin layout key', () => {
     const keybindings = compile([
       { shortcut: modShortcut('m'), command: 'rightPanel.toggle' },
-      { shortcut: modShortcut(';'), command: 'sidebar.toggle' }
+      { shortcut: modShortcut(';'), command: 'preview.devtools' }
     ])
 
     assert.strictEqual(
@@ -582,18 +585,18 @@ describe('resolveShortcutCommand', () => {
   })
 
   it('matches non-Latin layout letters using the physical key code', () => {
-    const keybindings = compile([{ shortcut: modShortcut('d'), command: 'sidebar.toggle' }])
+    const keybindings = compile([{ shortcut: modShortcut('d'), command: 'preview.devtools' }])
 
     assert.strictEqual(
       resolveShortcutCommand(event({ key: 'в', code: 'KeyD', metaKey: true }), keybindings, {
         platform: 'MacIntel'
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
   })
 
   it('ignores the physical key code when the layout types a different Latin letter', () => {
-    const keybindings = compile([{ shortcut: modShortcut('d'), command: 'sidebar.toggle' }])
+    const keybindings = compile([{ shortcut: modShortcut('d'), command: 'preview.devtools' }])
 
     // On a remapped layout the physical D key types "a"; only the physical
     // key whose layout output is "d" may trigger the shortcut.
@@ -606,7 +609,7 @@ describe('resolveShortcutCommand', () => {
       resolveShortcutCommand(event({ key: 'd', code: 'KeyL', metaKey: true }), keybindings, {
         platform: 'MacIntel'
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
   })
 
@@ -676,27 +679,27 @@ describe('formatShortcutLabel', () => {
 
 describe('plus key parsing', () => {
   it('matches the plus key shortcut', () => {
-    const plusBindings = compile([{ shortcut: modShortcut('+'), command: 'sidebar.toggle' }])
+    const plusBindings = compile([{ shortcut: modShortcut('+'), command: 'preview.devtools' }])
     assert.strictEqual(
       resolveShortcutCommand(event({ key: '+', metaKey: true }), plusBindings, {
         platform: 'MacIntel'
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
     assert.strictEqual(
       resolveShortcutCommand(event({ key: '+', ctrlKey: true }), plusBindings, {
         platform: 'Linux'
       }),
-      'sidebar.toggle'
+      'preview.devtools'
     )
   })
 })
 
 describe('mergeWithDefaultKeybindings', () => {
   it('replaces the defaults of overridden commands only', () => {
-    const custom = compileResolvedKeybindingsConfig([{ key: 'mod+j', command: 'sidebar.toggle' }])
+    const custom = compileResolvedKeybindingsConfig([{ key: 'mod+j', command: 'preview.devtools' }])
     const merged = mergeWithDefaultKeybindings(custom)
-    assert.strictEqual(shortcutLabelForCommand(merged, 'sidebar.toggle', 'MacIntel'), '⌘J')
+    assert.strictEqual(shortcutLabelForCommand(merged, 'preview.devtools', 'MacIntel'), '⌘J')
     assert.strictEqual(shortcutLabelForCommand(merged, 'commandPalette.toggle', 'MacIntel'), '⌘K')
   })
 })

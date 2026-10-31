@@ -11,7 +11,6 @@ export const MAX_KEYBINDINGS_COUNT = 256
 /** Commands dbrowser binds to shortcuts. Upstream-only commands are not ported. */
 export const KEYBINDING_COMMANDS = [
   'commandPalette.toggle',
-  'sidebar.toggle',
   'rightPanel.toggle',
   'terminal.toggle',
   'settings.open',
