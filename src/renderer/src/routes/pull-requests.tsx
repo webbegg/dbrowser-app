@@ -368,7 +368,9 @@ function PullRequestsRoute(): React.JSX.Element {
   const sort = search.sort ?? 'ready'
 
   const projects = useProjectsStore((store) => store.projects)
+  const workspaceLoaded = useActiveWorkspaceStore((store) => store.loaded)
   const activeProjectId = useActiveWorkspaceStore((store) => store.activeProjectId)
+  const loadWorkspace = useActiveWorkspaceStore((store) => store.load)
   const result = usePullRequestsStore((store) => store.result)
   const resultKey = usePullRequestsStore((store) => store.resultKey)
   const listError = usePullRequestsStore((store) => store.error)
@@ -433,9 +435,12 @@ function PullRequestsRoute(): React.JSX.Element {
     [menuFilters, typedParsed.filters]
   )
 
-  const projectsKnown = projects !== null
-  const hasProjects = (projects?.length ?? 0) > 0
-  const projectsKey = (projects ?? []).map((project) => project.id).join('|')
+  useEffect(() => {
+    void loadWorkspace()
+  }, [loadWorkspace])
+  const activeProject = projects?.find((project) => project.id === activeProjectId) ?? null
+  // A workspace whose folder moved may name another repository.
+  const activeRoot = activeProject?.workspaceRoot ?? null
 
   // Main answers for its own active workspace; the id keys the answer to it.
   const input = useMemo(
@@ -451,12 +456,11 @@ function PullRequestsRoute(): React.JSX.Element {
   const inputKey = pullRequestListKey(input)
 
   useEffect(() => {
-    if (!projectsKnown || activeProjectId === null) return
+    if (activeProjectId === null) return
     void load(input)
-    // The input is keyed by its JSON, the active workspace included; a project
-    // that changed may name another repository.
+    // The input is keyed by its JSON, the active workspace included.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inputKey, projectsKey, projectsKnown, load])
+  }, [inputKey, activeRoot, load])
 
   useLiveRefresh(() => void load({ ...input, background: true }), {
     enabled: activeProjectId !== null,
@@ -557,19 +561,28 @@ function PullRequestsRoute(): React.JSX.Element {
     void navigate({ to: '/settings', search: { section: 'source-control' } })
 
   const shownCount = shownEntries.length
-  const firstLoad = !projectsKnown || (hasProjects && result === null && listError === null)
+  // The store drops the previous workspace's answer on a switch, so a new
+  // workspace starts here, on the ghost, until its own answer lands.
+  const firstLoad =
+    !workspaceLoaded || (activeProjectId !== null && result === null && listError === null)
   const authError = listError?.kind === 'auth_required' || listError?.kind === 'auth_invalid'
-  const noRepositories = settled && result !== null && result.repositoryCount === 0 && hasProjects
+  const noRepositories = settled && result !== null && result.repositoryCount === 0
+  // The one repository's search failed: say why rather than "No pull requests".
+  const searchError = settled && shownCount === 0 ? result?.errors[0] : undefined
+  const workspace = {
+    title: activeProject?.title ?? 'This workspace',
+    hasRepository: !noRepositories
+  }
 
   let body: ReactNode
   if (firstLoad) {
     body = <PullRequestListGhost rows={7} />
-  } else if (!hasProjects) {
+  } else if (activeProjectId === null) {
     body = (
       <PullRequestListEmptyState
         query=""
         filtered={false}
-        hasProjects={false}
+        workspace={null}
         canLoadMore={false}
         loadingMore={false}
         refreshing={false}
@@ -601,9 +614,23 @@ function PullRequestsRoute(): React.JSX.Element {
     )
   } else if (noRepositories) {
     body = (
+      <PullRequestListEmptyState
+        query=""
+        filtered={false}
+        workspace={workspace}
+        canLoadMore={false}
+        loadingMore={false}
+        refreshing={refreshing}
+        onClearQuery={() => updateListScope({ q: undefined })}
+        onClearFilters={() => updateListScope(CLEARED_PULL_REQUEST_LIST_FILTERS)}
+        onLoadMore={() => undefined}
+        onRefresh={refreshFromHost}
+      />
+    )
+  } else if (searchError !== undefined) {
+    body = (
       <PullRequestsUnavailableState
-        title="No GitHub repositories"
-        error="None of the projects in this workspace has a GitHub remote. Pull requests appear here for projects whose `upstream` or `origin` remote is on github.com."
+        error={searchError.message}
         refreshing={refreshing}
         onRetry={refreshFromHost}
       />
@@ -622,7 +649,7 @@ function PullRequestsRoute(): React.JSX.Element {
         filtered={
           menuFiltered || state !== 'open' || involvement !== 'all' || search.host !== undefined
         }
-        hasProjects
+        workspace={workspace}
         canLoadMore={false}
         loadingMore={false}
         refreshing={refreshing}
