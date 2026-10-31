@@ -1,8 +1,10 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * Pull Requests: every open pull request of the workspace's GitHub
- * repositories in one list. All list state lives in the URL query (state,
- * involvement, sort, project, host, typed query and the filter menu), and the
+ * Pull Requests: the pull requests of the active workspace's GitHub
+ * repository. The list follows the active workspace: a switch reads the new
+ * repository and never shows the previous one. All list state lives in the
+ * URL query (state, involvement, sort, host, typed query and the filter
+ * menu), and the
  * last controls used are remembered in localStorage so the page reopens the
  * way it was left. Free text waits 250 ms before it is sent to GitHub; until
  * the answer lands, the rows already on screen are narrowed locally.
@@ -43,9 +45,9 @@ import type {
   PullRequestListEntry,
   PullRequestListError,
   PullRequestListFilters,
-  PullRequestListInput,
   PullRequestListState
 } from '@shared/contracts'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { PullRequestListEmptyState } from '@renderer/components/pullRequest/PullRequestListEmptyState'
 import {
@@ -113,7 +115,11 @@ import { Separator } from '@renderer/components/ui/separator'
 import { toastManager } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
-import { pullRequestListKey, usePullRequestsStore } from '@renderer/pullRequestsStore'
+import {
+  pullRequestListKey,
+  usePullRequestsStore,
+  type PullRequestListQuestion
+} from '@renderer/pullRequestsStore'
 
 /**
  * Every list control is optional in the URL; absent ones fall back to the
@@ -192,7 +198,6 @@ function searchLabels(raw: unknown): ReadonlyArray<string> | undefined {
 
 export function validatePullRequestsSearch(raw: Record<string, unknown>): PullRequestsSearch {
   const q = typeof raw.q === 'string' && raw.q ? raw.q.slice(0, MAX_SEARCH_VALUE_LENGTH) : undefined
-  const projectId = boundedSearchString(raw.projectId)
   const host = boundedSearchString(raw.host)
   const author = boundedSearchString(raw.author)
   const labels = searchLabels(raw.labels)
@@ -200,7 +205,6 @@ export function validatePullRequestsSearch(raw: Record<string, unknown>): PullRe
     ...(isPullRequestInvolvement(raw.involvement) ? { involvement: raw.involvement } : {}),
     ...(isPullRequestListState(raw.state) ? { state: raw.state } : {}),
     ...(isPullRequestListSort(raw.sort) && raw.sort !== 'ready' ? { sort: raw.sort } : {}),
-    ...(projectId ? { projectId } : {}),
     ...(host ? { host } : {}),
     ...(q ? { q } : {}),
     ...(isPullRequestDraftFilter(raw.draft) ? { draft: raw.draft } : {}),
@@ -364,6 +368,9 @@ function PullRequestsRoute(): React.JSX.Element {
   const sort = search.sort ?? 'ready'
 
   const projects = useProjectsStore((store) => store.projects)
+  const workspaceLoaded = useActiveWorkspaceStore((store) => store.loaded)
+  const activeProjectId = useActiveWorkspaceStore((store) => store.activeProjectId)
+  const loadWorkspace = useActiveWorkspaceStore((store) => store.load)
   const result = usePullRequestsStore((store) => store.result)
   const resultKey = usePullRequestsStore((store) => store.resultKey)
   const listError = usePullRequestsStore((store) => store.error)
@@ -428,60 +435,52 @@ function PullRequestsRoute(): React.JSX.Element {
     [menuFilters, typedParsed.filters]
   )
 
-  const projectsKnown = projects !== null
-  const hasProjects = (projects?.length ?? 0) > 0
-  // A project id in the URL that no longer exists would narrow to nothing.
-  const scopedProjectId =
-    search.projectId !== undefined &&
-    (!projectsKnown || projects.some((project) => project.id === search.projectId))
-      ? search.projectId
-      : undefined
-  const projectsKey = (projects ?? []).map((project) => project.id).join('|')
+  useEffect(() => {
+    void loadWorkspace()
+  }, [loadWorkspace])
+  const activeProject = projects?.find((project) => project.id === activeProjectId) ?? null
+  // A workspace whose folder moved may name another repository.
+  const activeRoot = activeProject?.workspaceRoot ?? null
 
+  // Main answers for its own active workspace; the id keys the answer to it.
   const input = useMemo(
-    (): PullRequestListInput => ({
+    (): PullRequestListQuestion => ({
+      workspaceId: activeProjectId ?? '',
       state,
       involvement,
       ...(Object.keys(filters).length > 0 ? { filters } : {}),
-      ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
       ...(sentParsed.text ? { query: sentParsed.text } : {})
     }),
-    [filters, involvement, scopedProjectId, sentParsed.text, state]
+    [activeProjectId, filters, involvement, sentParsed.text, state]
   )
   const inputKey = pullRequestListKey(input)
 
   useEffect(() => {
-    if (!projectsKnown) return
+    if (activeProjectId === null) return
     void load(input)
-    // The input is keyed by its JSON; a new project means new repositories to read.
+    // The input is keyed by its JSON, the active workspace included.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inputKey, projectsKey, projectsKnown, load])
+  }, [inputKey, activeRoot, load])
 
   useLiveRefresh(() => void load({ ...input, background: true }), {
-    enabled: hasProjects,
+    enabled: activeProjectId !== null,
     intervalMs: LIVE_REFRESH_INTERVAL_MS
   })
 
-  const refreshFromHost = (): void => void refresh(input)
+  const refreshFromHost = (): void => {
+    if (activeProjectId !== null) void refresh(input)
+  }
 
   const settled = resultKey === inputKey
   const viewers = useMemo(() => result?.viewers ?? {}, [result?.viewers])
   const shownEntries = useMemo((): ReadonlyArray<PullRequestListEntry> => {
     const entries = result?.entries ?? []
     if (settled && querySettled)
-      return narrowPullRequestsToFilters(entries, {
-        state,
-        projectId: scopedProjectId,
-        host: search.host
-      })
+      return narrowPullRequestsToFilters(entries, { state, host: search.host })
     // The answer is for an earlier question: narrow what was read to the new
     // one locally until the host's own answer lands.
     const narrowed = filterPullRequestsByInvolvement(
-      narrowPullRequestsToFilters(entries, {
-        state,
-        projectId: scopedProjectId,
-        host: search.host
-      }),
+      narrowPullRequestsToFilters(entries, { state, host: search.host }),
       viewers,
       involvement
     ).filter((entry) =>
@@ -495,7 +494,6 @@ function PullRequestsRoute(): React.JSX.Element {
     localFilters,
     querySettled,
     result?.entries,
-    scopedProjectId,
     search.host,
     settled,
     state,
@@ -521,15 +519,15 @@ function PullRequestsRoute(): React.JSX.Element {
     () => collectPullRequestListFacets(result?.entries ?? [], state),
     [result?.entries, state]
   )
-  const unavailableProjects = useMemo(
-    () => new Map((result?.errors ?? []).map((error) => [error.projectId, error.message] as const)),
-    [result?.errors]
-  )
 
   const { selectedProjectId, selectedRepository, selectedNumber } = search
   const selection = useMemo(
-    () => pullRequestSelectionFromSearch({ selectedProjectId, selectedRepository, selectedNumber }),
-    [selectedNumber, selectedProjectId, selectedRepository]
+    () =>
+      pullRequestSelectionFromSearch(
+        { selectedProjectId, selectedRepository, selectedNumber },
+        activeProjectId
+      ),
+    [activeProjectId, selectedNumber, selectedProjectId, selectedRepository]
   )
   const selectEntry = useCallback(
     (entry: PullRequestListEntry) =>
@@ -540,6 +538,14 @@ function PullRequestsRoute(): React.JSX.Element {
     () => void navigate({ search: (current) => clearPullRequestSelection(current) }),
     [navigate]
   )
+  // A selection of another workspace (left behind by a switch, or a deep link)
+  // never opens: it leaves the URL once the active workspace is known.
+  const foreignSelection =
+    workspaceLoaded && selectedProjectId !== undefined && selectedProjectId !== activeProjectId
+  useEffect(() => {
+    if (!foreignSelection) return
+    void navigate({ search: (current) => clearPullRequestSelection(current), replace: true })
+  }, [foreignSelection, navigate])
   const selectionOpen = selection !== null
   useEffect(() => {
     if (!selectionOpen) return
@@ -567,19 +573,28 @@ function PullRequestsRoute(): React.JSX.Element {
     void navigate({ to: '/settings', search: { section: 'source-control' } })
 
   const shownCount = shownEntries.length
-  const firstLoad = !projectsKnown || (hasProjects && result === null && listError === null)
+  // The store drops the previous workspace's answer on a switch, so a new
+  // workspace starts here, on the ghost, until its own answer lands.
+  const firstLoad =
+    !workspaceLoaded || (activeProjectId !== null && result === null && listError === null)
   const authError = listError?.kind === 'auth_required' || listError?.kind === 'auth_invalid'
-  const noRepositories = settled && result !== null && result.repositoryCount === 0 && hasProjects
+  const noRepositories = settled && result !== null && result.repositoryCount === 0
+  // The one repository's search failed: say why rather than "No pull requests".
+  const searchError = settled && shownCount === 0 ? result?.errors[0] : undefined
+  const workspace = {
+    title: activeProject?.title ?? 'This workspace',
+    hasRepository: !noRepositories
+  }
 
   let body: ReactNode
   if (firstLoad) {
     body = <PullRequestListGhost rows={7} />
-  } else if (!hasProjects) {
+  } else if (activeProjectId === null) {
     body = (
       <PullRequestListEmptyState
         query=""
         filtered={false}
-        hasProjects={false}
+        workspace={null}
         canLoadMore={false}
         loadingMore={false}
         refreshing={false}
@@ -611,9 +626,23 @@ function PullRequestsRoute(): React.JSX.Element {
     )
   } else if (noRepositories) {
     body = (
+      <PullRequestListEmptyState
+        query=""
+        filtered={false}
+        workspace={workspace}
+        canLoadMore={false}
+        loadingMore={false}
+        refreshing={refreshing}
+        onClearQuery={() => updateListScope({ q: undefined })}
+        onClearFilters={() => updateListScope(CLEARED_PULL_REQUEST_LIST_FILTERS)}
+        onLoadMore={() => undefined}
+        onRefresh={refreshFromHost}
+      />
+    )
+  } else if (searchError !== undefined) {
+    body = (
       <PullRequestsUnavailableState
-        title="No GitHub repositories"
-        error="None of the projects in this workspace has a GitHub remote. Pull requests appear here for projects whose `upstream` or `origin` remote is on github.com."
+        error={searchError.message}
         refreshing={refreshing}
         onRetry={refreshFromHost}
       />
@@ -630,13 +659,9 @@ function PullRequestsRoute(): React.JSX.Element {
       <PullRequestListEmptyState
         query={typedQuery}
         filtered={
-          menuFiltered ||
-          state !== 'open' ||
-          involvement !== 'all' ||
-          scopedProjectId !== undefined ||
-          search.host !== undefined
+          menuFiltered || state !== 'open' || involvement !== 'all' || search.host !== undefined
         }
-        hasProjects
+        workspace={workspace}
         canLoadMore={false}
         loadingMore={false}
         refreshing={refreshing}
@@ -712,10 +737,6 @@ function PullRequestsRoute(): React.JSX.Element {
           host={search.host}
           hostOptions={HOST_OPTIONS}
           onHost={(host) => updateListScope({ host })}
-          projects={projects ?? []}
-          projectId={scopedProjectId}
-          unavailable={unavailableProjects}
-          onProject={(projectId) => updateListScope({ projectId })}
         />
         <CompactFilterMenu
           label="Filter by provider"

@@ -29,6 +29,7 @@ import {
   type PullRequestSubmitReviewResponse
 } from '@shared/contracts/pullRequestReview'
 import type { PullRequestDiffSide } from '@shared/contracts/pullRequestReviewThreads'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { ipcErrorMessage } from '@renderer/projectsStore'
 import { pullRequestReadKey, type PullRequestReadRef } from './pullRequestReadStore'
 import { usePullRequestDetailStore } from './usePullRequestDetail'
@@ -93,6 +94,39 @@ export function createPullRequestReviewStore(): PullRequestReviewStore {
 }
 
 export const usePullRequestReviewStore = createPullRequestReviewStore()
+
+/** Whether a draft or text key (see `pullRequestReadKey`) is `projectId`'s. */
+function belongsTo(key: string, projectId: string | null): boolean {
+  return projectId !== null && key.startsWith(`${JSON.stringify([projectId]).slice(0, -1)},`)
+}
+
+interface ActiveWorkspaceSource {
+  getState: () => { readonly activeProjectId: string | null }
+  subscribe: (listener: () => void) => () => void
+}
+
+/**
+ * Closes the review of the workspace left behind: when the active workspace
+ * changes, every draft and half-written text of another project is dropped.
+ * Returns the unsubscribe.
+ */
+export function dropReviewDraftsOnWorkspaceSwitch(
+  workspace: ActiveWorkspaceSource,
+  store: PullRequestReviewStore
+): () => void {
+  let active = workspace.getState().activeProjectId
+  return workspace.subscribe(() => {
+    const next = workspace.getState().activeProjectId
+    if (next === active) return
+    active = next
+    const { drafts, texts } = store.getState()
+    for (const key of [...texts.keys()]) if (!belongsTo(key, next)) texts.delete(key)
+    const kept = Object.fromEntries(Object.entries(drafts).filter(([key]) => belongsTo(key, next)))
+    store.setState({ drafts: kept })
+  })
+}
+
+dropReviewDraftsOnWorkspaceSwitch(useActiveWorkspaceStore, usePullRequestReviewStore)
 
 /** A counter, so two identical comments on one line keep apart. */
 let pendingSequence = 0

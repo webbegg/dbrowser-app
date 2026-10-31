@@ -298,14 +298,12 @@ export function narrowPullRequestsToFilters<Entry extends PullRequestListEntry>(
   entries: ReadonlyArray<Entry>,
   filters: {
     readonly state: PullRequestListState
-    readonly projectId: string | undefined
     readonly host: string | undefined
   }
 ): ReadonlyArray<Entry> {
   return entries.filter(
     (entry) =>
       (filters.state === 'all' || entry.state === filters.state) &&
-      (filters.projectId === undefined || entry.projectId === filters.projectId) &&
       (filters.host === undefined || entry.host === filters.host)
   )
 }

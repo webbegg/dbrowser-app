@@ -15,7 +15,6 @@ describe('validatePullRequestsSearch', () => {
         involvement: 'reviewing',
         state: 'closed',
         sort: 'updated',
-        projectId: 'p1',
         host: 'github.com',
         q: 'fix',
         draft: 'hide',
@@ -29,7 +28,6 @@ describe('validatePullRequestsSearch', () => {
       involvement: 'reviewing',
       state: 'closed',
       sort: 'updated',
-      projectId: 'p1',
       host: 'github.com',
       q: 'fix',
       draft: 'hide',
@@ -37,6 +35,12 @@ describe('validatePullRequestsSearch', () => {
       checks: 'failing',
       author: 'octocat',
       labels: ['bug', 'ui']
+    })
+  })
+
+  it('drops a project filter: the list is always the active workspace', () => {
+    expect(validatePullRequestsSearch({ state: 'closed', projectId: 'p1' })).toEqual({
+      state: 'closed'
     })
   })
 

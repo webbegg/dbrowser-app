@@ -63,6 +63,8 @@ function searchAnswer(nodes: unknown[], hasNextPage = false, viewer = 'bilal'): 
 
 interface Setup {
   projects?: Project[]
+  /** The active workspace (default `web`); a function reads it again on every call. */
+  active?: string | null | (() => string | null)
   remotes?: Record<string, string | null>
   credential?: GitHubCredential | null
   answer?: (query: string, variables: Record<string, unknown>) => Promise<unknown>
@@ -99,8 +101,10 @@ function setup(options: Setup = {}): {
         : { data: { viewer: { login: 'bilal' } } }
   )
   const client: GitHubGraphQlClient = { query }
+  const active = options.active === undefined ? 'web' : options.active
   const service = createPullRequestService({
     listProjects: async () => projects,
+    activeProjectId: async () => (typeof active === 'function' ? active() : active),
     credentials,
     resolver,
     client,
@@ -126,11 +130,23 @@ function setup(options: Setup = {}): {
 const OPEN: PullRequestListInput = { state: 'open' }
 
 describe('createPullRequestService', () => {
-  it('answers an empty workspace without asking for a credential', async () => {
-    const { service, credentials } = setup({ projects: [] })
+  it('answers no active workspace without asking for a credential', async () => {
+    const { service, credentials } = setup({ active: null })
     const response = await service.list(OPEN)
-    expect(response).toMatchObject({ ok: true, result: { entries: [], projectCount: 0 } })
+    expect(response).toMatchObject({
+      ok: true,
+      result: { entries: [], projectCount: 0, repositoryCount: 0 }
+    })
     expect(credentials.get).not.toHaveBeenCalled()
+  })
+
+  it('answers an active workspace that names no project like no workspace', async () => {
+    const { service, resolver } = setup({ active: 'gone' })
+    expect(await service.list(OPEN)).toMatchObject({
+      ok: true,
+      result: { entries: [], projectCount: 0, repositoryCount: 0 }
+    })
+    expect(resolver.resolve).not.toHaveBeenCalled()
   })
 
   it('asks the reader to connect GitHub when there is no credential', async () => {
@@ -140,49 +156,27 @@ describe('createPullRequestService', () => {
     expect(query).not.toHaveBeenCalled()
   })
 
-  it('reads every repository in one search and maps rows onto their projects', async () => {
+  it('reads only the active workspace repository and maps rows onto it', async () => {
     const { service, searches } = setup()
     const response = await service.list(OPEN)
-    expect(searches()).toEqual(['is:pr is:open sort:updated-desc repo:acme/web repo:acme/api'])
+    expect(searches()).toEqual(['is:pr is:open sort:updated-desc repo:acme/web'])
     if (!response.ok) throw new Error('expected rows')
     expect(response.result).toMatchObject({
       viewers: { 'github.com': 'bilal' },
       truncated: false,
-      projectCount: 2,
-      repositoryCount: 2,
+      projectCount: 1,
+      repositoryCount: 1,
       fetchedAt: new Date(NOW).toISOString(),
       errors: []
     })
     expect(
       response.result.entries.map((entry) => [entry.number, entry.projectId, entry.repository])
-    ).toEqual([
-      [2, 'api', 'acme/api'],
-      [1, 'web', 'acme/web']
-    ])
+    ).toEqual([[1, 'web', 'acme/web']])
     expect(response.result.entries[0]).toMatchObject({
       provider: 'github',
       host: 'github.com',
-      projectTitle: 'api',
+      projectTitle: 'web',
       viewerReviewRequested: false
-    })
-  })
-
-  it('lists a repository cloned twice once, under the first project', async () => {
-    const { service, searches } = setup({
-      projects: [project('one'), project('two'), project('notes')],
-      remotes: {
-        '/repo/one': 'git@github.com:acme/web.git',
-        '/repo/two': 'https://github.com/ACME/WEB',
-        '/repo/notes': null
-      },
-      answer: async (document) =>
-        document.includes('search(') ? searchAnswer([node('acme/web', 1)]) : {}
-    })
-    const response = await service.list(OPEN)
-    expect(searches()).toEqual(['is:pr is:open sort:updated-desc repo:acme/web'])
-    expect(response).toMatchObject({
-      ok: true,
-      result: { projectCount: 3, repositoryCount: 1, entries: [{ projectId: 'one' }] }
     })
   })
 
@@ -190,33 +184,31 @@ describe('createPullRequestService', () => {
     const { service, query } = setup({ remotes: {} })
     expect(await service.list(OPEN)).toMatchObject({
       ok: true,
-      result: { entries: [], projectCount: 2, repositoryCount: 0 }
+      result: { entries: [], projectCount: 1, repositoryCount: 0 }
     })
     expect(query).not.toHaveBeenCalled()
   })
 
-  it('narrows to one project', async () => {
-    const { service, searches } = setup()
-    await service.list({ state: 'open', projectId: 'api' })
-    expect(searches()).toEqual(['is:pr is:open sort:updated-desc repo:acme/api'])
+  it('follows the active workspace from one read to the next, never answering from the last one', async () => {
+    let active = 'web'
+    const { service, searches } = setup({ active: () => active })
+    await service.list(OPEN)
+    active = 'api'
+    const response = await service.list(OPEN)
+    expect(searches()).toEqual([
+      'is:pr is:open sort:updated-desc repo:acme/web',
+      'is:pr is:open sort:updated-desc repo:acme/api'
+    ])
+    expect(response).toMatchObject({
+      ok: true,
+      result: { entries: [{ projectId: 'api', repository: 'acme/api' }] }
+    })
   })
 
-  it('batches a hundred repositories per search and says when the host has more', async () => {
-    const projects = Array.from({ length: 150 }, (_, index) => project(`p${index}`))
-    const remotes = Object.fromEntries(
-      projects.map((entry, index) => [entry.workspaceRoot, `git@github.com:acme/r${index}.git`])
-    )
-    const { service, searches } = setup({
-      projects,
-      remotes,
-      answer: async (document, variables) =>
-        document.includes('search(')
-          ? searchAnswer([], String(variables.q).includes('repo:acme/r0 '))
-          : {}
-    })
-    const response = await service.list(OPEN)
-    expect(searches().map((search) => search.match(/repo:/g)?.length)).toEqual([100, 50])
-    expect(response).toMatchObject({ ok: true, result: { truncated: true, repositoryCount: 150 } })
+  it('ignores a project id the renderer still sends', async () => {
+    const { service, searches } = setup()
+    await service.list({ state: 'open', projectId: 'api' } as PullRequestListInput)
+    expect(searches()).toEqual(['is:pr is:open sort:updated-desc repo:acme/web'])
   })
 
   it('asks who the reader is before a search that names them', async () => {
@@ -224,7 +216,7 @@ describe('createPullRequestService', () => {
     await service.list({ state: 'open', involvement: 'authored', filters: { author: 'me' } })
     expect(query.mock.calls[0]?.[1]).toBe('query { viewer { login } }')
     expect(searches()).toEqual([
-      'is:pr is:open author:bilal author:"bilal" sort:updated-desc repo:acme/web repo:acme/api'
+      'is:pr is:open author:bilal author:"bilal" sort:updated-desc repo:acme/web'
     ])
   })
 
@@ -323,27 +315,18 @@ describe('createPullRequestService', () => {
     expect(offline.query).toHaveBeenCalledTimes(2)
   })
 
-  it('reports the projects of a search GitHub could not run, and keeps the others', async () => {
-    const projects = Array.from({ length: 101 }, (_, index) => project(`p${index}`))
-    const remotes = Object.fromEntries(
-      projects.map((entry, index) => [entry.workspaceRoot, `git@github.com:acme/r${index}.git`])
-    )
+  it('reports the workspace whose search GitHub could not run', async () => {
     const { service } = setup({
-      projects,
-      remotes,
-      answer: async (document, variables) => {
+      answer: async (document) => {
         if (!document.includes('search(')) return {}
-        if (String(variables.q).includes('repo:acme/r100')) {
-          throw new GitHubApiError('failed', 'Something went wrong')
-        }
-        return searchAnswer([node('acme/r0', 1)])
+        throw new GitHubApiError('failed', 'Something went wrong')
       }
     })
     const response = await service.list(OPEN)
-    if (!response.ok) throw new Error('expected rows')
-    expect(response.result.entries.map((entry) => entry.number)).toEqual([1])
+    if (!response.ok) throw new Error('expected an answer')
+    expect(response.result.entries).toEqual([])
     expect(response.result.errors).toEqual([
-      { projectId: 'p100', projectTitle: 'p100', message: 'Something went wrong' }
+      { projectId: 'web', projectTitle: 'web', message: 'Something went wrong' }
     ])
   })
 })
