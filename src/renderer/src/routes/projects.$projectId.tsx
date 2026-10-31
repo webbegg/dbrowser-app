@@ -7,7 +7,6 @@ import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { BrowserMenuItems } from '@renderer/components/browser/BrowserMenuItems'
 import { ProjectBrowser, ProjectBrowserControls } from '@renderer/components/browser/ProjectBrowser'
-import { EnvironmentMenuItem } from '@renderer/components/projectEnv/EnvironmentMenuItem'
 import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
   AlertDialog,
@@ -46,9 +45,8 @@ export const Route = createFileRoute('/projects/$projectId')({
  * forward, reload, URL bar, dev server control) in the titlebar instead of
  * the project title, with the terminal drawer at the
  * bottom (shell tabs plus the dev server output). The titlebar's menu reveals
- * the folder, opens the right panel on the environment (`.env*` files,
- * overrides and secrets), zooms the page and opens its DevTools, and removes
- * the project. It renders only for the active workspace: reaching another
+ * the folder, zooms the page and opens its DevTools, and removes the
+ * project; its environment is a page of its own, reached from the rail. It renders only for the active workspace: reaching another
  * project's page switches to it first (see `useWorkspacePageGate`).
  * Removing it ends with no active workspace; when that stops busy work, the
  * one remove dialog lists everything that stops.
@@ -175,7 +173,6 @@ function ProjectHomeRoute(): React.JSX.Element {
               <FolderOpenIcon />
               {`Reveal in ${fileManagerName}`}
             </MenuItem>
-            <EnvironmentMenuItem projectId={project.id} />
             <MenuSeparator />
             <BrowserMenuItems projectId={project.id} />
             <MenuSeparator />

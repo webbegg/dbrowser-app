@@ -22,25 +22,19 @@ afterEach(() => {
 })
 
 describe('RightPanelTabs', () => {
-  it('shows a tab per kind and the active tab content, labelled by its tab', () => {
-    const onSelectKind = vi.fn()
+  it('shows a tab per kind, none while there are no kinds, above the content', () => {
     act(() =>
       root.render(
-        <RightPanelTabs activeKind="environment" onSelectKind={onSelectKind}>
+        <RightPanelTabs activeKind={null} onSelectKind={vi.fn()}>
           <p>content</p>
         </RightPanelTabs>
       )
     )
-    const tabs = [...container.querySelectorAll<HTMLElement>('[role="tab"]')]
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['Environment'])
-    expect(tabs).toHaveLength(RIGHT_PANEL_KINDS.length)
-    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
-
-    const content = container.querySelector<HTMLElement>('[role="tabpanel"]')
-    expect(content?.textContent).toBe('content')
-    expect(content?.getAttribute('aria-labelledby')).toBe(tabs[0]?.id)
-    // Selecting the tab already shown asks for nothing.
-    act(() => tabs[0]?.click())
-    expect(onSelectKind).not.toHaveBeenCalled()
+    expect(RIGHT_PANEL_KINDS).toEqual([])
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0)
+    expect(container.querySelector('[data-right-panel-tab-list]')).not.toBeNull()
+    expect(container.querySelector('[data-right-panel-surface-content]')?.textContent).toBe(
+      'content'
+    )
   })
 })

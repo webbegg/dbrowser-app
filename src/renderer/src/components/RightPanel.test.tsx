@@ -17,14 +17,6 @@ vi.mock('@tanstack/react-router', () => ({
     select(routerMocks.params)
 }))
 
-// The section reads the project's environment through the bridge; the panel
-// only decides which project it shows.
-vi.mock('./projectEnv/EnvironmentSection', () => ({
-  EnvironmentSection: ({ projectId }: { projectId: string }) => (
-    <div data-testid="environment-section">{projectId}</div>
-  )
-}))
-
 let root: Root
 let container: HTMLDivElement
 
@@ -53,29 +45,27 @@ function panel(): HTMLElement | null {
 
 describe('RightPanel', () => {
   it('shows nothing while the project has its panel closed', () => {
-    useRightPanelStore.getState().open('project-2', 'environment')
+    useRightPanelStore.getState().toggle('project-2')
     act(() => root.render(<RightPanel />))
     expect(panel()).toBeNull()
   })
 
-  it("shows the current project's environment on the Environment tab", () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
+  it('opens as an empty shell: no tabs and no Environment', () => {
+    useRightPanelStore.getState().toggle('project-1')
     act(() => root.render(<RightPanel />))
-    const tab = container.querySelector<HTMLElement>('[role="tab"]')
-    expect(tab?.textContent).toBe('Environment')
-    expect(tab?.getAttribute('aria-selected')).toBe('true')
-    expect(container.querySelector('[data-testid="environment-section"]')?.textContent).toBe(
-      'project-1'
-    )
+    expect(panel()).not.toBeNull()
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0)
+    expect(container.querySelector('[data-right-panel-surface-content]')?.textContent).toBe('')
+    expect(container.textContent).not.toContain('Environment')
   })
 
   it('has no panel off a project page or for a project that is not in the list', () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
+    useRightPanelStore.getState().toggle('project-1')
     routerMocks.params = {}
     act(() => root.render(<RightPanel />))
     expect(panel()).toBeNull()
 
-    useRightPanelStore.getState().open('project-9', 'environment')
+    useRightPanelStore.getState().toggle('project-9')
     routerMocks.params = { projectId: 'project-9' }
     act(() => root.render(<RightPanel key="missing" />))
     expect(panel()).toBeNull()
@@ -98,7 +88,7 @@ describe('RightPanelToggle', () => {
     act(() => toggleButton().click())
     expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
       isOpen: true,
-      activeKind: 'environment'
+      activeKind: null
     })
     expect(toggleButton().getAttribute('aria-pressed')).toBe('true')
 

@@ -10,23 +10,29 @@
  * titlebar toggle hides the panel.
  */
 import { Tabs } from '@base-ui/react/tabs'
-import { KeyRoundIcon, type LucideIcon } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { RIGHT_PANEL_KINDS, type RightPanelKind } from '@renderer/rightPanelStore'
 
-const RIGHT_PANEL_TABS: Record<RightPanelKind, { title: string; Icon: LucideIcon }> = {
-  environment: { title: 'Environment', Icon: KeyRoundIcon }
+interface RightPanelTab {
+  readonly title: string
+  readonly Icon: LucideIcon
 }
+
+const RIGHT_PANEL_TABS: Record<RightPanelKind, RightPanelTab> = {}
+
+const SURFACE_CLASS = 'flex min-h-0 flex-1 flex-col outline-none'
 
 export function RightPanelTabs({
   activeKind,
   onSelectKind,
   children
 }: {
-  activeKind: RightPanelKind
+  /** `null` shows no tab: the panel is an empty shell while there are no kinds. */
+  activeKind: RightPanelKind | null
   onSelectKind: (kind: RightPanelKind) => void
   /** The active tab's content. */
   children: ReactNode
@@ -34,7 +40,9 @@ export function RightPanelTabs({
   return (
     <Tabs.Root
       value={activeKind}
-      onValueChange={(value: RightPanelKind) => onSelectKind(value)}
+      onValueChange={(value: RightPanelKind | null) => {
+        if (value !== null) onSelectKind(value)
+      }}
       className="flex min-h-0 flex-1 flex-col"
     >
       <div
@@ -50,7 +58,8 @@ export function RightPanelTabs({
           data-right-panel-tab-list
         >
           {RIGHT_PANEL_KINDS.map((kind) => {
-            const { title, Icon } = RIGHT_PANEL_TABS[kind]
+            // Annotated: while there are no kinds the lookup is typed `never`.
+            const { title, Icon }: RightPanelTab = RIGHT_PANEL_TABS[kind]
             return (
               <Tabs.Tab
                 key={kind}
@@ -69,13 +78,15 @@ export function RightPanelTabs({
           })}
         </Tabs.List>
       </div>
-      <Tabs.Panel
-        value={activeKind}
-        className="flex min-h-0 flex-1 flex-col outline-none"
-        data-right-panel-surface-content
-      >
-        {children}
-      </Tabs.Panel>
+      {activeKind === null ? (
+        <div className={SURFACE_CLASS} data-right-panel-surface-content>
+          {children}
+        </div>
+      ) : (
+        <Tabs.Panel value={activeKind} className={SURFACE_CLASS} data-right-panel-surface-content>
+          {children}
+        </Tabs.Panel>
+      )}
     </Tabs.Root>
   )
 }

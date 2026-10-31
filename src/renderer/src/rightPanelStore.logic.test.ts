@@ -5,8 +5,8 @@ import {
   decodePersistedRightPanel,
   DEFAULT_RIGHT_PANEL_KIND,
   forgetRightPanelProject,
-  openRightPanel,
   projectRightPanel,
+  RIGHT_PANEL_KINDS,
   rightPanelProjectId,
   toggleRightPanel,
   type RightPanelByProject
@@ -15,45 +15,24 @@ import {
 const NONE: RightPanelByProject = {}
 
 describe('projectRightPanel', () => {
-  it('starts closed on the default tab for a project never opened', () => {
-    expect(projectRightPanel(NONE, 'project-1')).toEqual({
-      isOpen: false,
-      activeKind: DEFAULT_RIGHT_PANEL_KIND
-    })
-    expect(DEFAULT_RIGHT_PANEL_KIND).toBe('environment')
-  })
-})
-
-describe('openRightPanel', () => {
-  it('opens one project on the given tab without touching the others', () => {
-    const before: RightPanelByProject = {
-      'project-2': { isOpen: true, activeKind: 'environment' }
-    }
-    const after = openRightPanel(before, 'project-1', 'environment')
-    expect(after).toEqual({
-      'project-1': { isOpen: true, activeKind: 'environment' },
-      'project-2': { isOpen: true, activeKind: 'environment' }
-    })
-    expect(before['project-1']).toBeUndefined()
-  })
-
-  it('returns the same map when the project already shows that tab', () => {
-    const before: RightPanelByProject = { 'project-1': { isOpen: true, activeKind: 'environment' } }
-    expect(openRightPanel(before, 'project-1', 'environment')).toBe(before)
+  it('starts closed with no tab: the panel has no kinds yet', () => {
+    expect(RIGHT_PANEL_KINDS).toEqual([])
+    expect(DEFAULT_RIGHT_PANEL_KIND).toBeNull()
+    expect(projectRightPanel(NONE, 'project-1')).toEqual({ isOpen: false, activeKind: null })
   })
 })
 
 describe('closeRightPanel', () => {
   it('hides the panel and keeps its tab for the next open', () => {
-    const before: RightPanelByProject = { 'project-1': { isOpen: true, activeKind: 'environment' } }
+    const before: RightPanelByProject = { 'project-1': { isOpen: true, activeKind: null } }
     expect(closeRightPanel(before, 'project-1')).toEqual({
-      'project-1': { isOpen: false, activeKind: 'environment' }
+      'project-1': { isOpen: false, activeKind: null }
     })
   })
 
   it('is a no-op for a closed or unknown project', () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: false, activeKind: 'environment' }
+      'project-1': { isOpen: false, activeKind: null }
     }
     expect(closeRightPanel(before, 'project-1')).toBe(before)
     expect(closeRightPanel(before, 'project-2')).toBe(before)
@@ -61,20 +40,20 @@ describe('closeRightPanel', () => {
 })
 
 describe('toggleRightPanel', () => {
-  it('opens a project on its last tab, defaulting to the first kind', () => {
+  it('opens a project on its last tab, with no tab while there are no kinds', () => {
     expect(toggleRightPanel(NONE, 'project-1')).toEqual({
-      'project-1': { isOpen: true, activeKind: 'environment' }
+      'project-1': { isOpen: true, activeKind: null }
     })
   })
 
   it('closes an open project and leaves the others as they are', () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: true, activeKind: 'environment' },
-      'project-2': { isOpen: true, activeKind: 'environment' }
+      'project-1': { isOpen: true, activeKind: null },
+      'project-2': { isOpen: true, activeKind: null }
     }
     expect(toggleRightPanel(before, 'project-1')).toEqual({
-      'project-1': { isOpen: false, activeKind: 'environment' },
-      'project-2': { isOpen: true, activeKind: 'environment' }
+      'project-1': { isOpen: false, activeKind: null },
+      'project-2': { isOpen: true, activeKind: null }
     })
   })
 })
@@ -82,11 +61,11 @@ describe('toggleRightPanel', () => {
 describe('forgetRightPanelProject', () => {
   it("drops a removed project's state", () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: true, activeKind: 'environment' },
-      'project-2': { isOpen: false, activeKind: 'environment' }
+      'project-1': { isOpen: true, activeKind: null },
+      'project-2': { isOpen: false, activeKind: null }
     }
     expect(forgetRightPanelProject(before, 'project-1')).toEqual({
-      'project-2': { isOpen: false, activeKind: 'environment' }
+      'project-2': { isOpen: false, activeKind: null }
     })
   })
 
@@ -99,23 +78,23 @@ describe('decodePersistedRightPanel', () => {
   it('keeps well-formed project entries', () => {
     expect(
       decodePersistedRightPanel({
-        byProjectId: { 'project-1': { isOpen: true, activeKind: 'environment' } }
+        byProjectId: { 'project-1': { isOpen: true, activeKind: null } }
       })
-    ).toEqual({ 'project-1': { isOpen: true, activeKind: 'environment' } })
+    ).toEqual({ 'project-1': { isOpen: true, activeKind: null } })
   })
 
-  it('drops unknown fields and falls back to the default tab for an unknown kind', () => {
+  it('drops unknown fields and reads a removed kind (Environment included) as no tab', () => {
     expect(
       decodePersistedRightPanel({
         byProjectId: {
-          'project-1': { isOpen: true, activeKind: 'preview', width: 300 },
-          'project-2': { isOpen: 'yes', activeKind: 'environment' }
+          'project-1': { isOpen: true, activeKind: 'environment', width: 300 },
+          'project-2': { isOpen: 'yes', activeKind: 'preview' }
         },
         extra: true
       })
     ).toEqual({
-      'project-1': { isOpen: true, activeKind: 'environment' },
-      'project-2': { isOpen: false, activeKind: 'environment' }
+      'project-1': { isOpen: true, activeKind: null },
+      'project-2': { isOpen: false, activeKind: null }
     })
   })
 
