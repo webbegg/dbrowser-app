@@ -11,6 +11,7 @@ import { useLocation, useNavigate, type UseNavigateResult } from '@tanstack/reac
 import {
   GitPullRequestArrowIcon,
   GlobeIcon,
+  KeyRoundIcon,
   LayoutGridIcon,
   SettingsIcon,
   type LucideIcon
@@ -49,6 +50,12 @@ const WORKSPACE_RAIL_DESTINATIONS: readonly WorkspaceRailDestination[] = [
     icon: GitPullRequestArrowIcon,
     isCurrent: (pathname) => pathname === '/pull-requests',
     open: (navigate) => navigate({ to: '/pull-requests' })
+  },
+  {
+    label: 'Environment',
+    icon: KeyRoundIcon,
+    isCurrent: (pathname) => pathname === '/environment',
+    open: (navigate) => navigate({ to: '/environment' })
   }
 ]
 

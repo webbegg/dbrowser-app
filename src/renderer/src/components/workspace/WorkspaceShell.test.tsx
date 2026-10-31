@@ -158,12 +158,13 @@ describe('WorkspaceShell', () => {
     expect(button('Open api').disabled).toBe(false)
   })
 
-  it('disables Browser and Pull requests with no active workspace, never Settings', () => {
+  it('disables Browser, Pull requests and Environment with no active workspace, never Settings', () => {
     renderShell(null, '/settings')
 
     expect(launcher()).toBeNull()
     expect(button('Browser').disabled).toBe(true)
     expect(button('Pull requests').disabled).toBe(true)
+    expect(button('Environment').disabled).toBe(true)
     expect(button('Settings').disabled).toBe(false)
     act(() => button('Settings').click())
     expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/settings' })
@@ -178,6 +179,17 @@ describe('WorkspaceShell', () => {
       [{ to: '/projects/$projectId', params: { projectId: 'web' } }],
       [{ to: '/pull-requests' }]
     ])
+  })
+
+  it('opens the Environment page from the rail and marks it current there', () => {
+    renderShell('web', '/settings')
+    expect(button('Environment').getAttribute('aria-current')).toBeNull()
+    act(() => button('Environment').click())
+    expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/environment' })
+
+    renderShell('web', '/environment')
+    expect(button('Environment').getAttribute('aria-current')).toBe('page')
+    expect(button('Pull requests').getAttribute('aria-current')).toBeNull()
   })
 
   it('lists workspaces by recency and filters them by title or folder', async () => {
