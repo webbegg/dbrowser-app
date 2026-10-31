@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { McpActiveWorkspace } from './automationToolInputs'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore, type McpConfigStore } from './mcpConfigStore'
 import { createMcpHttpServer, type McpHttpServer } from './mcpHttpServer'
 import { registerPreviewTools, type McpGuestStatus } from './previewTools'
@@ -16,7 +17,7 @@ let filePath: string
 let server: McpHttpServer | null = null
 const clients: Client[] = []
 let guests: McpGuestStatus[]
-let activeProjectId: string | null
+let activeWorkspace: McpActiveWorkspace | null
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'dbrowser-mcp-server-'))
@@ -25,7 +26,7 @@ beforeEach(async () => {
     { projectId: 'project-1', url: 'http://localhost:5173/', title: 'App' },
     { projectId: 'project-2', url: 'http://localhost:3000/docs', title: 'Docs' }
   ]
-  activeProjectId = 'project-2'
+  activeWorkspace = { projectId: 'project-2', title: 'docs' }
 })
 
 afterEach(async () => {
@@ -45,7 +46,7 @@ function setup(
     registerTools: (mcp) =>
       registerPreviewTools(mcp, {
         guests: () => guests,
-        activeProjectId: () => activeProjectId
+        activeWorkspace: async () => activeWorkspace
       }),
     warn: options.warn ?? vi.fn()
   })
@@ -223,21 +224,21 @@ describe('createMcpHttpServer', () => {
 
     const one = await client.callTool({
       name: 'preview_status',
-      arguments: { projectId: 'project-1' }
+      arguments: { projectId: 'project-2' }
     })
     expect(one.structuredContent).toEqual({
       activeProjectId: 'project-2',
       projects: [
-        { projectId: 'project-1', url: 'http://localhost:5173/', title: 'App', active: false }
+        { projectId: 'project-2', url: 'http://localhost:3000/docs', title: 'Docs', active: true }
       ]
     })
 
-    const unknown = await client.callTool({
+    const other = await client.callTool({
       name: 'preview_status',
-      arguments: { projectId: 'project-9' }
+      arguments: { projectId: 'project-1' }
     })
-    expect(unknown.isError).toBe(true)
-    expect(textOf(unknown)).toContain('project-9')
+    expect(other.isError).toBe(true)
+    expect(textOf(other)).toContain('"project-1" is not the active workspace')
   })
 
   it('reads the guests and the active project at call time', async () => {
@@ -246,7 +247,7 @@ describe('createMcpHttpServer', () => {
     const { url, token } = mcp.connection() ?? { url: '', token: '' }
     const client = await connectClient(url, token)
     guests = []
-    activeProjectId = null
+    activeWorkspace = null
     const result = await client.callTool({ name: 'preview_status', arguments: {} })
     expect(result.structuredContent).toEqual({ activeProjectId: null, projects: [] })
   })

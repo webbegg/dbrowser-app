@@ -121,7 +121,7 @@ async function run(): Promise<void> {
   // The server, as `src/main/index.ts` wires it, with its file in a temp dir.
   const directory = await mkdtemp(join(tmpdir(), 'dbrowser-mcp-smoke-'))
   const filePath = join(directory, MCP_CONFIG_FILE_NAME)
-  const activeProjectId: string | null = PROJECT_ID
+  const activeWorkspace = { projectId: PROJECT_ID, title: 'Smoke' }
   const createServerUnderTest = (): McpHttpServer =>
     createMcpHttpServer({
       config: createMcpConfigStore({ filePath }),
@@ -129,7 +129,7 @@ async function run(): Promise<void> {
       registerTools: (mcp) =>
         registerPreviewTools(mcp, {
           guests: () => preview.openGuests(),
-          activeProjectId: () => activeProjectId
+          activeWorkspace: async () => activeWorkspace
         })
     })
   let mcpServer = createServerUnderTest()
@@ -180,7 +180,7 @@ async function run(): Promise<void> {
       name: 'preview_status',
       arguments: { projectId: 'missing' }
     })
-    check('unknown project is a tool error', unknown.isError === true)
+    check('another project is refused', unknown.isError === true)
     check('debugger never attached', !guest.debugger.isAttached())
     await client.close()
 

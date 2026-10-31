@@ -32,7 +32,7 @@ import { pickFolder, resolvePickFolderDefaultPath } from './electron/pickFolder'
 import { registerIpcHandlers } from './ipc/registerIpcHandlers'
 import { createAppSenders, createTrustedIpc } from './ipc/trustedIpc'
 import { MCP_CONFIG_FILE_NAME, createMcpConfigStore } from './mcp/mcpConfigStore'
-import { DEFAULT_ACTION_TIMEOUT_MS } from './mcp/automationToolInputs'
+import { DEFAULT_ACTION_TIMEOUT_MS, type McpActiveWorkspace } from './mcp/automationToolInputs'
 import { registerAutomationTools } from './mcp/automationTools'
 import { registerCaptureTools } from './mcp/captureTools'
 import { registerPickTools } from './mcp/pickTools'
@@ -225,25 +225,24 @@ const automationSessions = createAutomationSessions({
 
 // dbrowser's MCP server for coding agents (`http://127.0.0.1:<port>/mcp`,
 // bearer token), started once the app is ready. Its port and token persist
-// in userData; tools reach the projects' open browsers and default to the
-// active workspace (kept in step below, once the services exist).
-let activeProjectId: string | null = null
+// in userData; tools act only on the active workspace (`mcpActiveWorkspace`,
+// below, once the services exist), read from its service on every call.
 const mcpServer = createMcpHttpServer({
   config: createMcpConfigStore({ filePath: join(app.getPath('userData'), MCP_CONFIG_FILE_NAME) }),
   serverInfo: { name: 'dbrowser', version: app.getVersion() },
   registerTools: (server) => {
     registerPreviewTools(server, {
       guests: () => previewService.openGuests(),
-      activeProjectId: () => activeProjectId
+      activeWorkspace: mcpActiveWorkspace
     })
     registerAutomationTools(server, {
       openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
-      activeProjectId: () => activeProjectId,
+      activeWorkspace: mcpActiveWorkspace,
       sessions: automationSessions
     })
     registerCaptureTools(server, {
       openProjectIds: () => previewService.openGuests().map((guest) => guest.projectId),
-      activeProjectId: () => activeProjectId,
+      activeWorkspace: mcpActiveWorkspace,
       sessions: automationSessions,
       projectRoot: async (projectId) =>
         (await projectService.getProject(projectId))?.workspaceRoot ?? null,
@@ -251,7 +250,7 @@ const mcpServer = createMcpHttpServer({
     })
     registerPickTools(server, {
       latest: (projectId) => elementPicks.latest(projectId),
-      activeProjectId: () => activeProjectId
+      activeWorkspace: mcpActiveWorkspace
     })
   }
 })
@@ -428,9 +427,13 @@ const activeWorkspace = createActiveWorkspaceService({
     terminals: (projectId) => terminalService.closeProject(projectId)
   }
 })
-activeWorkspace.subscribe((projectId) => {
-  activeProjectId = projectId
-})
+// The active workspace as the MCP tools name it in their refusals.
+async function mcpActiveWorkspace(): Promise<McpActiveWorkspace | null> {
+  const projectId = await activeWorkspace.get()
+  if (projectId === null) return null
+  const project = await projectService.getProject(projectId)
+  return { projectId, title: project?.title ?? projectId }
+}
 
 const providerRegistry = createProviderRegistry({
   ready: shellEnvironmentReady,
@@ -532,9 +535,6 @@ app.whenReady().then(async () => {
   // background matches the renderer's first paint.
   const settings = await settingsStore.load()
   nativeTheme.themeSource = settings.appearanceMode
-
-  // Restores the last workspace (nothing starts) so the MCP tools default to it.
-  activeProjectId = await activeWorkspace.get()
 
   registerIpcHandlers({
     ipc: trustedIpc,

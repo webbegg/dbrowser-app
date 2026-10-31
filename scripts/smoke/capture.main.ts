@@ -58,6 +58,7 @@ import { createWebviewSecurity, previewPartitionFor } from '../../src/main/previ
 import { saveClipboard } from './clipboardSnapshot'
 
 const PROJECT_ID = 'smoke-project'
+const ACTIVE_WORKSPACE = { projectId: PROJECT_ID, title: 'Smoke' }
 const PARTITION = previewPartitionFor(PROJECT_ID)
 
 let failures = 0
@@ -163,12 +164,16 @@ async function run(): Promise<void> {
       const openProjectIds = (): string[] => preview.openGuests().map((guest) => guest.projectId)
       registerPreviewTools(mcp, {
         guests: () => preview.openGuests(),
-        activeProjectId: () => PROJECT_ID
+        activeWorkspace: async () => ACTIVE_WORKSPACE
       })
-      registerAutomationTools(mcp, { openProjectIds, activeProjectId: () => PROJECT_ID, sessions })
+      registerAutomationTools(mcp, {
+        openProjectIds,
+        activeWorkspace: async () => ACTIVE_WORKSPACE,
+        sessions
+      })
       registerCaptureTools(mcp, {
         openProjectIds,
-        activeProjectId: () => PROJECT_ID,
+        activeWorkspace: async () => ACTIVE_WORKSPACE,
         sessions,
         projectRoot: async (projectId) => (projectId === PROJECT_ID ? projectRoot : null),
         consoles
