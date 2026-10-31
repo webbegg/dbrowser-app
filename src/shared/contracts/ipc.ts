@@ -101,6 +101,8 @@ export const IPC_CHANNELS = {
   activeWorkspacePreview: 'desktop:active-workspace-preview',
   activeWorkspaceSwitch: 'desktop:active-workspace-switch',
   activeWorkspaceChanged: 'desktop:active-workspace-changed',
+  activeWorkspaceReviewReport: 'desktop:active-workspace-review-report',
+  activeWorkspaceReviewClosed: 'desktop:active-workspace-review-closed',
   startProjectClone: 'desktop:start-project-clone',
   cancelProjectClone: 'desktop:cancel-project-clone',
   retryProjectClone: 'desktop:retry-project-clone',
@@ -243,6 +245,13 @@ export interface DesktopBridge {
   switchWorkspace: (projectId: string | null) => Promise<WorkspaceSwitchResult>
   /** Pushed after every active workspace change; malformed pushes are dropped. */
   onActiveWorkspaceChange: (listener: (snapshot: ActiveWorkspaceSnapshot) => void) => () => void
+  /**
+   * Tells main the workspace whose pull request review this window holds
+   * unsent (`null` for none), so a switch lists the review as closing.
+   */
+  reportWorkspaceReview: (projectId: string | null) => void
+  /** Pushed when a switch closes a workspace's review; malformed pushes are dropped. */
+  onWorkspaceReviewClosed: (listener: (projectId: string) => void) => () => void
   /**
    * Validates a Git URL and its destination (`<parentPath>/<repo>`, which must
    * not exist or be an empty directory) and starts cloning in the background;

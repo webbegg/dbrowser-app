@@ -4,7 +4,9 @@
  * comments, the comment being written, a summary, and the one request that
  * sends them all with a verdict. Nothing reaches GitHub until then, so a
  * draft lives only in this window's memory, per pull request (never saved),
- * and outlives a switch between the detail's tabs.
+ * and outlives a switch between the detail's tabs. Main is told which
+ * workspace holds an unsent review, and a workspace switch closes it
+ * (`connectPullRequestReview`).
  *
  * Pending comments are written against one head: when the diff on screen
  * moves to a new head their lines may no longer mean the same code, so they
@@ -29,9 +31,13 @@ import {
   type PullRequestSubmitReviewResponse
 } from '@shared/contracts/pullRequestReview'
 import type { PullRequestDiffSide } from '@shared/contracts/pullRequestReviewThreads'
-import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { ipcErrorMessage } from '@renderer/projectsStore'
-import { pullRequestReadKey, type PullRequestReadRef } from './pullRequestReadStore'
+import {
+  isPullRequestReadKeyOf,
+  pullRequestReadKey,
+  pullRequestReadKeyProject,
+  type PullRequestReadRef
+} from './pullRequestReadStore'
 import { usePullRequestDetailStore } from './usePullRequestDetail'
 import {
   REVIEW_THREADS_READ_ONLY_MESSAGE,
@@ -95,38 +101,70 @@ export function createPullRequestReviewStore(): PullRequestReviewStore {
 
 export const usePullRequestReviewStore = createPullRequestReviewStore()
 
-/** Whether a draft or text key (see `pullRequestReadKey`) is `projectId`'s. */
-function belongsTo(key: string, projectId: string | null): boolean {
-  return projectId !== null && key.startsWith(`${JSON.stringify([projectId]).slice(0, -1)},`)
+type ReviewWorkspaceBridge = Pick<
+  DesktopBridge,
+  'reportWorkspaceReview' | 'onWorkspaceReviewClosed'
+>
+
+/** Whether a draft holds something not sent yet: pending comments, a summary or an open box. */
+function isUnsent(draft: ReviewDraft): boolean {
+  return draft.comments.length > 0 || draft.body.trim().length > 0 || draft.composer !== null
 }
 
-interface ActiveWorkspaceSource {
-  getState: () => { readonly activeProjectId: string | null }
-  subscribe: (listener: () => void) => () => void
+/** The workspace with an unsent draft; null for none. */
+function unsentWorkspace(drafts: Readonly<Record<string, ReviewDraft>>): string | null {
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (isUnsent(draft)) return pullRequestReadKeyProject(key)
+  }
+  return null
 }
 
 /**
- * Closes the review of the workspace left behind: when the active workspace
- * changes, every draft and half-written text of another project is dropped.
- * Returns the unsubscribe.
+ * Connects the review drafts to main, which owns the switch: every change of
+ * the workspace with an unsent review is reported (so a switch lists the
+ * review as closing), and a review main closes (its `prReview` teardown) has
+ * every draft and half-written text of that workspace dropped. Returns the
+ * disconnect.
  */
-export function dropReviewDraftsOnWorkspaceSwitch(
-  workspace: ActiveWorkspaceSource,
-  store: PullRequestReviewStore
+export function connectPullRequestReview(
+  store: PullRequestReviewStore,
+  bridge: ReviewWorkspaceBridge
 ): () => void {
-  let active = workspace.getState().activeProjectId
-  return workspace.subscribe(() => {
-    const next = workspace.getState().activeProjectId
-    if (next === active) return
-    active = next
+  let reported = unsentWorkspace(store.getState().drafts)
+  bridge.reportWorkspaceReview(reported)
+  const unsubscribeStore = store.subscribe((state) => {
+    const next = unsentWorkspace(state.drafts)
+    if (next === reported) return
+    reported = next
+    bridge.reportWorkspaceReview(next)
+  })
+  const unsubscribeClosed = bridge.onWorkspaceReviewClosed((projectId) => {
     const { drafts, texts } = store.getState()
-    for (const key of [...texts.keys()]) if (!belongsTo(key, next)) texts.delete(key)
-    const kept = Object.fromEntries(Object.entries(drafts).filter(([key]) => belongsTo(key, next)))
+    for (const key of [...texts.keys()]) {
+      if (isPullRequestReadKeyOf(key, projectId)) texts.delete(key)
+    }
+    const kept = Object.fromEntries(
+      Object.entries(drafts).filter(([key]) => !isPullRequestReadKeyOf(key, projectId))
+    )
     store.setState({ drafts: kept })
   })
+  return () => {
+    unsubscribeStore()
+    unsubscribeClosed()
+  }
 }
 
-dropReviewDraftsOnWorkspaceSwitch(useActiveWorkspaceStore, usePullRequestReviewStore)
+/** Connects this window's review drafts to main while mounted (the app root). */
+export function usePullRequestReviewConnection(): void {
+  useEffect(() => {
+    const bridge = readWindowBridge()
+    if (!bridge?.reportWorkspaceReview || !bridge.onWorkspaceReviewClosed) return undefined
+    return connectPullRequestReview(usePullRequestReviewStore, {
+      reportWorkspaceReview: bridge.reportWorkspaceReview,
+      onWorkspaceReviewClosed: bridge.onWorkspaceReviewClosed
+    })
+  }, [])
+}
 
 /** A counter, so two identical comments on one line keep apart. */
 let pendingSequence = 0
@@ -135,7 +173,10 @@ function nextPendingId(): string {
   return `pending-review-comment-${pendingSequence}`
 }
 
-type ReviewBridge = Pick<DesktopBridge, 'submitPullRequestReview'>
+type ReviewBridge = Pick<
+  DesktopBridge,
+  'submitPullRequestReview' | 'reportWorkspaceReview' | 'onWorkspaceReviewClosed'
+>
 export type ReviewSend = (
   input: PullRequestSubmitReviewInput
 ) => Promise<PullRequestSubmitReviewResponse>

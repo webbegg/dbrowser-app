@@ -4,10 +4,11 @@
  * command palette wraps the workspace shell (the icon rail, the launcher and
  * the routed page). The toast provider is mounted once, around everything,
  * with the clone toasts (Git URL clones keep reporting while the palette is
- * closed). The browser host
- * sits beside the routed page so the active workspace's embedded browser
- * survives route changes. Opening another project switches the active
- * workspace, and the switch dialog asks before stopping busy work. The
+ * closed). The browser host sits beside the routed page so the active
+ * workspace's embedded browser survives route changes. Opening another
+ * project switches the active workspace, and the switch dialog asks before
+ * stopping busy work; the pull request review drafts are connected to main
+ * here, so a switch lists and closes the old workspace's review. The
  * first-run gate holds everything back until settings load; `/welcome`
  * renders outside the shell.
  */
@@ -25,6 +26,7 @@ import { RightPanel } from '@renderer/components/RightPanel'
 import { ToastProvider } from '@renderer/components/ui/toast'
 import { SwitchWorkspaceDialog } from '@renderer/components/workspace/SwitchWorkspaceDialog'
 import { WorkspaceShell } from '@renderer/components/workspace/WorkspaceShell'
+import { usePullRequestReviewConnection } from '@renderer/hooks/usePullRequestReview'
 import { WELCOME_PATH } from '@renderer/onboarding/firstRun.logic'
 
 export const Route = createRootRoute({
@@ -34,6 +36,7 @@ export const Route = createRootRoute({
 function RootRouteView(): React.JSX.Element {
   const isWelcome = useLocation({ select: (location) => location.pathname === WELCOME_PATH })
   useReopenActiveWorkspace()
+  usePullRequestReviewConnection()
   return (
     <ToastProvider>
       <ProjectCloneToastCoordinator />

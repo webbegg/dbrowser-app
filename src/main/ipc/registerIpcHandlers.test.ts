@@ -38,6 +38,7 @@ import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
+import { createWorkspaceReviews, type WorkspaceReviews } from '../workspace/workspaceReviews'
 import { registerIpcHandlers, type IpcHandlerDependencies } from './registerIpcHandlers'
 import { createTrustedIpc } from './trustedIpc'
 
@@ -90,6 +91,7 @@ let localServers: IpcHandlerDependencies['localServers']
 let mcp: IpcHandlerDependencies['mcp']
 let workspace: IpcHandlerDependencies['workspace']
 let workspaceListeners: Array<(projectId: string | null) => void>
+let workspaceReviews: WorkspaceReviews
 let copyPreviewScreenshot: ReturnType<typeof vi.fn<IpcHandlerDependencies['copyPreviewScreenshot']>>
 let previewPick: {
   start: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['start']>>
@@ -329,6 +331,7 @@ beforeEach(() => {
       return () => undefined
     }
   }
+  workspaceReviews = createWorkspaceReviews()
   copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
   previewPick = { start: vi.fn(async () => undefined), cancel: vi.fn(() => true) }
   // The sender check is `trustedIpc`'s (tested there); these tests call the handlers directly.
@@ -346,6 +349,7 @@ beforeEach(() => {
   deps = {
     ipc,
     workspace,
+    workspaceReviews,
     copyPreviewScreenshot,
     previewPick,
     mcp,
@@ -410,6 +414,12 @@ function invokeFrom(sender: unknown, channel: string, ...args: unknown[]): Promi
   const handler = electron.handlers.get(channel)
   if (!handler) throw new Error(`No handler for ${channel}`)
   return Promise.resolve().then(() => handler({ sender }, ...args))
+}
+
+function sendFrom(sender: unknown, channel: string, ...args: unknown[]): void {
+  const listener = electron.listeners.get(channel)
+  if (!listener) throw new Error(`No listener for ${channel}`)
+  listener({ sender }, ...args)
 }
 
 const LOCAL_SERVERS: LocalServersSnapshot = {
@@ -1183,6 +1193,47 @@ describe('registerIpcHandlers', () => {
     for (const listener of workspaceListeners) listener('project-2')
     expect(send).toHaveBeenCalledWith(IPC_CHANNELS.activeWorkspaceChanged, {
       activeProjectId: 'project-2'
+    })
+  })
+
+  it('takes the decoded review each window holds open, until the window goes', () => {
+    const first = fakeSender(3)
+    const second = fakeSender(4)
+    sendFrom(first, IPC_CHANNELS.activeWorkspaceReviewReport, { projectId: 'project-1' })
+    expect(workspaceReviews.isOpen('project-1')).toBe(true)
+
+    for (const input of [{ projectId: 7 }, { projectId: '' }, 'project-2', null]) {
+      sendFrom(second, IPC_CHANNELS.activeWorkspaceReviewReport, input)
+    }
+    expect(workspaceReviews.isOpen('project-2')).toBe(false)
+
+    sendFrom(first, IPC_CHANNELS.activeWorkspaceReviewReport, { projectId: null })
+    expect(workspaceReviews.isOpen('project-1')).toBe(false)
+
+    sendFrom(first, IPC_CHANNELS.activeWorkspaceReviewReport, { projectId: 'project-1' })
+    first.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    expect(workspaceReviews.isOpen('project-1')).toBe(true)
+    first.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(workspaceReviews.isOpen('project-1')).toBe(false)
+
+    sendFrom(second, IPC_CHANNELS.activeWorkspaceReviewReport, { projectId: 'project-2' })
+    sendFrom(second, IPC_CHANNELS.activeWorkspaceReviewReport, { projectId: 'project-2' })
+    const watchers = second.listenerCount()
+    sendFrom(second, IPC_CHANNELS.activeWorkspaceReviewReport, { projectId: 'project-2' })
+    expect(second.listenerCount()).toBe(watchers)
+    second.emit('destroyed')
+    expect(workspaceReviews.isOpen('project-2')).toBe(false)
+  })
+
+  it('pushes every closed review to every window', () => {
+    const send = vi.fn()
+    electron.windows = [
+      { isDestroyed: () => false, webContents: { send } },
+      { isDestroyed: () => true, webContents: { send: vi.fn() } }
+    ]
+    workspaceReviews.close('project-1')
+    expect(send).toHaveBeenCalledWith(IPC_CHANNELS.activeWorkspaceReviewClosed, {
+      projectId: 'project-1'
     })
   })
 

@@ -53,6 +53,19 @@ export interface WorkspaceTargetInput {
   readonly projectId: string | null
 }
 
+/**
+ * The workspace whose pull request review a window holds unsent (pending
+ * comments, a summary or an open comment box); `null` for none.
+ */
+export interface WorkspaceReviewReport {
+  readonly projectId: string | null
+}
+
+/** A workspace whose review main closed: every window drops it. */
+export interface WorkspaceReviewClosed {
+  readonly projectId: string
+}
+
 /** Project ids are store-generated; anything longer is not one of them. */
 export const MAX_WORKSPACE_PROJECT_ID_LENGTH = 200
 
@@ -79,4 +92,15 @@ export function decodeActiveWorkspaceSnapshot(value: unknown): ActiveWorkspaceSn
   const { activeProjectId } = value
   if (activeProjectId === null) return { activeProjectId: null }
   return isProjectId(activeProjectId) ? { activeProjectId } : null
+}
+
+export function decodeWorkspaceReviewReport(value: unknown): WorkspaceReviewReport | null {
+  return decodeWorkspaceTargetInput(value)
+}
+
+/** Decodes a pushed review close; a malformed one is dropped by the listener. */
+export function decodeWorkspaceReviewClosed(value: unknown): WorkspaceReviewClosed | null {
+  if (!isRecord(value)) return null
+  const { projectId } = value
+  return isProjectId(projectId) ? { projectId } : null
 }

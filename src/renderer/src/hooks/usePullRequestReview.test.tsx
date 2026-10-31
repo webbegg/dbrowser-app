@@ -13,8 +13,8 @@ import type {
 } from '@shared/contracts/pullRequestReviewThreads'
 import {
   REVIEW_COMPOSER_BOX,
+  connectPullRequestReview,
   createPullRequestReviewStore,
-  dropReviewDraftsOnWorkspaceSwitch,
   usePullRequestReview,
   type PullRequestReviewStore,
   type PullRequestReviewView
@@ -52,6 +52,27 @@ function fake(): Fake {
     threadsReread: vi.fn<(ref: typeof REF) => Promise<void>>(async () => undefined),
     detailReread: vi.fn<(ref: typeof REF) => Promise<void>>(async () => undefined),
     markReadOnly: vi.fn<() => void>()
+  }
+}
+
+interface FakeReviewBridge {
+  reports: Array<string | null>
+  closedListeners: Set<(projectId: string) => void>
+  reportWorkspaceReview: (projectId: string | null) => void
+  onWorkspaceReviewClosed: (listener: (projectId: string) => void) => () => void
+}
+
+function fakeReviewBridge(): FakeReviewBridge {
+  const reports: Array<string | null> = []
+  const closedListeners = new Set<(projectId: string) => void>()
+  return {
+    reports,
+    closedListeners,
+    reportWorkspaceReview: (projectId) => reports.push(projectId),
+    onWorkspaceReviewClosed: (listener) => {
+      closedListeners.add(listener)
+      return () => closedListeners.delete(listener)
+    }
   }
 }
 
@@ -287,9 +308,34 @@ describe('usePullRequestReview', () => {
     expect(latest?.comments.map((entry) => entry.body)).toEqual(['For #7'])
   })
 
-  it('drops the drafts of every other workspace when the workspace switches', async () => {
+  it('tells main which workspace holds an unsent review, once per change', async () => {
+    const f = fake()
+    const bridge = fakeReviewBridge()
+    const disconnect = connectPullRequestReview(f.store, bridge)
+    expect(bridge.reports).toEqual([null])
+
+    await render(f)
+    act(() => latest?.startComment({ path: 'a.ts', side: 'right', line: 1 }))
+    expect(bridge.reports).toEqual([null, 'p1'])
+    act(() => latest?.addComment('Pending'))
+    act(() => latest?.setBody('Summary'))
+    expect(bridge.reports).toEqual([null, 'p1'])
+
+    act(() => latest?.setBody(''))
+    act(() => latest?.removeComment(latest.comments[0]!.id))
+    expect(bridge.reports).toEqual([null, 'p1', null])
+
+    disconnect()
+    comment(2, 'After disconnect')
+    expect(bridge.reports).toEqual([null, 'p1', null])
+    expect(bridge.closedListeners.size).toBe(0)
+  })
+
+  it('drops the review main closes, keeping every other workspace’s', async () => {
     const f = fake()
     const FOREIGN = { ...REF, projectId: 'p2' }
+    const bridge = fakeReviewBridge()
+    connectPullRequestReview(f.store, bridge)
     await render(f)
     comment(1, 'For p1')
     act(() => latest?.startComment({ path: 'a.ts', side: 'right', line: 2 }))
@@ -297,26 +343,14 @@ describe('usePullRequestReview', () => {
     await render(f, { pullRequest: FOREIGN })
     comment(1, 'For p2')
 
-    let active: string | null = 'p1'
-    const listeners = new Set<() => void>()
-    const workspace = {
-      getState: () => ({ activeProjectId: active }),
-      subscribe: (listener: () => void) => {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      }
-    }
-    const stop = dropReviewDraftsOnWorkspaceSwitch(workspace, f.store)
-    active = 'p2'
-    act(() => listeners.forEach((listener) => listener()))
-    stop()
+    act(() => bridge.closedListeners.forEach((listener) => listener('p1')))
 
     expect(latest?.comments.map((entry) => entry.body)).toEqual(['For p2'])
+    expect(bridge.reports.at(-1)).toBe('p2')
     await render(f)
     expect(latest?.comments).toEqual([])
     expect(latest?.composer).toBeNull()
     expect(latest?.text(REVIEW_COMPOSER_BOX)).toBe('')
-    expect(listeners.size).toBe(0)
   })
 
   it('cannot comment before the diff’s head is known', async () => {

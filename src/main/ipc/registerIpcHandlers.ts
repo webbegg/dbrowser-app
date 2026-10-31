@@ -21,7 +21,10 @@ import {
   decodeTerminalOpenInput,
   decodeTerminalResizeInput,
   decodeTerminalWriteInput,
+  decodeWorkspaceReviewReport,
+  decodeWorkspaceTargetInput,
   isThemeSource,
+  type ActiveWorkspaceSnapshot,
   type AddProjectResult,
   type AppInfo,
   type ClientSettings,
@@ -48,14 +51,11 @@ import {
   type PullRequestListResponse,
   type SetupTerminalOpenInput,
   type TerminalSnapshot,
-  type TerminalSummary
-} from '@shared/contracts'
-import {
-  decodeWorkspaceTargetInput,
-  type ActiveWorkspaceSnapshot,
+  type TerminalSummary,
+  type WorkspaceReviewClosed,
   type WorkspaceSwitchPreview,
   type WorkspaceSwitchResult
-} from '@shared/contracts/activeWorkspace'
+} from '@shared/contracts'
 import type { ServerProvider } from '@shared/contracts/provider'
 import {
   decodePullRequestReplyToReviewThreadInput,
@@ -83,6 +83,7 @@ import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
 import type { TerminalService } from '../terminal/terminalService'
 import type { ActiveWorkspaceService } from '../workspace/activeWorkspaceService'
+import type { WorkspaceReviews } from '../workspace/workspaceReviews'
 import type { TrustedIpc } from './trustedIpc'
 
 export interface IpcHandlerDependencies {
@@ -152,6 +153,8 @@ export interface IpcHandlerDependencies {
   }
   /** The one project dbrowser runs at a time; only it changes the active workspace. */
   readonly workspace: ActiveWorkspaceService
+  /** The pull request reviews the windows hold unsent; a switch closes the old workspace's. */
+  readonly workspaceReviews: Pick<WorkspaceReviews, 'report' | 'forget' | 'subscribe'>
   readonly now?: () => Date
 }
 
@@ -363,6 +366,36 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     for (const window of BrowserWindow.getAllWindows()) {
       if (window.isDestroyed()) continue
       window.webContents.send(IPC_CHANNELS.activeWorkspaceChanged, snapshot)
+    }
+  })
+
+  // Each window reports the review it holds unsent; a window that reloads,
+  // crashes or closes holds none. A closed review goes to every window.
+  const reportingReviewWindows = new Set<number>()
+  ipc.on(IPC_CHANNELS.activeWorkspaceReviewReport, (event, input: unknown) => {
+    const report = decodeWorkspaceReviewReport(input)
+    if (!report) return
+    const sender = event.sender
+    const id = sender.id
+    if (!reportingReviewWindows.has(id)) {
+      reportingReviewWindows.add(id)
+      sender.once('destroyed', () => {
+        reportingReviewWindows.delete(id)
+        deps.workspaceReviews.forget(id)
+      })
+      sender.on('render-process-gone', () => deps.workspaceReviews.forget(id))
+      sender.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) deps.workspaceReviews.forget(id)
+      })
+    }
+    deps.workspaceReviews.report(id, report.projectId)
+  })
+
+  deps.workspaceReviews.subscribe((projectId) => {
+    const closed: WorkspaceReviewClosed = { projectId }
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.activeWorkspaceReviewClosed, closed)
     }
   })
 

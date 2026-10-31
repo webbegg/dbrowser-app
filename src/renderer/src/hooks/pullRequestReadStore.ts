@@ -61,6 +61,24 @@ export function pullRequestReadKey(ref: PullRequestReadRef): string {
 }
 
 /**
+ * Whether `key` is a `pullRequestReadKey` of `projectId`, or a key built on
+ * one (`<key>:<suffix>`).
+ */
+export function isPullRequestReadKeyOf(key: string, projectId: string): boolean {
+  return key.startsWith(`${JSON.stringify([projectId]).slice(0, -1)},`)
+}
+
+/** The project of a `pullRequestReadKey`; null for anything else. */
+export function pullRequestReadKeyProject(key: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(key)
+    return Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * The entries with `key` moved to the end, dropping the oldest ones `keep`
  * allows until at most `maxEntries` are left. An entry on screen or still
  * being read is never dropped, even if that leaves more than the limit.

@@ -72,6 +72,7 @@ import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
 import { createActiveWorkspaceService } from './workspace/activeWorkspaceService'
+import { createWorkspaceReviews } from './workspace/workspaceReviews'
 import { installShellEnvironment } from './shell/shellEnvironment'
 import { createGitHubAuth, createGitHubViewerCache } from './sourceControl/github/gitHubAuth'
 import { createGitHubCredentials } from './sourceControl/github/gitHubCredentials'
@@ -388,9 +389,14 @@ const devServerService = createDevServerService({
   }
 })
 
+// The pull request reviews the windows hold unsent (they live in renderer
+// memory until sent); a switch lists and closes the old workspace's.
+const workspaceReviews = createWorkspaceReviews()
+
 // The active workspace: the one project dbrowser runs at a time. A switch
 // stops everything the previous workspace runs (its agent session and CDP
-// leases, its browser, dev server and terminals; browser storage is kept)
+// leases, its browser, dev server, terminals and pull request review;
+// browser storage is kept)
 // and asks first when something is busy: a dev server, an agent driving
 // the browser, or a terminal running a command (a shell at its prompt stops
 // without asking). Relaunch restores the last workspace from the settings
@@ -411,7 +417,8 @@ const activeWorkspace = createActiveWorkspaceService({
     terminals: (projectId) => terminalService.activity(projectId),
     agentDriving: (projectId) => automationSessions.drivingProjectIds().includes(projectId),
     browserOpen: (projectId) =>
-      previewService.openGuests().some((guest) => guest.projectId === projectId)
+      previewService.openGuests().some((guest) => guest.projectId === projectId),
+    prReviewOpen: (projectId) => workspaceReviews.isOpen(projectId)
   },
   teardown: {
     automation: async (projectId) => {
@@ -423,7 +430,8 @@ const activeWorkspace = createActiveWorkspaceService({
       elementPicks.removeProject(projectId)
     },
     devServer: (projectId) => devServerService.removeProject(projectId),
-    terminals: (projectId) => terminalService.closeProject(projectId)
+    terminals: (projectId) => terminalService.closeProject(projectId),
+    prReview: (projectId) => workspaceReviews.close(projectId)
   }
 })
 // The active workspace as the MCP tools name it in their refusals.
@@ -538,6 +546,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers({
     ipc: trustedIpc,
     workspace: activeWorkspace,
+    workspaceReviews,
     settingsStore,
     providerRegistry,
     projectService,

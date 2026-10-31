@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC_CHANNELS,
   decodeActiveWorkspaceSnapshot,
+  decodeWorkspaceReviewClosed,
   decodeMcpDrivingSnapshot,
   type DesktopBridge,
   type DevServerEvent,
@@ -76,6 +77,18 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.activeWorkspaceChanged, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.activeWorkspaceChanged, handler)
+    }
+  },
+  reportWorkspaceReview: (projectId) =>
+    ipcRenderer.send(IPC_CHANNELS.activeWorkspaceReviewReport, { projectId }),
+  onWorkspaceReviewClosed: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const closed = decodeWorkspaceReviewClosed(payload)
+      if (closed) listener(closed.projectId)
+    }
+    ipcRenderer.on(IPC_CHANNELS.activeWorkspaceReviewClosed, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.activeWorkspaceReviewClosed, handler)
     }
   },
   startProjectClone: (input) => ipcRenderer.invoke(IPC_CHANNELS.startProjectClone, input),

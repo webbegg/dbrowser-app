@@ -45,7 +45,8 @@ export interface WorkspaceRunningReaders {
   terminals(projectId: string): Promise<WorkspaceTerminals> | WorkspaceTerminals
   agentDriving(projectId: string): boolean
   browserOpen(projectId: string): boolean
-  prReviewOpen?(projectId: string): boolean
+  /** A pull request review held unsent in a window; it closes without asking. */
+  prReviewOpen(projectId: string): boolean
 }
 
 export interface ActiveWorkspaceServiceOptions {
@@ -161,7 +162,7 @@ export function createActiveWorkspaceService(
     if (terminals.idle > 0) closes.push('idleTerminals')
     if (running.agentDriving(projectId)) closes.push('agentDriving')
     if (running.browserOpen(projectId)) closes.push('browser')
-    if (running.prReviewOpen?.(projectId) === true) closes.push('prReview')
+    if (running.prReviewOpen(projectId)) closes.push('prReview')
     return closes
   }
 
