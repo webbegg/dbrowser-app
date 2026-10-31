@@ -2,9 +2,10 @@
  * `preview_picked_element`: the element the user last picked in a project's
  * browser (the toolbar's "Pick element"), so the user can point an agent at
  * something on the page. Read-only: it answers what main stored when the
- * pick arrived and never touches the page or the debugger. `projectId`
- * defaults to the project dbrowser shows; a project without a pick gets a
- * plain "nothing picked yet" answer, not an error.
+ * pick arrived and never touches the page or the debugger. It reads the
+ * active workspace only (`resolveProjectId`, as the other preview tools); a
+ * workspace without a pick gets a plain "nothing picked yet" answer, not an
+ * error.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -13,12 +14,13 @@ import * as z from 'zod'
 import { MAX_MCP_PROJECT_ID_LENGTH } from '@shared/contracts/mcp'
 import type { PickedElement } from '@shared/contracts/pick'
 import { formatPickedElement } from '../preview/elementPick'
+import { resolveProjectId, type McpActiveWorkspace } from './automationToolInputs'
 
 export interface PickToolDependencies {
   /** The project's latest pick, or null. */
   readonly latest: (projectId: string) => PickedElement | null
-  /** The project the window shows, or `null`. */
-  readonly activeProjectId: () => string | null
+  /** The active workspace, or `null` for none. */
+  readonly activeWorkspace: () => Promise<McpActiveWorkspace | null>
 }
 
 const source = z
@@ -57,24 +59,20 @@ export function registerPickTools(server: McpServer, deps: PickToolDependencies)
           .min(1)
           .max(MAX_MCP_PROJECT_ID_LENGTH)
           .optional()
-          .describe('A dbrowser project id. Defaults to the project dbrowser shows.')
+          .describe(
+            "The active workspace's project id. Omit it to use the active workspace; any " +
+              'other project is refused.'
+          )
       },
       outputSchema: { projectId: z.string(), picked: pickedElement.nullable() },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
     },
-    ({ projectId: requested }): CallToolResult => {
-      const projectId = requested ?? deps.activeProjectId()
-      if (projectId === null) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: 'dbrowser is not showing a project. Pass projectId; preview_status lists them.'
-            }
-          ]
-        }
+    async ({ projectId: requested }): Promise<CallToolResult> => {
+      const project = resolveProjectId(requested, await deps.activeWorkspace())
+      if (!project.ok) {
+        return { isError: true, content: [{ type: 'text', text: project.error }] }
       }
+      const projectId = project.value
       const picked = deps.latest(projectId)
       const text =
         picked === null

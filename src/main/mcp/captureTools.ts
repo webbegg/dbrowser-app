@@ -19,8 +19,8 @@
  *   read-only annotation clients can rely on (annotations are per tool, not
  *   per call).
  *
- * Both resolve `projectId` like the other preview tools (default: the
- * project dbrowser shows; its browser must be open).
+ * Both resolve `projectId` like the other preview tools: only the active
+ * workspace, with its browser open.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -42,7 +42,8 @@ import {
   automationErrorMessage,
   decodeOptionalTarget,
   resolveProjectId,
-  truncateText
+  truncateText,
+  type McpActiveWorkspace
 } from './automationToolInputs'
 import { describeTarget, locate } from './automationTools'
 import {
@@ -58,8 +59,8 @@ import {
 export interface CaptureToolDependencies {
   /** The projects with an open browser. */
   readonly openProjectIds: () => ReadonlyArray<string>
-  /** The project dbrowser shows, or `null`. */
-  readonly activeProjectId: () => string | null
+  /** The active workspace, or `null` for none. */
+  readonly activeWorkspace: () => Promise<McpActiveWorkspace | null>
   /** The automation sessions main keeps for the whole app run. */
   readonly sessions: Pick<AutomationSessions<Page>, 'run'>
   /** The project's folder, or `null` for an unknown project. */
@@ -86,7 +87,10 @@ const projectId = z
   .min(1)
   .max(MAX_MCP_PROJECT_ID_LENGTH)
   .optional()
-  .describe('A dbrowser project id. Omit it for the project dbrowser currently shows.')
+  .describe(
+    "The active workspace's project id. Omit it to use the active workspace; any other " +
+      'project is refused.'
+  )
 
 function toolError(message: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: message }] }
@@ -205,7 +209,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
       }
       const project = resolveProjectId(
         input.projectId,
-        deps.activeProjectId(),
+        await deps.activeWorkspace(),
         deps.openProjectIds()
       )
       if (!project.ok) return toolError(project.error)
@@ -311,7 +315,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
     async (input) => {
       const project = resolveProjectId(
         input.projectId,
-        deps.activeProjectId(),
+        await deps.activeWorkspace(),
         deps.openProjectIds()
       )
       if (!project.ok) return toolError(project.error)
@@ -373,7 +377,7 @@ export function registerCaptureTools(server: McpServer, deps: CaptureToolDepende
     async (input) => {
       const project = resolveProjectId(
         input.projectId,
-        deps.activeProjectId(),
+        await deps.activeWorkspace(),
         deps.openProjectIds()
       )
       if (!project.ok) return toolError(project.error)

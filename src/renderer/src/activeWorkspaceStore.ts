@@ -5,6 +5,8 @@
  * first (`pending`, answered with `confirmSwitch` or `cancelSwitch`) only when
  * something busy would stop. The launcher shows `previewSwitch` itself and
  * then commits with `{ confirmed: true }`, so it never asks a second time.
+ * Removing a project asks `previewRemoval` what the removal stops; main
+ * switches to none itself while removing it.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
@@ -51,6 +53,11 @@ export interface ActiveWorkspaceState {
    * outside the desktop app. Rejects when main cannot read it.
    */
   previewSwitch: (projectId: string | null) => Promise<WorkspaceSwitchPreview | null>
+  /**
+   * What removing `projectId` stops: the preview of a switch to none when it
+   * is the active workspace, `null` (nothing stops) otherwise. Changes nothing.
+   */
+  previewRemoval: (projectId: string) => Promise<WorkspaceSwitchPreview | null>
   confirmSwitch: () => void
   cancelSwitch: () => void
   dismissFailures: () => void
@@ -161,6 +168,13 @@ export function createActiveWorkspaceStore(
     previewSwitch: async (projectId) => {
       const bridge = readBridge()
       return isWorkspaceBridge(bridge) ? bridge.previewWorkspaceSwitch(projectId) : null
+    },
+    previewRemoval: async (projectId) => {
+      await get().load()
+      if (get().activeProjectId !== projectId) return null
+      const bridge = readBridge()
+      if (!isWorkspaceBridge(bridge)) return null
+      return bridge.previewWorkspaceSwitch(null)
     },
     confirmSwitch: () => {
       set({ pending: null })
