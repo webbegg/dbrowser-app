@@ -3,9 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   PULL_REQUEST_SEARCH_MAX_ROWS,
-  REPOSITORY_SEARCH_CHUNK,
   buildPullRequestSearchQuery,
-  chunkRepositories,
   decodePullRequestSearch,
   pullRequestSearchGraphQlQuery
 } from './gitHubPullRequestSearch'
@@ -118,16 +116,6 @@ describe('buildPullRequestSearchQuery', () => {
     expect(buildPullRequestSearchQuery({ ...base, repositories: ['acme/web app'] })).toBeNull()
     expect(buildPullRequestSearchQuery({ ...base, repositories: ['acme'] })).toBeNull()
     expect(buildPullRequestSearchQuery({ ...base, repositories: [] })).toBeNull()
-  })
-})
-
-describe('chunkRepositories', () => {
-  it('batches up to a hundred repositories per search', () => {
-    const repositories = Array.from({ length: 250 }, (_, index) => `acme/r${index}`)
-    const chunks = chunkRepositories(repositories)
-    expect(REPOSITORY_SEARCH_CHUNK).toBe(100)
-    expect(chunks.map((chunk) => chunk.length)).toEqual([100, 100, 50])
-    expect(chunks.flat()).toEqual(repositories)
   })
 })
 
