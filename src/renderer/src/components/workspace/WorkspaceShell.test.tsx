@@ -5,13 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopBridge, Project, WorkspaceSwitchPreview } from '@shared/contracts'
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
+import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
 import { useProjectsStore } from '@renderer/projectsStore'
+import { useTerminalStore } from '@renderer/terminalStore'
 import { WorkspaceShell } from './WorkspaceShell'
 
 const routerMocks = vi.hoisted(() => ({
   pathname: '/',
   navigate: vi.fn(async () => undefined)
+}))
+
+// xterm needs a real layout; the pane's attach is covered by the agent panel store.
+vi.mock('@renderer/components/terminal/XtermPane', () => ({
+  XtermPane: ({ sessionKey }: { sessionKey: string }) => <div data-xterm-session={sessionKey} />
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -46,6 +53,8 @@ function previewFor(from: string | null, to: string | null): WorkspaceSwitchPrev
 let root: Root
 let container: HTMLDivElement
 let bridge: WorkspaceBridge
+const initialTerminalState = useTerminalStore.getState()
+const initialAgentPanelState = useAgentPanelStore.getState()
 
 function renderShell(activeProjectId: string | null, pathname: string): void {
   routerMocks.pathname = pathname
@@ -79,6 +88,10 @@ function button(label: string): HTMLButtonElement {
   )
   if (!found) throw new Error(`missing button ${label}`)
   return found
+}
+
+function agentPanel(): HTMLElement | null {
+  return container.querySelector('aside[aria-label="Claude agent"]')
 }
 
 function rows(): string[] {
@@ -143,6 +156,8 @@ afterEach(() => {
   container.remove()
   vi.unstubAllGlobals()
   useProjectsStore.setState({ projects: null })
+  useTerminalStore.setState(initialTerminalState, true)
+  useAgentPanelStore.setState(initialAgentPanelState, true)
   useActiveWorkspaceStore.setState({ activeProjectId: null, loaded: false, pending: null })
 })
 
@@ -165,6 +180,8 @@ describe('WorkspaceShell', () => {
     expect(button('Browser').disabled).toBe(true)
     expect(button('Pull requests').disabled).toBe(true)
     expect(button('Environment').disabled).toBe(true)
+    expect(button('Terminal').disabled).toBe(true)
+    expect(button('Agent').disabled).toBe(true)
     expect(button('Settings').disabled).toBe(false)
     act(() => button('Settings').click())
     expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/settings' })
@@ -190,6 +207,95 @@ describe('WorkspaceShell', () => {
     renderShell('web', '/environment')
     expect(button('Environment').getAttribute('aria-current')).toBe('page')
     expect(button('Pull requests').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('orders the rail: Browser, Pull requests, Agent, then Terminal, Environment and Settings at the bottom', () => {
+    renderShell('web', '/projects/web')
+
+    const labels = [
+      ...container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Workspace"] button')
+    ]
+      .slice(1)
+      .map((element) => element.getAttribute('aria-label'))
+    expect(labels).toEqual([
+      'Browser',
+      'Pull requests',
+      'Agent',
+      'Terminal',
+      'Environment',
+      'Settings'
+    ])
+  })
+
+  it('shows and hides the Claude agent panel of the active workspace from the rail', () => {
+    renderShell('web', '/pull-requests')
+    expect(agentPanel()).toBeNull()
+
+    act(() => button('Agent').click())
+    expect(agentPanel()).not.toBeNull()
+    expect(button('Agent').getAttribute('aria-pressed')).toBe('true')
+    expect(routerMocks.navigate).not.toHaveBeenCalled()
+
+    act(() => button('Hide agent').click())
+    expect(agentPanel()).toBeNull()
+    expect(button('Agent').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it("never shows another workspace's agent panel", () => {
+    useAgentPanelStore.getState().toggle('docs')
+    renderShell('web', '/projects/web')
+
+    expect(agentPanel()).toBeNull()
+    expect(button('Agent').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('offers a restart once the agent shell exited', () => {
+    useAgentPanelStore.getState().toggle('web')
+    const session = useAgentPanelStore.getState().session
+    if (session)
+      useAgentPanelStore.setState({ session: { ...session, status: 'exited', exitCode: 0 } })
+    renderShell('web', '/projects/web')
+
+    expect(agentPanel()?.textContent).toContain('Process exited (code 0)')
+    act(() => button('Restart').click())
+    expect(useAgentPanelStore.getState().session).toMatchObject({
+      status: 'starting',
+      generation: 2
+    })
+  })
+
+  it('toggles the terminal drawer from the rail on the workspace browser', () => {
+    const toggleDrawer = vi.fn()
+    useTerminalStore.setState({ toggleDrawer })
+    renderShell('web', '/projects/web')
+
+    act(() => button('Terminal').click())
+
+    expect(toggleDrawer).toHaveBeenCalledExactlyOnceWith('web')
+    expect(routerMocks.navigate).not.toHaveBeenCalled()
+  })
+
+  it('opens the workspace browser with its terminal drawer from any other page', () => {
+    const setDrawerOpen = vi.fn()
+    useTerminalStore.setState({ setDrawerOpen })
+    renderShell('web', '/pull-requests')
+
+    act(() => button('Terminal').click())
+
+    expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: '/projects/$projectId',
+      params: { projectId: 'web' }
+    })
+    expect(setDrawerOpen).toHaveBeenCalledExactlyOnceWith('web', true)
+  })
+
+  it('marks the Terminal button pressed while the workspace drawer is open', () => {
+    useTerminalStore.setState({
+      projects: { web: { tabs: [], activeTerminalId: null, drawerOpen: true, loaded: true } }
+    })
+    renderShell('web', '/projects/web')
+
+    expect(button('Terminal').getAttribute('aria-pressed')).toBe('true')
   })
 
   it('lists workspaces by recency and filters them by title or folder', async () => {

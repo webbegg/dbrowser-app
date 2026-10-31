@@ -1,29 +1,35 @@
 /**
  * The slim icon rail beside every page: the active workspace's avatar (it
  * opens the launcher; a green dot while the workspace runs something), then
- * the workspace's own pages, and Settings at the bottom. The workspace pages
- * are disabled while no workspace is active; Settings never is.
+ * the browser, pull requests and the agent panel toggle, with the terminal
+ * drawer toggle, the environment and Settings at the bottom. The workspace's
+ * buttons are disabled while no workspace is active; Settings never is.
  *
- * The rail clears the macOS traffic lights by starting below the titlebar,
- * and its empty space drags the window.
+ * The titlebar runs the full window width: the rail starts below it, so the
+ * macOS traffic lights sit in the titlebar strip above the rail. Its empty
+ * space drags the window.
  */
 import { useLocation, useNavigate, type UseNavigateResult } from '@tanstack/react-router'
 import {
+  BotIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
   KeyRoundIcon,
   LayoutGridIcon,
   SettingsIcon,
+  SquareTerminalIcon,
   type LucideIcon
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
+import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useActiveWorkspaceBusy } from '@renderer/hooks/useActiveWorkspaceBusy'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { useProjectTitle } from '@renderer/projectsStore'
+import { useTerminalStore } from '@renderer/terminalStore'
 
 const WORKSPACE_RAIL_WIDTH = 76
 
@@ -37,37 +43,42 @@ interface WorkspaceRailDestination {
   readonly open: (navigate: Navigate, projectId: string) => Promise<void>
 }
 
-/** The active workspace's pages, top to bottom. */
-const WORKSPACE_RAIL_DESTINATIONS: readonly WorkspaceRailDestination[] = [
-  {
-    label: 'Browser',
-    icon: GlobeIcon,
-    isCurrent: (pathname) => pathname.startsWith('/projects/'),
-    open: (navigate, projectId) => navigate({ to: '/projects/$projectId', params: { projectId } })
-  },
-  {
-    label: 'Pull requests',
-    icon: GitPullRequestArrowIcon,
-    isCurrent: (pathname) => pathname === '/pull-requests',
-    open: (navigate) => navigate({ to: '/pull-requests' })
-  },
-  {
-    label: 'Environment',
-    icon: KeyRoundIcon,
-    isCurrent: (pathname) => pathname === '/environment',
-    open: (navigate) => navigate({ to: '/environment' })
-  }
-]
+const BROWSER: WorkspaceRailDestination = {
+  label: 'Browser',
+  icon: GlobeIcon,
+  isCurrent: isBrowserPage,
+  open: (navigate, projectId) => navigate({ to: '/projects/$projectId', params: { projectId } })
+}
+
+const PULL_REQUESTS: WorkspaceRailDestination = {
+  label: 'Pull requests',
+  icon: GitPullRequestArrowIcon,
+  isCurrent: (pathname) => pathname === '/pull-requests',
+  open: (navigate) => navigate({ to: '/pull-requests' })
+}
+
+const ENVIRONMENT: WorkspaceRailDestination = {
+  label: 'Environment',
+  icon: KeyRoundIcon,
+  isCurrent: (pathname) => pathname === '/environment',
+  open: (navigate) => navigate({ to: '/environment' })
+}
+
+function isBrowserPage(pathname: string): boolean {
+  return pathname.startsWith('/projects/')
+}
 
 function RailButton({
   label,
   current = false,
+  pressed,
   disabled = false,
   onClick,
   children
 }: {
   readonly label: string
   readonly current?: boolean
+  readonly pressed?: boolean
   readonly disabled?: boolean
   readonly onClick: () => void
   readonly children: ReactNode
@@ -80,11 +91,12 @@ function RailButton({
             type="button"
             aria-label={label}
             aria-current={current ? 'page' : undefined}
+            aria-pressed={pressed}
             disabled={disabled}
             onClick={onClick}
             className={cn(
               'flex size-10 items-center justify-center rounded-lg text-muted-foreground outline-hidden ring-ring hover:bg-accent hover:text-foreground focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-5',
-              current && 'bg-accent text-foreground'
+              (current || pressed === true) && 'bg-accent text-foreground'
             )}
           />
         }
@@ -132,6 +144,90 @@ function WorkspaceAvatar({
   )
 }
 
+/** A page of the active workspace; disabled while no workspace is active. */
+function DestinationButton({
+  destination,
+  pathname,
+  activeProjectId
+}: {
+  readonly destination: WorkspaceRailDestination
+  readonly pathname: string
+  readonly activeProjectId: string | null
+}): React.JSX.Element {
+  const navigate = useNavigate()
+  return (
+    <RailButton
+      label={destination.label}
+      current={activeProjectId !== null && destination.isCurrent(pathname)}
+      disabled={activeProjectId === null}
+      onClick={() => {
+        if (activeProjectId !== null) void destination.open(navigate, activeProjectId)
+      }}
+    >
+      <destination.icon />
+    </RailButton>
+  )
+}
+
+/**
+ * Shows or hides the workspace's terminal drawer, which lives on its browser
+ * page: from any other page it opens the browser with the drawer shown.
+ */
+function TerminalButton({
+  pathname,
+  activeProjectId
+}: {
+  readonly pathname: string
+  readonly activeProjectId: string | null
+}): React.JSX.Element {
+  const navigate = useNavigate()
+  const onBrowser = isBrowserPage(pathname)
+  const drawerOpen = useTerminalStore(
+    (state) => activeProjectId !== null && state.projects[activeProjectId]?.drawerOpen === true
+  )
+  return (
+    <RailButton
+      label="Terminal"
+      pressed={activeProjectId !== null && onBrowser && drawerOpen}
+      disabled={activeProjectId === null}
+      onClick={() => {
+        if (activeProjectId === null) return
+        if (onBrowser) {
+          useTerminalStore.getState().toggleDrawer(activeProjectId)
+          return
+        }
+        useTerminalStore.getState().setDrawerOpen(activeProjectId, true)
+        void BROWSER.open(navigate, activeProjectId)
+      }}
+    >
+      <SquareTerminalIcon />
+    </RailButton>
+  )
+}
+
+/** Shows or hides the Claude agent panel of the active workspace, on any page. */
+function AgentButton({
+  activeProjectId
+}: {
+  readonly activeProjectId: string | null
+}): React.JSX.Element {
+  const shown = useAgentPanelStore(
+    (state) => activeProjectId !== null && state.openFor === activeProjectId
+  )
+  return (
+    <RailButton
+      label="Agent"
+      pressed={shown}
+      disabled={activeProjectId === null}
+      onClick={() => {
+        if (activeProjectId !== null) useAgentPanelStore.getState().toggle(activeProjectId)
+      }}
+    >
+      <BotIcon />
+    </RailButton>
+  )
+}
+
 export function WorkspaceRail({
   onOpenLauncher
 }: {
@@ -142,39 +238,49 @@ export function WorkspaceRail({
   const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
 
   return (
-    <nav
-      aria-label="Workspace"
-      className={cn(
-        'flex h-dvh shrink-0 flex-col items-center gap-1 border-r bg-sidebar pb-3',
-        isElectron && 'drag-region'
-      )}
-      style={{
-        width: WORKSPACE_RAIL_WIDTH,
-        paddingTop: 'calc(var(--workspace-topbar-height) + 4px)'
-      }}
-    >
-      <WorkspaceAvatar onOpenLauncher={onOpenLauncher} />
-      {WORKSPACE_RAIL_DESTINATIONS.map((destination) => (
-        <RailButton
-          key={destination.label}
-          label={destination.label}
-          current={activeProjectId !== null && destination.isCurrent(pathname)}
-          disabled={activeProjectId === null}
-          onClick={() => {
-            if (activeProjectId !== null) void destination.open(navigate, activeProjectId)
-          }}
-        >
-          <destination.icon />
-        </RailButton>
-      ))}
-      <div className="flex-1" />
-      <RailButton
-        label="Settings"
-        current={pathname === '/settings'}
-        onClick={() => void navigate({ to: '/settings' })}
+    <div className="flex h-dvh shrink-0 flex-col" style={{ width: WORKSPACE_RAIL_WIDTH }}>
+      {/* The titlebar runs over the rail: this strip holds the traffic lights. */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          'h-[var(--workspace-topbar-height)] shrink-0 bg-background',
+          isElectron && 'drag-region'
+        )}
+      />
+      <nav
+        aria-label="Workspace"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col items-center gap-1 border-r bg-sidebar pt-1 pb-3',
+          isElectron && 'drag-region'
+        )}
       >
-        <SettingsIcon />
-      </RailButton>
-    </nav>
+        <WorkspaceAvatar onOpenLauncher={onOpenLauncher} />
+        <DestinationButton
+          destination={BROWSER}
+          pathname={pathname}
+          activeProjectId={activeProjectId}
+        />
+        <DestinationButton
+          destination={PULL_REQUESTS}
+          pathname={pathname}
+          activeProjectId={activeProjectId}
+        />
+        <AgentButton activeProjectId={activeProjectId} />
+        <div className="flex-1" />
+        <TerminalButton pathname={pathname} activeProjectId={activeProjectId} />
+        <DestinationButton
+          destination={ENVIRONMENT}
+          pathname={pathname}
+          activeProjectId={activeProjectId}
+        />
+        <RailButton
+          label="Settings"
+          current={pathname === '/settings'}
+          onClick={() => void navigate({ to: '/settings' })}
+        >
+          <SettingsIcon />
+        </RailButton>
+      </nav>
+    </div>
   )
 }
