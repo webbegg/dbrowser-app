@@ -522,8 +522,12 @@ function PullRequestsRoute(): React.JSX.Element {
 
   const { selectedProjectId, selectedRepository, selectedNumber } = search
   const selection = useMemo(
-    () => pullRequestSelectionFromSearch({ selectedProjectId, selectedRepository, selectedNumber }),
-    [selectedNumber, selectedProjectId, selectedRepository]
+    () =>
+      pullRequestSelectionFromSearch(
+        { selectedProjectId, selectedRepository, selectedNumber },
+        activeProjectId
+      ),
+    [activeProjectId, selectedNumber, selectedProjectId, selectedRepository]
   )
   const selectEntry = useCallback(
     (entry: PullRequestListEntry) =>
@@ -534,6 +538,14 @@ function PullRequestsRoute(): React.JSX.Element {
     () => void navigate({ search: (current) => clearPullRequestSelection(current) }),
     [navigate]
   )
+  // A selection of another workspace (left behind by a switch, or a deep link)
+  // never opens: it leaves the URL once the active workspace is known.
+  const foreignSelection =
+    workspaceLoaded && selectedProjectId !== undefined && selectedProjectId !== activeProjectId
+  useEffect(() => {
+    if (!foreignSelection) return
+    void navigate({ search: (current) => clearPullRequestSelection(current), replace: true })
+  }, [foreignSelection, navigate])
   const selectionOpen = selection !== null
   useEffect(() => {
     if (!selectionOpen) return
