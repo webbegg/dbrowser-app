@@ -611,6 +611,34 @@ describe('global secrets: storage and lifecycle', () => {
     expect(JSON.stringify(warnings)).not.toMatch(/dummy/)
   })
 
+  it('drops the global secrets too when either project half cannot be read', async () => {
+    const userData = join(root, 'userData')
+    const store = createProjectEnvStore({ directory: userData, safeStorage })
+    const globalSecrets = createGlobalSecretsStore({ directory: userData, safeStorage })
+    await globalSecrets.setSecret('TOKEN', 'dummy-global')
+    await store.writeOverrides('project-1', [{ key: 'A', value: 'dummy-override' }])
+    await store.setSecret('project-1', 'TOKEN', 'dummy-own')
+    const failure = (): Promise<never> => Promise.reject(new Error('EACCES: dummy-secret-value'))
+
+    for (const broken of [
+      { ...store, readSecrets: failure },
+      { ...store, readOverrides: failure }
+    ]) {
+      const warnings: unknown[][] = []
+      const env = createProjectEnvService({
+        resolveProject: async () => ({ workspaceRoot: project }),
+        store: broken,
+        globalSecrets,
+        runCommand: fakeGit,
+        warn: (...args) => warnings.push(args)
+      })
+
+      expect(await env.spawnEnv('project-1')).toEqual({})
+      expect(warnings).toHaveLength(1)
+      expect(JSON.stringify(warnings)).not.toMatch(/dummy|EACCES/)
+    }
+  })
+
   it('spawns with the project environment when global secrets cannot be read', async () => {
     const userData = join(root, 'userData')
     const store = createProjectEnvStore({ directory: userData, safeStorage })

@@ -76,9 +76,10 @@ export interface ProjectEnvService {
   /**
    * What dbrowser adds to the project's spawns: global secrets, then the
    * project's overrides, then its secrets. When the global secrets cannot be
-   * read they are left out; when either project half cannot be read both are
-   * (a damaged file, a key the OS no longer decrypts), with a warning, so the
-   * project still runs.
+   * read they are left out; when either project half cannot be read (a
+   * damaged file, a key the OS no longer decrypts) everything is, global
+   * secrets included, so a global value never stands in for the project's
+   * own. Either way with a warning, so the project still runs.
    */
   spawnEnv(projectId: string): Promise<Record<string, string>>
   /** Deletes a removed project's overrides and secrets; global secrets stay. */
@@ -176,7 +177,8 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
     }
   }
 
-  async function readProjectEnv(projectId: string): Promise<Record<string, string>> {
+  /** `null` when either half cannot be read. */
+  async function readProjectEnv(projectId: string): Promise<Record<string, string> | null> {
     try {
       const [overrides, secrets] = await Promise.all([
         store.readOverrides(projectId),
@@ -184,12 +186,13 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
       ])
       return { ...toRecord(overrides), ...toRecord(secrets) }
     } catch {
-      // Neither half alone: an override could then stand in for the secret
-      // meant to win over it. The cause stays out: it may quote a value.
+      // Neither half alone: an override (or a global secret) could then stand
+      // in for the secret meant to win over it. The cause stays out: it may
+      // quote a value.
       warn(
-        `Starting project ${projectId} without its environment overrides and secrets: they could not be read.`
+        `Starting project ${projectId} without its environment overrides, secrets and global secrets: its overrides and secrets could not be read.`
       )
-      return {}
+      return null
     }
   }
 
@@ -253,7 +256,7 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
         readGlobalSecrets(projectId),
         readProjectEnv(projectId)
       ])
-      return { ...inherited, ...own }
+      return own === null ? {} : { ...inherited, ...own }
     },
 
     removeProject: (projectId) => store.removeProject(projectId),
