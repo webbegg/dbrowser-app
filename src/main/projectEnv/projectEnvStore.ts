@@ -14,6 +14,10 @@
  * Writes are atomic (temporary file, then rename) and serialized; files are
  * readable by the user only. Decrypted secrets stay cached in memory, since
  * decrypting may ask the keychain each time.
+ *
+ * Global secrets (every project inherits them) are one more instance of
+ * this store in `<userData>/global-env/`, holding a single fixed entry: the
+ * same encryption, atomic writes, key rules and limits.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -30,6 +34,23 @@ import {
 import type { SafeStorageLike } from '../sourceControl/github/gitHubTokenStore'
 
 export const PROJECT_ENV_DIRECTORY_NAME = 'project-env'
+export const GLOBAL_ENV_DIRECTORY_NAME = 'global-env'
+/** The global store's single entry. */
+const GLOBAL_ENTRY_ID = 'global'
+
+/** What the store's messages call the secrets it keeps. */
+const SCOPE_TEXT = {
+  project: {
+    tooMany: `A project keeps at most ${MAX_ENV_ENTRIES} secrets.`,
+    tooLong: "The project's secrets are too long.",
+    undecryptable: 'Could not decrypt the saved project secrets; ignoring them.'
+  },
+  global: {
+    tooMany: `dbrowser keeps at most ${MAX_ENV_ENTRIES} global secrets.`,
+    tooLong: 'The global secrets are too long.',
+    undecryptable: 'Could not decrypt the saved global secrets; ignoring them.'
+  }
+} as const
 
 export class SecretEncryptionUnavailableError extends Error {
   readonly code = 'ENCRYPTION_UNAVAILABLE'
@@ -91,14 +112,27 @@ function isMissing(cause: unknown): boolean {
   return (cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
 }
 
-export function createProjectEnvStore(options: {
+export interface ProjectEnvStoreOptions {
   /** `userData`; the store keeps its files in a folder there. */
   readonly directory: string
   readonly safeStorage: SafeStorageLike
   readonly platform?: NodeJS.Platform
-}): ProjectEnvStore {
+  /** Reports secrets that cannot be decrypted; defaults to `console.warn`. */
+  readonly warn?: (...args: unknown[]) => void
+}
+
+export function createProjectEnvStore(
+  options: ProjectEnvStoreOptions & {
+    /** The folder in `directory`; defaults to `project-env`. */
+    readonly folderName?: string
+    /** What messages call the secrets; defaults to `project`. */
+    readonly scope?: keyof typeof SCOPE_TEXT
+  }
+): ProjectEnvStore {
   const platform = options.platform ?? process.platform
-  const directory = join(options.directory, PROJECT_ENV_DIRECTORY_NAME)
+  const directory = join(options.directory, options.folderName ?? PROJECT_ENV_DIRECTORY_NAME)
+  const messages = SCOPE_TEXT[options.scope ?? 'project']
+  const warn = options.warn ?? ((...args: unknown[]) => console.warn(...args))
   const secretsCache = new Map<string, ProjectEnvEntry[]>()
   let queue: Promise<unknown> = Promise.resolve()
 
@@ -166,7 +200,7 @@ export function createProjectEnvStore(options: {
       // Another machine's or another user's keychain wrote it (or it is
       // damaged): it cannot be used here. The cause is not logged, since a
       // parse error could quote decrypted text.
-      console.warn('Could not decrypt the saved project secrets; ignoring them.')
+      warn(messages.undecryptable)
     }
     secretsCache.set(projectId, secrets)
     return secrets
@@ -215,10 +249,10 @@ export function createProjectEnvStore(options: {
           ? current.map((entry) => (entry.key === key ? { key, value } : entry))
           : [...current, { key, value }]
         if (next.length > MAX_ENV_ENTRIES) {
-          throw new Error(`A project keeps at most ${MAX_ENV_ENTRIES} secrets.`)
+          throw new Error(messages.tooMany)
         }
         if (envEntriesLength(next) > MAX_ENV_TOTAL_LENGTH) {
-          throw new Error("The project's secrets are too long.")
+          throw new Error(messages.tooLong)
         }
         await saveSecrets(projectId, next)
       }),
@@ -239,5 +273,30 @@ export function createProjectEnvStore(options: {
         await rm(overridesPath(projectId), { force: true })
         await rm(secretsPath(projectId), { force: true })
       })
+  }
+}
+
+/** The secrets every project inherits: no overrides, no project id. */
+export interface GlobalSecretsStore {
+  secretsAvailable(): boolean
+  /** The decrypted secrets, for main only; none when nothing is stored or it cannot be decrypted. */
+  readSecrets(): Promise<ProjectEnvEntry[]>
+  /** Same rules as `ProjectEnvStore.setSecret`. */
+  setSecret(key: string, value: string): Promise<void>
+  /** `false` when there is no such secret. */
+  deleteSecret(key: string): Promise<boolean>
+}
+
+export function createGlobalSecretsStore(options: ProjectEnvStoreOptions): GlobalSecretsStore {
+  const store = createProjectEnvStore({
+    ...options,
+    folderName: GLOBAL_ENV_DIRECTORY_NAME,
+    scope: 'global'
+  })
+  return {
+    secretsAvailable: () => store.secretsAvailable(),
+    readSecrets: () => store.readSecrets(GLOBAL_ENTRY_ID),
+    setSecret: (key, value) => store.setSecret(GLOBAL_ENTRY_ID, key, value),
+    deleteSecret: (key) => store.deleteSecret(GLOBAL_ENTRY_ID, key)
   }
 }

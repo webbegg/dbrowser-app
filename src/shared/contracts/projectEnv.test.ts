@@ -5,10 +5,13 @@ import {
   MAX_ENV_KEY_LENGTH,
   MAX_ENV_TOTAL_LENGTH,
   MAX_ENV_VALUE_LENGTH,
+  decodeGlobalEnvSnapshot,
+  decodeGlobalSecretKeyInput,
   decodeProjectEnvProjectInput,
   decodeProjectEnvSnapshot,
   decodeProjectSecretKeyInput,
   decodeSetProjectEnvFileValueInput,
+  decodeSetGlobalSecretInput,
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
   isEnvFileName,
@@ -186,5 +189,50 @@ describe('decodeProjectEnvSnapshot', () => {
       decodeProjectEnvSnapshot({ ...snapshot, files: [{ ...snapshot.files[0], gitIgnored: 1 }] })
     ).toBeNull()
     expect(decodeProjectEnvSnapshot({ ...snapshot, secrets: [{ key: 'a-b' }] })).toBeNull()
+  })
+})
+
+describe('global secret inputs', () => {
+  it('takes a key and a value, no project, with the project secret rules', () => {
+    expect(decodeSetGlobalSecretInput({ key: 'NPM_TOKEN', value: 'v', projectId: 'p' })).toEqual({
+      key: 'NPM_TOKEN',
+      value: 'v'
+    })
+    expect(decodeSetGlobalSecretInput({ key: 'a-b', value: 'v' })).toBeNull()
+    expect(decodeSetGlobalSecretInput({ key: 'A', value: 'a\0' })).toBeNull()
+    expect(
+      decodeSetGlobalSecretInput({ key: 'A', value: 'x'.repeat(MAX_ENV_VALUE_LENGTH + 1) })
+    ).toBeNull()
+    expect(decodeSetGlobalSecretInput({ key: 'A' })).toBeNull()
+
+    expect(decodeGlobalSecretKeyInput({ key: 'A', value: 'v' })).toEqual({ key: 'A' })
+    expect(decodeGlobalSecretKeyInput({ key: '1A' })).toBeNull()
+    expect(decodeGlobalSecretKeyInput('A')).toBeNull()
+  })
+})
+
+describe('decodeGlobalEnvSnapshot', () => {
+  it('keeps the keys and never a value', () => {
+    expect(
+      decodeGlobalEnvSnapshot({
+        secrets: [{ key: 'TOKEN', value: 'must not survive' }],
+        secretsAvailable: false,
+        projectId: 'p'
+      })
+    ).toEqual({ secrets: [{ key: 'TOKEN' }], secretsAvailable: false })
+  })
+
+  it('rejects malformed snapshots', () => {
+    expect(decodeGlobalEnvSnapshot({ secrets: [], secretsAvailable: 'yes' })).toBeNull()
+    expect(
+      decodeGlobalEnvSnapshot({ secrets: [{ key: 'a-b' }], secretsAvailable: true })
+    ).toBeNull()
+    expect(
+      decodeGlobalEnvSnapshot({
+        secrets: Array.from({ length: MAX_ENV_ENTRIES + 1 }, (_, i) => ({ key: `K${i}` })),
+        secretsAvailable: true
+      })
+    ).toBeNull()
+    expect(decodeGlobalEnvSnapshot(null)).toBeNull()
   })
 })

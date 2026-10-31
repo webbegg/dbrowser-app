@@ -43,7 +43,7 @@ import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
-import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createGlobalSecretsStore, createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createElementPicks } from './preview/elementPick'
 import { createGuestConsoles } from './preview/guestConsoles'
 import { createScreenshotCopier } from './preview/guestScreenshot'
@@ -333,10 +333,12 @@ const pullRequestService = createPullRequestService({
 })
 
 // Env vars: the projects' `.env*` files (viewed and edited, never injected),
-// and the app overrides and safeStorage-encrypted secrets kept in userData.
+// the app overrides and safeStorage-encrypted secrets kept in userData, and
+// the global secrets every project inherits (also encrypted, in userData).
 const projectEnvService = createProjectEnvService({
   resolveProject: (projectId) => projectService.getProject(projectId),
   store: createProjectEnvStore({ directory: app.getPath('userData'), safeStorage }),
+  globalSecrets: createGlobalSecretsStore({ directory: app.getPath('userData'), safeStorage }),
   runCommand,
   // The gitignore check runs `git`, found through the login-shell PATH.
   ready: shellEnvironmentReady

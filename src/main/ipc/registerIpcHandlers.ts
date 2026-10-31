@@ -7,8 +7,10 @@ import {
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
+  decodeGlobalSecretKeyInput,
   decodeProjectEnvProjectInput,
   decodeProjectSecretKeyInput,
+  decodeSetGlobalSecretInput,
   decodeSetProjectEnvFileValueInput,
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
@@ -41,6 +43,7 @@ import {
   type Project,
   type ProjectCloneSnapshot,
   type ProjectCloneStartInput,
+  type GlobalEnvSnapshot,
   type ProjectEnvSnapshot,
   type PullRequestDetailResponse,
   type PullRequestDiffResponse,
@@ -134,7 +137,16 @@ export interface IpcHandlerDependencies {
   readonly previewPick: Pick<ElementPicks, 'start' | 'cancel'>
   readonly projectEnv: Pick<
     ProjectEnvService,
-    'get' | 'setFileValue' | 'setOverrides' | 'setSecret' | 'deleteSecret' | 'revealSecret'
+    | 'get'
+    | 'setFileValue'
+    | 'setOverrides'
+    | 'setSecret'
+    | 'deleteSecret'
+    | 'revealSecret'
+    | 'getGlobal'
+    | 'setGlobalSecret'
+    | 'deleteGlobalSecret'
+    | 'revealGlobalSecret'
   >
   readonly localServers: Pick<LocalServerDiscovery, 'retain' | 'release' | 'drop'>
   /** The MCP server for agents; its token never leaves main. */
@@ -670,5 +682,32 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     IPC_CHANNELS.projectEnvRevealSecret,
     (_event, input: unknown): Promise<string | null> =>
       deps.projectEnv.revealSecret(requireInput(input, decodeProjectSecretKeyInput, 'secret input'))
+  )
+
+  // Global secrets: the same rules without a project; set in Settings.
+  ipc.handle(IPC_CHANNELS.globalEnvGet, (): Promise<GlobalEnvSnapshot> =>
+    deps.projectEnv.getGlobal()
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.globalEnvSetSecret,
+    (_event, input: unknown): Promise<GlobalEnvSnapshot> =>
+      deps.projectEnv.setGlobalSecret(
+        requireInput(input, decodeSetGlobalSecretInput, 'secret input')
+      )
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.globalEnvDeleteSecret,
+    (_event, input: unknown): Promise<GlobalEnvSnapshot> =>
+      deps.projectEnv.deleteGlobalSecret(
+        requireInput(input, decodeGlobalSecretKeyInput, 'secret input')
+      )
+  )
+
+  ipc.handle(IPC_CHANNELS.globalEnvRevealSecret, (_event, input: unknown): Promise<string | null> =>
+    deps.projectEnv.revealGlobalSecret(
+      requireInput(input, decodeGlobalSecretKeyInput, 'secret input')
+    )
   )
 }

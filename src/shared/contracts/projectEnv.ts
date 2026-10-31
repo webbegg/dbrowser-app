@@ -11,6 +11,10 @@
  *   in `userData`, injected like overrides (a secret wins over an override
  *   with the same key). The renderer only ever gets their keys; a value
  *   crosses IPC only through an explicit `revealProjectSecret`.
+ * - Global secrets: secrets kept the same way, in Settings, that every
+ *   project inherits. Lowest priority: a project override or secret with the
+ *   same key wins. Their keys only cross IPC; a value only through
+ *   `revealGlobalSecret`.
  *
  * The renderer names a project and, for a file, its bare name; main resolves
  * every path. Every input from the renderer goes through the decoders below,
@@ -55,6 +59,13 @@ export interface ProjectEnvSnapshot {
   readonly secretsAvailable: boolean
 }
 
+/** What `getGlobalEnv` (and every global secret action) answers. */
+export interface GlobalEnvSnapshot {
+  readonly secrets: readonly ProjectEnvSecret[]
+  /** Whether the OS offers encryption; without it secrets cannot be saved. */
+  readonly secretsAvailable: boolean
+}
+
 export interface ProjectEnvProjectInput {
   readonly projectId: string
 }
@@ -86,6 +97,16 @@ export interface SetProjectSecretInput {
 /** Names one secret (delete, reveal). */
 export interface ProjectSecretKeyInput {
   readonly projectId: string
+  readonly key: string
+}
+
+export interface SetGlobalSecretInput {
+  readonly key: string
+  readonly value: string
+}
+
+/** Names one global secret (delete, reveal). */
+export interface GlobalSecretKeyInput {
   readonly key: string
 }
 
@@ -215,6 +236,26 @@ export function decodeProjectSecretKeyInput(value: unknown): ProjectSecretKeyInp
   return { projectId: value.projectId, key: value.key }
 }
 
+export function decodeSetGlobalSecretInput(value: unknown): SetGlobalSecretInput | null {
+  if (!isRecord(value) || !isEnvKey(value.key) || !isEnvValue(value.value)) return null
+  return { key: value.key, value: value.value }
+}
+
+export function decodeGlobalSecretKeyInput(value: unknown): GlobalSecretKeyInput | null {
+  if (!isRecord(value) || !isEnvKey(value.key)) return null
+  return { key: value.key }
+}
+
+function decodeSecretKeys(value: unknown): ProjectEnvSecret[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ENV_ENTRIES) return null
+  const secrets: ProjectEnvSecret[] = []
+  for (const item of value) {
+    if (!isRecord(item) || !isEnvKey(item.key)) return null
+    secrets.push({ key: item.key })
+  }
+  return secrets
+}
+
 function decodeEnvFile(value: unknown): ProjectEnvFile | null {
   if (!isRecord(value) || !isEnvFileName(value.name)) return null
   const entries = decodeEntries(value.entries, FILE_ENTRY_LIMITS)
@@ -239,12 +280,8 @@ export function decodeProjectEnvSnapshot(value: unknown): ProjectEnvSnapshot | n
   }
   const overrides = decodeEntries(value.overrides, OVERRIDE_LIMITS)
   if (!overrides) return null
-  if (!Array.isArray(value.secrets) || value.secrets.length > MAX_ENV_ENTRIES) return null
-  const secrets: ProjectEnvSecret[] = []
-  for (const item of value.secrets) {
-    if (!isRecord(item) || !isEnvKey(item.key)) return null
-    secrets.push({ key: item.key })
-  }
+  const secrets = decodeSecretKeys(value.secrets)
+  if (!secrets) return null
   return {
     projectId: value.projectId,
     files,
@@ -252,6 +289,14 @@ export function decodeProjectEnvSnapshot(value: unknown): ProjectEnvSnapshot | n
     secrets,
     secretsAvailable: value.secretsAvailable
   }
+}
+
+/** For the renderer: checks what main answered, keeping only keys, never a value. */
+export function decodeGlobalEnvSnapshot(value: unknown): GlobalEnvSnapshot | null {
+  if (!isRecord(value) || typeof value.secretsAvailable !== 'boolean') return null
+  const secrets = decodeSecretKeys(value.secrets)
+  if (!secrets) return null
+  return { secrets, secretsAvailable: value.secretsAvailable }
 }
 
 /** The characters of every key and value, the measure `MAX_ENV_TOTAL_LENGTH` bounds. */

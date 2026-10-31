@@ -24,9 +24,12 @@ import type {
 } from './project'
 import type { ProjectCloneSnapshot, ProjectCloneStartInput } from './projectClone'
 import type {
+  GlobalEnvSnapshot,
+  GlobalSecretKeyInput,
   ProjectEnvProjectInput,
   ProjectEnvSnapshot,
   ProjectSecretKeyInput,
+  SetGlobalSecretInput,
   SetProjectEnvFileValueInput,
   SetProjectEnvOverridesInput,
   SetProjectSecretInput
@@ -132,6 +135,10 @@ export const IPC_CHANNELS = {
   projectEnvSetSecret: 'desktop:project-env-set-secret',
   projectEnvDeleteSecret: 'desktop:project-env-delete-secret',
   projectEnvRevealSecret: 'desktop:project-env-reveal-secret',
+  globalEnvGet: 'desktop:global-env-get',
+  globalEnvSetSecret: 'desktop:global-env-set-secret',
+  globalEnvDeleteSecret: 'desktop:global-env-delete-secret',
+  globalEnvRevealSecret: 'desktop:global-env-reveal-secret',
   previewRegisterWebview: 'desktop:preview-register-webview',
   previewGetState: 'desktop:preview-get-state',
   previewPartition: 'desktop:preview-partition',
@@ -397,6 +404,17 @@ export interface DesktopBridge {
   deleteProjectSecret: (input: ProjectSecretKeyInput) => Promise<ProjectEnvSnapshot>
   /** One secret's value, on explicit request; `null` when there is no such secret. */
   revealProjectSecret: (input: ProjectSecretKeyInput) => Promise<string | null>
+  /** The global secrets' keys (never their values), set in Settings for every project. */
+  getGlobalEnv: () => Promise<GlobalEnvSnapshot>
+  /**
+   * Saves a global secret encrypted with the OS keychain, injected into every
+   * project's new terminals and dev server; a project override or secret with
+   * the same key wins. Rejects when the OS offers no encryption.
+   */
+  setGlobalSecret: (input: SetGlobalSecretInput) => Promise<GlobalEnvSnapshot>
+  deleteGlobalSecret: (input: GlobalSecretKeyInput) => Promise<GlobalEnvSnapshot>
+  /** One global secret's value, on explicit request; `null` when there is no such secret. */
+  revealGlobalSecret: (input: GlobalSecretKeyInput) => Promise<string | null>
   /**
    * Registers the project's `<webview>` (`webview.getWebContentsId()`, once
    * it attached). Main accepts only a live guest of this window on the

@@ -56,6 +56,10 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.projectEnvSetSecret).toBe('desktop:project-env-set-secret')
     expect(IPC_CHANNELS.projectEnvDeleteSecret).toBe('desktop:project-env-delete-secret')
     expect(IPC_CHANNELS.projectEnvRevealSecret).toBe('desktop:project-env-reveal-secret')
+    expect(IPC_CHANNELS.globalEnvGet).toBe('desktop:global-env-get')
+    expect(IPC_CHANNELS.globalEnvSetSecret).toBe('desktop:global-env-set-secret')
+    expect(IPC_CHANNELS.globalEnvDeleteSecret).toBe('desktop:global-env-delete-secret')
+    expect(IPC_CHANNELS.globalEnvRevealSecret).toBe('desktop:global-env-reveal-secret')
   })
 
   it('exposes the preview channels', () => {

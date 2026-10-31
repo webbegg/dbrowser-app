@@ -31,7 +31,7 @@ import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullReq
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
 import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
 import { detachedPreviewState } from '@shared/contracts/preview'
-import type { ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
+import type { GlobalEnvSnapshot, ProjectEnvSnapshot } from '@shared/contracts/projectEnv'
 import type { ProjectCloneSnapshot } from '@shared/contracts/projectClone'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
 import type { ProjectService } from '../projects/projectService'
@@ -92,6 +92,8 @@ const PROJECT_ENV: ProjectEnvSnapshot = {
   secrets: [{ key: 'TOKEN' }],
   secretsAvailable: true
 }
+
+const GLOBAL_ENV: GlobalEnvSnapshot = { secrets: [{ key: 'NPM_TOKEN' }], secretsAvailable: true }
 
 const DEV_SERVER: DevServerSnapshot = {
   projectId: 'project-1',
@@ -292,7 +294,11 @@ beforeEach(() => {
     setOverrides: vi.fn(async () => PROJECT_ENV),
     setSecret: vi.fn(async () => PROJECT_ENV),
     deleteSecret: vi.fn(async () => PROJECT_ENV),
-    revealSecret: vi.fn(async () => 'dummy-secret')
+    revealSecret: vi.fn(async () => 'dummy-secret'),
+    getGlobal: vi.fn(async () => GLOBAL_ENV),
+    setGlobalSecret: vi.fn(async () => GLOBAL_ENV),
+    deleteGlobalSecret: vi.fn(async () => GLOBAL_ENV),
+    revealGlobalSecret: vi.fn(async () => 'dummy-global')
   }
   openSetupTerminal = vi.fn(async () => SETUP_TERMINAL)
   localServers = { retain: vi.fn(), release: vi.fn(), drop: vi.fn() }
@@ -1076,6 +1082,38 @@ describe('registerIpcHandlers', () => {
     await expect(
       invoke(IPC_CHANNELS.projectEnvRevealSecret, { projectId: PROJECT.id })
     ).rejects.toThrow('Invalid secret input')
+  })
+
+  it('runs global secret actions on decoded input only, without a project', async () => {
+    await expect(invoke(IPC_CHANNELS.globalEnvGet)).resolves.toEqual(GLOBAL_ENV)
+    expect(projectEnv.getGlobal).toHaveBeenCalledTimes(1)
+
+    await expect(
+      invoke(IPC_CHANNELS.globalEnvSetSecret, { key: 'NPM_TOKEN', value: 'dummy', projectId: 'x' })
+    ).resolves.toEqual(GLOBAL_ENV)
+    expect(projectEnv.setGlobalSecret).toHaveBeenCalledWith({ key: 'NPM_TOKEN', value: 'dummy' })
+    await invoke(IPC_CHANNELS.globalEnvDeleteSecret, { key: 'NPM_TOKEN' })
+    expect(projectEnv.deleteGlobalSecret).toHaveBeenCalledWith({ key: 'NPM_TOKEN' })
+    await expect(invoke(IPC_CHANNELS.globalEnvRevealSecret, { key: 'NPM_TOKEN' })).resolves.toBe(
+      'dummy-global'
+    )
+    expect(projectEnv.revealGlobalSecret).toHaveBeenCalledWith({ key: 'NPM_TOKEN' })
+
+    const error = await invoke(IPC_CHANNELS.globalEnvSetSecret, {
+      key: 'BAD KEY',
+      value: 'dummy-leak'
+    }).catch((cause: unknown) => cause)
+    expect(String(error)).toContain('Invalid secret input')
+    expect(String(error)).not.toContain('dummy-leak')
+    await expect(invoke(IPC_CHANNELS.globalEnvRevealSecret, {})).rejects.toThrow(
+      'Invalid secret input'
+    )
+    await expect(invoke(IPC_CHANNELS.globalEnvDeleteSecret, { key: '' })).rejects.toThrow(
+      'Invalid secret input'
+    )
+    expect(projectEnv.setGlobalSecret).toHaveBeenCalledTimes(1)
+    expect(projectEnv.deleteGlobalSecret).toHaveBeenCalledTimes(1)
+    expect(projectEnv.revealGlobalSecret).toHaveBeenCalledTimes(1)
   })
 
   it('never echoes a rejected secret value in the error', async () => {

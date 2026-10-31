@@ -4,8 +4,9 @@
  * Every action names a project; the folder is resolved here, never taken
  * from the renderer.
  *
- * Spawns get `spawnEnv`: the overrides, then the secrets (a secret wins over
- * an override with the same key), applied by the terminal service over
+ * Spawns get `spawnEnv`: the global secrets every project inherits, then the
+ * project's overrides, then its secrets (a project value wins over a global
+ * one, and a secret over an override with the same key), applied by the terminal service over
  * everything else, so terminals and dev servers both get them. It is read at
  * each spawn: running processes keep the environment they started with.
  * The `.env*` files are never injected: Vite loads them itself, and it never
@@ -16,6 +17,8 @@
  * explicit `revealSecret`. Errors never quote values.
  */
 import {
+  type GlobalEnvSnapshot,
+  type GlobalSecretKeyInput,
   isEnvFileName,
   isEnvKey,
   MAX_ENV_FILE_ENTRIES,
@@ -25,6 +28,7 @@ import {
   type ProjectEnvSnapshot,
   type ProjectSecretKeyInput,
   type SetProjectEnvFileValueInput,
+  type SetGlobalSecretInput,
   type SetProjectEnvOverridesInput,
   type SetProjectSecretInput
 } from '@shared/contracts/projectEnv'
@@ -37,19 +41,21 @@ import {
   setEnvFileValue
 } from './envFile'
 import { checkGitIgnored, listEnvFileNames, readEnvFile, updateEnvFile } from './envFiles'
-import type { ProjectEnvStore } from './projectEnvStore'
+import type { GlobalSecretsStore, ProjectEnvStore } from './projectEnvStore'
 
 export interface ProjectEnvServiceOptions {
   /** The project's folder, or `null` for an unknown project. */
   readonly resolveProject: (projectId: string) => Promise<{ readonly workspaceRoot: string } | null>
   readonly store: ProjectEnvStore
+  /** The secrets every project inherits, set in Settings. */
+  readonly globalSecrets: GlobalSecretsStore
   /** Runs `git check-ignore`. */
   readonly runCommand: RunCommand
   /** The environment `git` runs with; defaults to `process.env` at call time. */
   readonly gitEnv?: () => NodeJS.ProcessEnv
   /** Settles once PATH is repaired from the login shell; git waits for it. */
   readonly ready?: Promise<unknown>
-  /** Reports a spawn that goes without overrides and secrets; defaults to `console.warn`. */
+  /** Reports a spawn that goes without some of its environment; defaults to `console.warn`. */
   readonly warn?: (...args: unknown[]) => void
 }
 
@@ -64,13 +70,21 @@ export interface ProjectEnvService {
   /** The secret's value, or `null` when the project has no such secret. */
   revealSecret(input: ProjectSecretKeyInput): Promise<string | null>
   /**
-   * What dbrowser adds to the project's spawns: overrides, then secrets.
-   * When either cannot be read (a damaged file, a key the OS no longer
-   * decrypts), it is empty with a warning, so the project still runs.
+   * What dbrowser adds to the project's spawns: global secrets, then the
+   * project's overrides, then its secrets. When the global secrets cannot be
+   * read they are left out; when either project half cannot be read both are
+   * (a damaged file, a key the OS no longer decrypts), with a warning, so the
+   * project still runs.
    */
   spawnEnv(projectId: string): Promise<Record<string, string>>
-  /** Deletes a removed project's overrides and secrets. */
+  /** Deletes a removed project's overrides and secrets; global secrets stay. */
   removeProject(projectId: string): Promise<void>
+  getGlobal(): Promise<GlobalEnvSnapshot>
+  /** Rejects when the OS offers no encryption: never stored as plain text. */
+  setGlobalSecret(input: SetGlobalSecretInput): Promise<GlobalEnvSnapshot>
+  deleteGlobalSecret(input: GlobalSecretKeyInput): Promise<GlobalEnvSnapshot>
+  /** The global secret's value, or `null` when there is no such secret. */
+  revealGlobalSecret(input: GlobalSecretKeyInput): Promise<string | null>
 }
 
 /** Keys that usually hold credentials; a file with one deserves to be ignored by git. */
@@ -82,7 +96,7 @@ function toRecord(entries: readonly ProjectEnvEntry[]): Record<string, string> {
 }
 
 export function createProjectEnvService(options: ProjectEnvServiceOptions): ProjectEnvService {
-  const { store } = options
+  const { store, globalSecrets } = options
   const warn = options.warn ?? ((...args: unknown[]) => console.warn(...args))
   const gitDeps = {
     runCommand: options.runCommand,
@@ -132,6 +146,41 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
       overrides,
       secrets: secrets.map(({ key }) => ({ key })),
       secretsAvailable: store.secretsAvailable()
+    }
+  }
+
+  async function globalSnapshot(): Promise<GlobalEnvSnapshot> {
+    const secrets = await globalSecrets.readSecrets()
+    return {
+      secrets: secrets.map(({ key }) => ({ key })),
+      secretsAvailable: globalSecrets.secretsAvailable()
+    }
+  }
+
+  async function readGlobalSecrets(projectId: string): Promise<Record<string, string>> {
+    try {
+      return toRecord(await globalSecrets.readSecrets())
+    } catch {
+      // The cause stays out: it may quote a value.
+      warn(`Starting project ${projectId} without the global secrets: they could not be read.`)
+      return {}
+    }
+  }
+
+  async function readProjectEnv(projectId: string): Promise<Record<string, string>> {
+    try {
+      const [overrides, secrets] = await Promise.all([
+        store.readOverrides(projectId),
+        store.readSecrets(projectId)
+      ])
+      return { ...toRecord(overrides), ...toRecord(secrets) }
+    } catch {
+      // Neither half alone: an override could then stand in for the secret
+      // meant to win over it. The cause stays out: it may quote a value.
+      warn(
+        `Starting project ${projectId} without its environment overrides and secrets: they could not be read.`
+      )
+      return {}
     }
   }
 
@@ -191,22 +240,30 @@ export function createProjectEnvService(options: ProjectEnvServiceOptions): Proj
     },
 
     async spawnEnv(projectId) {
-      try {
-        const [overrides, secrets] = await Promise.all([
-          store.readOverrides(projectId),
-          store.readSecrets(projectId)
-        ])
-        return { ...toRecord(overrides), ...toRecord(secrets) }
-      } catch {
-        // Neither half alone: an override could then stand in for the secret
-        // meant to win over it. The cause stays out: it may quote a value.
-        warn(
-          `Starting project ${projectId} without its environment overrides and secrets: they could not be read.`
-        )
-        return {}
-      }
+      const [inherited, own] = await Promise.all([
+        readGlobalSecrets(projectId),
+        readProjectEnv(projectId)
+      ])
+      return { ...inherited, ...own }
     },
 
-    removeProject: (projectId) => store.removeProject(projectId)
+    removeProject: (projectId) => store.removeProject(projectId),
+
+    getGlobal: () => globalSnapshot(),
+
+    async setGlobalSecret({ key, value }) {
+      await globalSecrets.setSecret(key, value)
+      return globalSnapshot()
+    },
+
+    async deleteGlobalSecret({ key }) {
+      await globalSecrets.deleteSecret(key)
+      return globalSnapshot()
+    },
+
+    async revealGlobalSecret({ key }) {
+      const secrets = await globalSecrets.readSecrets()
+      return secrets.find((entry) => entry.key === key)?.value ?? null
+    }
   }
 }
