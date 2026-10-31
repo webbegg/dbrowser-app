@@ -24,6 +24,7 @@ import {
   decodeWorkspaceReviewReport,
   decodeWorkspaceTargetInput,
   isThemeSource,
+  type ActiveWorkspaceBusyReading,
   type ActiveWorkspaceSnapshot,
   type AddProjectResult,
   type AppInfo,
@@ -344,6 +345,10 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   ipc.handle(IPC_CHANNELS.activeWorkspaceGet, async (): Promise<ActiveWorkspaceSnapshot> => ({
     activeProjectId: await deps.workspace.get()
   }))
+
+  ipc.handle(IPC_CHANNELS.activeWorkspaceBusy, (): Promise<ActiveWorkspaceBusyReading> =>
+    deps.workspace.busy()
+  )
 
   ipc.handle(
     IPC_CHANNELS.activeWorkspacePreview,

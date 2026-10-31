@@ -91,6 +91,31 @@ function harness(
   return { service, teardowns, saved, events, log }
 }
 
+describe('createActiveWorkspaceService.busy', () => {
+  it('reads the busy work of the active workspace, stopping nothing', async () => {
+    const { service, teardowns, events } = harness({
+      persisted: 'web',
+      running: { web: { devServer: true, busyTerminals: 1, idleTerminals: 2, browser: true } }
+    })
+
+    expect(await service.busy()).toEqual({
+      activeProjectId: 'web',
+      busy: ['devServer', 'busyTerminal']
+    })
+    expect(await service.get()).toBe('web')
+    expect(teardowns).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  it('reads nothing busy for a quiet workspace or none', async () => {
+    const quiet = harness({ persisted: 'web', running: { web: { idleTerminals: 1 } } })
+    expect(await quiet.service.busy()).toEqual({ activeProjectId: 'web', busy: [] })
+
+    const none = harness({ running: { web: { devServer: true } } })
+    expect(await none.service.busy()).toEqual({ activeProjectId: null, busy: [] })
+  })
+})
+
 describe('createActiveWorkspaceService.preview', () => {
   it('asks first when the active workspace runs a dev server', async () => {
     const { service } = harness({ persisted: 'web', running: { web: { devServer: true } } })

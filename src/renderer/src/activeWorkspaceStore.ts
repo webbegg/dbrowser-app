@@ -6,11 +6,13 @@
  * something busy would stop. The launcher shows `previewSwitch` itself and
  * then commits with `{ confirmed: true }`, so it never asks a second time.
  * Removing a project asks `previewRemoval` what the removal stops; main
- * switches to none itself while removing it.
+ * switches to none itself while removing it. `readBusy` reads what busy work
+ * the active workspace runs now (the rail's running dot).
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import type {
+  ActiveWorkspaceBusyReading,
   DesktopBridge,
   WorkspaceSwitchPreview,
   WorkspaceTeardownFailure
@@ -21,6 +23,7 @@ type WorkspaceBridge = Pick<
   DesktopBridge,
   'getActiveWorkspace' | 'previewWorkspaceSwitch' | 'switchWorkspace' | 'onActiveWorkspaceChange'
 >
+type BusyBridge = Pick<DesktopBridge, 'getActiveWorkspaceBusy'>
 
 /** Teardown steps that failed while leaving a workspace. */
 export interface WorkspaceSwitchFailures {
@@ -58,6 +61,11 @@ export interface ActiveWorkspaceState {
    * is the active workspace, `null` (nothing stops) otherwise. Changes nothing.
    */
   previewRemoval: (projectId: string) => Promise<WorkspaceSwitchPreview | null>
+  /**
+   * The busy work the active workspace runs now, as main reads it; `null`
+   * outside the desktop app. Changes nothing; rejects when main cannot read it.
+   */
+  readBusy: () => Promise<ActiveWorkspaceBusyReading | null>
   confirmSwitch: () => void
   cancelSwitch: () => void
   dismissFailures: () => void
@@ -78,7 +86,7 @@ function isWorkspaceBridge(
 }
 
 export function createActiveWorkspaceStore(
-  readBridge: () => Partial<WorkspaceBridge> | undefined
+  readBridge: () => Partial<WorkspaceBridge & BusyBridge> | undefined
 ): UseBoundStore<StoreApi<ActiveWorkspaceState>> {
   let loading: Promise<void> | null = null
   let subscribed = false
@@ -175,6 +183,10 @@ export function createActiveWorkspaceStore(
       const bridge = readBridge()
       if (!isWorkspaceBridge(bridge)) return null
       return bridge.previewWorkspaceSwitch(null)
+    },
+    readBusy: async () => {
+      const bridge = readBridge()
+      return bridge?.getActiveWorkspaceBusy === undefined ? null : bridge.getActiveWorkspaceBusy()
     },
     confirmSwitch: () => {
       set({ pending: null })

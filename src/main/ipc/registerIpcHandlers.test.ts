@@ -320,6 +320,7 @@ beforeEach(() => {
   workspaceListeners = []
   workspace = {
     get: vi.fn(async () => 'project-1'),
+    busy: vi.fn(async () => ({ activeProjectId: 'project-1', busy: ['devServer' as const] })),
     preview: vi.fn(async () => SWITCH_PREVIEW),
     switchTo: vi.fn(async (projectId: string | null) => ({
       activeProjectId: projectId,
@@ -1182,6 +1183,14 @@ describe('registerIpcHandlers', () => {
     }
     expect(workspace.preview).toHaveBeenCalledTimes(1)
     expect(workspace.switchTo).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the busy work of the active workspace', async () => {
+    await expect(invoke(IPC_CHANNELS.activeWorkspaceBusy)).resolves.toEqual({
+      activeProjectId: 'project-1',
+      busy: ['devServer']
+    })
+    expect(workspace.preview).not.toHaveBeenCalled()
   })
 
   it('pushes every active workspace change to every window', () => {

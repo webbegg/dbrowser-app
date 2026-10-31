@@ -15,6 +15,7 @@
  */
 import {
   WORKSPACE_TEARDOWN_STEPS,
+  type ActiveWorkspaceBusyReading,
   type WorkspaceBusy,
   type WorkspaceCloses,
   type WorkspaceSwitchPreview,
@@ -65,6 +66,8 @@ export interface ActiveWorkspaceServiceOptions {
 export interface ActiveWorkspaceService {
   /** The active workspace (`null` for none), once the persisted one was restored. */
   get(): Promise<string | null>
+  /** The busy work the active workspace runs now (the rail's running dot); stops nothing. */
+  busy(): Promise<ActiveWorkspaceBusyReading>
   /** What switching to `to` (a project, or `null` for none) would stop. */
   preview(to: string | null): Promise<WorkspaceSwitchPreview>
   /**
@@ -175,6 +178,12 @@ export function createActiveWorkspaceService(
 
   return {
     get: () => restore().then(() => active),
+    busy: async () => {
+      await restore()
+      const activeProjectId = active
+      if (activeProjectId === null) return { activeProjectId, busy: [] }
+      return { activeProjectId, busy: (await closesOf(activeProjectId)).filter(isBusy) }
+    },
     preview: async (to) => {
       await restore()
       const from = active

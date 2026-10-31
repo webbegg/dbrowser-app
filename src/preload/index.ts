@@ -65,6 +65,7 @@ const bridge: DesktopBridge = {
     }
   },
   getActiveWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceGet),
+  getActiveWorkspaceBusy: () => ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceBusy),
   previewWorkspaceSwitch: (projectId) =>
     ipcRenderer.invoke(IPC_CHANNELS.activeWorkspacePreview, { projectId }),
   switchWorkspace: (projectId) =>

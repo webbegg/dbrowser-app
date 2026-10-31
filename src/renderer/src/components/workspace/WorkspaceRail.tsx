@@ -20,7 +20,7 @@ import type { ReactNode } from 'react'
 
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { useActiveWorkspaceRunning } from '@renderer/hooks/useActiveWorkspaceRunning'
+import { useActiveWorkspaceBusy } from '@renderer/hooks/useActiveWorkspaceBusy'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { useProjectsStore } from '@renderer/projectsStore'
@@ -107,7 +107,7 @@ function WorkspaceAvatar({
       ? null
       : (state.projects?.find((project) => project.id === activeProjectId)?.title ?? null)
   )
-  const running = useActiveWorkspaceRunning()
+  const running = useActiveWorkspaceBusy()
   const label = title === null ? 'Open a workspace' : `${title} — switch workspace`
 
   return (

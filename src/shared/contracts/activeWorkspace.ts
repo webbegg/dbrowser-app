@@ -48,6 +48,13 @@ export interface ActiveWorkspaceSnapshot {
   readonly activeProjectId: string | null
 }
 
+/** The busy work the active workspace runs now: leaving it would ask first. */
+export interface ActiveWorkspaceBusyReading {
+  readonly activeProjectId: string | null
+  /** Empty when nothing busy runs, or no workspace is active. */
+  readonly busy: readonly WorkspaceBusy[]
+}
+
 /** A switch or preview target: a project id, or `null` for no active workspace. */
 export interface WorkspaceTargetInput {
   readonly projectId: string | null

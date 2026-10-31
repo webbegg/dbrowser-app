@@ -7,6 +7,7 @@
  */
 
 import type {
+  ActiveWorkspaceBusyReading,
   ActiveWorkspaceSnapshot,
   WorkspaceSwitchPreview,
   WorkspaceSwitchResult
@@ -98,6 +99,7 @@ export const IPC_CHANNELS = {
   revealProject: 'desktop:reveal-project',
   projectsChanged: 'desktop:projects-changed',
   activeWorkspaceGet: 'desktop:active-workspace-get',
+  activeWorkspaceBusy: 'desktop:active-workspace-busy',
   activeWorkspacePreview: 'desktop:active-workspace-preview',
   activeWorkspaceSwitch: 'desktop:active-workspace-switch',
   activeWorkspaceChanged: 'desktop:active-workspace-changed',
@@ -236,6 +238,8 @@ export interface DesktopBridge {
   onProjectsChanged: (listener: (projects: Project[]) => void) => () => void
   /** The active workspace: the one project dbrowser runs (`null` for none). */
   getActiveWorkspace: () => Promise<ActiveWorkspaceSnapshot>
+  /** The busy work the active workspace runs now; stops nothing. */
+  getActiveWorkspaceBusy: () => Promise<ActiveWorkspaceBusyReading>
   /** What switching to a project (or to none) would stop, and whether to ask first. */
   previewWorkspaceSwitch: (projectId: string | null) => Promise<WorkspaceSwitchPreview>
   /**

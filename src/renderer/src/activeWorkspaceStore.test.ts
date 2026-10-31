@@ -10,7 +10,11 @@ import { createActiveWorkspaceStore } from './activeWorkspaceStore'
 
 type WorkspaceBridge = Pick<
   DesktopBridge,
-  'getActiveWorkspace' | 'previewWorkspaceSwitch' | 'switchWorkspace' | 'onActiveWorkspaceChange'
+  | 'getActiveWorkspace'
+  | 'getActiveWorkspaceBusy'
+  | 'previewWorkspaceSwitch'
+  | 'switchWorkspace'
+  | 'onActiveWorkspaceChange'
 >
 
 function preview(
@@ -39,6 +43,10 @@ function fakeBridge(
   let listener: ((snapshot: ActiveWorkspaceSnapshot) => void) | null = null
   const bridge: WorkspaceBridge = {
     getActiveWorkspace: vi.fn(async () => ({ activeProjectId: active })),
+    getActiveWorkspaceBusy: vi.fn(async () => ({
+      activeProjectId: active,
+      busy: options.busy === true && active !== null ? (['devServer'] as const) : []
+    })),
     previewWorkspaceSwitch: vi.fn(async (to: string | null) =>
       preview(active, to, options.busy === true ? ['devServer'] : [])
     ),
@@ -202,6 +210,26 @@ describe('createActiveWorkspaceStore.previewSwitch', () => {
     const store = createActiveWorkspaceStore(() => undefined)
 
     await expect(store.getState().previewSwitch('api')).resolves.toBeNull()
+  })
+})
+
+describe('createActiveWorkspaceStore.readBusy', () => {
+  it("returns main's reading of the active workspace's busy work, previewing nothing", async () => {
+    const { bridge } = fakeBridge({ active: 'web', busy: true })
+    const store = createActiveWorkspaceStore(() => bridge)
+
+    await expect(store.getState().readBusy()).resolves.toEqual({
+      activeProjectId: 'web',
+      busy: ['devServer']
+    })
+    expect(bridge.previewWorkspaceSwitch).not.toHaveBeenCalled()
+    expect(bridge.switchWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing outside the desktop app', async () => {
+    const store = createActiveWorkspaceStore(() => undefined)
+
+    await expect(store.getState().readBusy()).resolves.toBeNull()
   })
 })
 
