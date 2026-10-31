@@ -42,7 +42,8 @@ describe('createSettingsStore', () => {
 
     await expect(createSettingsStore({ directory }).load()).resolves.toEqual({
       onboardingCompletedAt: null,
-      appearanceMode: 'light'
+      appearanceMode: 'light',
+      activeWorkspaceId: null
     })
   })
 
@@ -55,7 +56,8 @@ describe('createSettingsStore', () => {
 
     await expect(createSettingsStore({ directory }).load()).resolves.toEqual({
       onboardingCompletedAt: '2026-10-14T10:00:00.000Z',
-      appearanceMode: 'system'
+      appearanceMode: 'system',
+      activeWorkspaceId: null
     })
   })
 
@@ -69,7 +71,8 @@ describe('createSettingsStore', () => {
 
     await expect(store.update({ appearanceMode: 'light' })).resolves.toEqual({
       onboardingCompletedAt: '2026-01-01T00:00:00.000Z',
-      appearanceMode: 'light'
+      appearanceMode: 'light',
+      activeWorkspaceId: null
     })
   })
 
@@ -113,7 +116,8 @@ describe('createSettingsStore', () => {
     expect(raw).toEqual({
       futureSetting: { a: 1 },
       appearanceMode: 'dark',
-      onboardingCompletedAt: '2026-10-14T10:00:00.000Z'
+      onboardingCompletedAt: '2026-10-14T10:00:00.000Z',
+      activeWorkspaceId: null
     })
   })
 
@@ -127,7 +131,8 @@ describe('createSettingsStore', () => {
 
     await expect(createSettingsStore({ directory }).load()).resolves.toEqual({
       onboardingCompletedAt: '2026-10-14T10:00:00.000Z',
-      appearanceMode: 'light'
+      appearanceMode: 'light',
+      activeWorkspaceId: null
     })
   })
 
@@ -162,7 +167,8 @@ describe('createSettingsStore', () => {
     // A later update still goes through once the disk recovers.
     const healthy = createSettingsStore({ directory })
     await expect(healthy.update({ appearanceMode: 'system' })).resolves.toMatchObject({
-      appearanceMode: 'system'
+      appearanceMode: 'system',
+      activeWorkspaceId: null
     })
   })
 })
