@@ -3,7 +3,8 @@
  * `load` reads it once and follows main's change pushes. Opening another
  * project goes through `requestSwitch`, which previews the switch and asks
  * first (`pending`, answered with `confirmSwitch` or `cancelSwitch`) only when
- * something busy would stop.
+ * something busy would stop. Removing a project asks `previewRemoval` what
+ * the removal stops; main switches to none itself while removing it.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
@@ -40,6 +41,11 @@ export interface ActiveWorkspaceState {
    * once it is active, `false` when the user stays or main refuses.
    */
   requestSwitch: (projectId: string | null) => Promise<boolean>
+  /**
+   * What removing `projectId` stops: the preview of a switch to none when it
+   * is the active workspace, `null` (nothing stops) otherwise. Changes nothing.
+   */
+  previewRemoval: (projectId: string) => Promise<WorkspaceSwitchPreview | null>
   confirmSwitch: () => void
   cancelSwitch: () => void
   dismissFailures: () => void
@@ -145,6 +151,13 @@ export function createActiveWorkspaceStore(
         set({ error: ipcErrorMessage(cause) })
         return false
       }
+    },
+    previewRemoval: async (projectId) => {
+      await get().load()
+      if (get().activeProjectId !== projectId) return null
+      const bridge = readBridge()
+      if (!isWorkspaceBridge(bridge)) return null
+      return bridge.previewWorkspaceSwitch(null)
     },
     confirmSwitch: () => {
       set({ pending: null })
