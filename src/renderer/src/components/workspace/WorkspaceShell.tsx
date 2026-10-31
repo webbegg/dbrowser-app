@@ -1,0 +1,50 @@
+/**
+ * The app shell around every page: the workspace rail, the routed page and,
+ * over everything, the workspace launcher. With no active workspace the
+ * launcher is the home screen; otherwise the rail's avatar opens it, and it
+ * closes again once the active workspace changes.
+ *
+ * Pages still sit in a collapsed sidebar provider, which their titlebars key
+ * off; the rail already clears the macOS traffic lights, so titlebar content
+ * starts at the page's own edge.
+ */
+import { useLocation } from '@tanstack/react-router'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
+import { NavigationHistoryShortcuts } from '@renderer/components/NavigationHistoryShortcuts'
+import { SidebarProvider } from '@renderer/components/ui/sidebar'
+import { useProjectsStore } from '@renderer/projectsStore'
+import { WorkspaceLauncher } from './WorkspaceLauncher'
+import { WorkspaceRail } from './WorkspaceRail'
+
+const PAGE_STYLE = { '--workspace-titlebar-content-left': '16px' } as CSSProperties
+
+export function WorkspaceShell({ children }: { readonly children: ReactNode }): React.JSX.Element {
+  const loadProjects = useProjectsStore((state) => state.load)
+  const loaded = useActiveWorkspaceStore((state) => state.loaded)
+  const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
+  const isHomeRoute = useLocation({ select: (location) => location.pathname === '/' })
+  // The launcher stays open for the workspace it was opened from.
+  const [openedFrom, setOpenedFrom] = useState<{ readonly projectId: string | null } | null>(null)
+
+  useEffect(() => {
+    void loadProjects()
+  }, [loadProjects])
+
+  const isHome = loaded && activeProjectId === null && isHomeRoute
+  const showLauncher = isHome || openedFrom?.projectId === activeProjectId
+
+  return (
+    <div className="flex h-dvh min-h-0 w-full">
+      <WorkspaceRail onOpenLauncher={() => setOpenedFrom({ projectId: activeProjectId })} />
+      <SidebarProvider className="h-dvh! min-h-0! min-w-0 flex-1" open={false} style={PAGE_STYLE}>
+        {children}
+      </SidebarProvider>
+      {showLauncher ? (
+        <WorkspaceLauncher closable={!isHome} onClose={() => setOpenedFrom(null)} />
+      ) : null}
+      <NavigationHistoryShortcuts />
+    </div>
+  )
+}

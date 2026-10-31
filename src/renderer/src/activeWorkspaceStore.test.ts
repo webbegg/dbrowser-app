@@ -135,6 +135,17 @@ describe('createActiveWorkspaceStore.requestSwitch', () => {
     expect(bridge.switchWorkspace).toHaveBeenCalledExactlyOnceWith('docs')
   })
 
+  it('switches without asking once the user already saw what stops', async () => {
+    const { bridge } = fakeBridge({ active: 'web', busy: true })
+    const store = createActiveWorkspaceStore(() => bridge)
+    await store.getState().load()
+
+    await expect(store.getState().requestSwitch('api', { confirmed: true })).resolves.toBe(true)
+    expect(bridge.switchWorkspace).toHaveBeenCalledExactlyOnceWith('api')
+    expect(bridge.previewWorkspaceSwitch).not.toHaveBeenCalled()
+    expect(store.getState()).toMatchObject({ activeProjectId: 'api', pending: null })
+  })
+
   it('asks main nothing when the target is already active', async () => {
     const { bridge } = fakeBridge({ active: 'web', busy: true })
     const store = createActiveWorkspaceStore(() => bridge)
@@ -172,6 +183,25 @@ describe('createActiveWorkspaceStore.requestSwitch', () => {
       error: 'Project not found'
     })
     error.mockRestore()
+  })
+})
+
+describe('createActiveWorkspaceStore.previewSwitch', () => {
+  it("returns main's preview of leaving the active workspace for a target", async () => {
+    const { bridge } = fakeBridge({ active: 'web', busy: true })
+    const store = createActiveWorkspaceStore(() => bridge)
+
+    await expect(store.getState().previewSwitch('api')).resolves.toEqual(
+      preview('web', 'api', ['devServer'])
+    )
+    expect(bridge.switchWorkspace).not.toHaveBeenCalled()
+    expect(store.getState().pending).toBeNull()
+  })
+
+  it('has no preview outside the desktop app', async () => {
+    const store = createActiveWorkspaceStore(() => undefined)
+
+    await expect(store.getState().previewSwitch('api')).resolves.toBeNull()
   })
 })
 

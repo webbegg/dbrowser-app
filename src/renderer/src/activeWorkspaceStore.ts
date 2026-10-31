@@ -3,8 +3,10 @@
  * `load` reads it once and follows main's change pushes. Opening another
  * project goes through `requestSwitch`, which previews the switch and asks
  * first (`pending`, answered with `confirmSwitch` or `cancelSwitch`) only when
- * something busy would stop. Removing a project asks `previewRemoval` what
- * the removal stops; main switches to none itself while removing it.
+ * something busy would stop. The launcher shows `previewSwitch` itself and
+ * then commits with `{ confirmed: true }`, so it never asks a second time.
+ * Removing a project asks `previewRemoval` what the removal stops; main
+ * switches to none itself while removing it.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
@@ -26,6 +28,11 @@ export interface WorkspaceSwitchFailures {
   readonly failures: readonly WorkspaceTeardownFailure[]
 }
 
+export interface RequestSwitchOptions {
+  /** The user already saw what stops (the launcher's preview): switch without asking. */
+  readonly confirmed?: boolean
+}
+
 export interface ActiveWorkspaceState {
   readonly activeProjectId: string | null
   /** `false` until the first load finishes. */
@@ -40,7 +47,12 @@ export interface ActiveWorkspaceState {
    * Makes `projectId` the active workspace (`null` for none). Resolves `true`
    * once it is active, `false` when the user stays or main refuses.
    */
-  requestSwitch: (projectId: string | null) => Promise<boolean>
+  requestSwitch: (projectId: string | null, options?: RequestSwitchOptions) => Promise<boolean>
+  /**
+   * What switching to `projectId` would stop, as main previews it; `null`
+   * outside the desktop app. Rejects when main cannot read it.
+   */
+  previewSwitch: (projectId: string | null) => Promise<WorkspaceSwitchPreview | null>
   /**
    * What removing `projectId` stops: the preview of a switch to none when it
    * is the active workspace, `null` (nothing stops) otherwise. Changes nothing.
@@ -112,7 +124,7 @@ export function createActiveWorkspaceStore(
       })()
       return loading
     },
-    requestSwitch: async (projectId) => {
+    requestSwitch: async (projectId, options = {}) => {
       // A newer request replaces an unanswered question.
       if (get().pending !== null) {
         set({ pending: null })
@@ -127,8 +139,9 @@ export function createActiveWorkspaceStore(
         return false
       }
       try {
-        const preview = await bridge.previewWorkspaceSwitch(projectId)
-        if (preview.needsConfirm) {
+        const preview =
+          options.confirmed === true ? null : await bridge.previewWorkspaceSwitch(projectId)
+        if (preview?.needsConfirm === true) {
           const confirmed = await new Promise<boolean>((resolve) => {
             settle(false)
             answer = resolve
@@ -151,6 +164,10 @@ export function createActiveWorkspaceStore(
         set({ error: ipcErrorMessage(cause) })
         return false
       }
+    },
+    previewSwitch: async (projectId) => {
+      const bridge = readBridge()
+      return isWorkspaceBridge(bridge) ? bridge.previewWorkspaceSwitch(projectId) : null
     },
     previewRemoval: async (projectId) => {
       await get().load()

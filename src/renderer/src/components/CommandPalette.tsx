@@ -67,7 +67,6 @@ import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
-import { requestSidebarToggle } from './AppSidebarLayout'
 import { CommandPaletteContent } from './CommandPaletteContent'
 import {
   ADDON_ICON_CLASS,
@@ -373,7 +372,6 @@ function OpenCommandPaletteDialog(props: {
       },
       goToPullRequests: () => navigate({ to: '/pull-requests' }),
       openSettings: () => navigate({ to: '/settings' }),
-      toggleSidebar: requestSidebarToggle,
       toggleRightPanel,
       appearanceMode,
       setAppearanceMode: (mode) => {
