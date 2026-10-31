@@ -4,8 +4,8 @@
  * flight and its last failure.
  *
  * Every write answers a fresh snapshot, which replaces the current one. A
- * read only applies when no write started after it was requested, so an
- * older read never undoes a write.
+ * read only applies when no write is in flight and none started after it
+ * was requested, so an older read never undoes a write.
  *
  * Secret values never enter this store: `revealSecret` hands the value to
  * the caller, which keeps it only while it is shown. Errors carry main's
@@ -51,7 +51,9 @@ export function createGlobalEnvStore(
   readBridge: () => Partial<GlobalEnvBridge> | undefined
 ): UseBoundStore<StoreApi<GlobalEnvState>> {
   let ticks = 0
+  /** The tick of the latest write started. */
   let lastWriteAt = 0
+  let writesInFlight = 0
 
   const method = <K extends keyof GlobalEnvBridge>(name: K): GlobalEnvBridge[K] => {
     const found = readBridge()?.[name]
@@ -62,6 +64,7 @@ export function createGlobalEnvStore(
   return create<GlobalEnvState>()((set) => {
     const write = async (key: string, call: () => Promise<unknown>): Promise<void> => {
       lastWriteAt = ++ticks
+      writesInFlight += 1
       set((state) => {
         const errors = { ...state.errors }
         delete errors[key]
@@ -74,6 +77,7 @@ export function createGlobalEnvStore(
         set((state) => ({ errors: { ...state.errors, [key]: message } }))
         throw new Error(message)
       } finally {
+        writesInFlight -= 1
         set((state) => {
           const index = state.pending.indexOf(key)
           return index < 0 ? state : { pending: state.pending.filter((_, at) => at !== index) }
@@ -91,9 +95,11 @@ export function createGlobalEnvStore(
         const requestedAt = ++ticks
         try {
           const snapshot = decode(await method('getGlobalEnv')())
-          if (lastWriteAt > requestedAt) return
+          // A write started since answers a newer snapshot of its own.
+          if (writesInFlight > 0 || lastWriteAt > requestedAt) return
           set({ snapshot, loadError: null })
         } catch (cause) {
+          console.warn('Could not read the global secrets.', cause)
           if (lastWriteAt > requestedAt) return
           set({ loadError: ipcErrorMessage(cause) })
         }
