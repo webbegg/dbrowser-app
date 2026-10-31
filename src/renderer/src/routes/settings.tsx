@@ -5,6 +5,7 @@ import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { AgentToolsSettings } from '@renderer/components/settings/AgentToolsSettings'
 import { AgentsSettings } from '@renderer/components/settings/AgentsSettings'
 import { AppearanceSettings } from '@renderer/components/settings/AppearanceSettings'
+import { EnvironmentSettings } from '@renderer/components/settings/EnvironmentSettings'
 import { OpenSourceLicenses } from '@renderer/components/settings/OpenSourceLicenses'
 import { SourceControlSettings } from '@renderer/components/settings/SourceControlSettings'
 
@@ -75,6 +76,13 @@ function SettingsRoute(): React.JSX.Element {
         description="Where the Pull Requests list reads from."
       >
         <SourceControlSettings />
+      </SettingsSection>
+      <SettingsSection
+        id="environment"
+        title="Environment"
+        description="Secrets every project's terminals and dev server get, unless the project sets the same name itself."
+      >
+        <EnvironmentSettings />
       </SettingsSection>
       <SettingsSection
         id="open-source-licenses"

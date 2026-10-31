@@ -6,8 +6,9 @@
  * ask first. Without OS encryption nothing can be saved, and the tab says so.
  *
  * The panel knows no scope: its caller hands it the secret keys (with each
- * row's pending and error state), whether encryption is available, and the
- * actions that write, reveal and delete them.
+ * row's pending and error state), whether encryption is available, the
+ * actions that write, reveal and delete them, and (optionally) the copy that
+ * says where the secrets go; a project's copy by default.
  */
 import { EyeIcon, EyeOffIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -48,15 +49,36 @@ export interface SecretsPanelActions {
   readonly revealSecret: (key: string) => Promise<string | null>
 }
 
+/** The sentences that depend on where the secrets go. */
+export interface SecretsPanelCopy {
+  readonly intro: string
+  readonly unavailable: string
+  readonly dialogDescription: string
+  readonly deleteDescription: string
+}
+
+const PROJECT_SECRETS_COPY: SecretsPanelCopy = {
+  intro:
+    'Encrypted with your system keychain and injected like overrides; a secret wins over an override with the same name.',
+  unavailable:
+    'This system offers no encryption for dbrowser to use, so secrets cannot be saved or read. Use overrides for values that are not sensitive.',
+  dialogDescription:
+    "Stored encrypted with your system keychain and injected into this project's dev server and new terminals.",
+  deleteDescription:
+    'The secret is removed from dbrowser. New dev server runs and terminals no longer get it.'
+}
+
 /** Sets a new secret, or replaces one (`fixedKey`). Saving is the confirmation. */
 function SecretDialog({
   setSecret,
+  description,
   open,
   onOpenChange,
   fixedKey,
   takenKeys
 }: {
   setSecret: SecretsPanelActions['setSecret']
+  description: string
   open: boolean
   onOpenChange: (open: boolean) => void
   fixedKey: string | null
@@ -100,10 +122,7 @@ function SecretDialog({
         <form onSubmit={save} className="contents">
           <DialogHeader>
             <DialogTitle>{fixedKey === null ? 'Add a secret' : `Replace ${fixedKey}`}</DialogTitle>
-            <DialogDescription>
-              Stored encrypted with your system keychain and injected into this project&apos;s dev
-              server and new terminals.
-            </DialogDescription>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-3">
             {fixedKey === null ? (
@@ -153,12 +172,14 @@ function SecretDialog({
 
 function SecretRow({
   actions,
+  copy,
   secretKey,
   editable,
   pending,
   error
 }: {
   actions: SecretsPanelActions
+  copy: SecretsPanelCopy
   secretKey: string
   editable: boolean
   pending: boolean
@@ -237,6 +258,7 @@ function SecretRow({
       {error ? <p className="text-destructive-foreground text-xs">{error}</p> : null}
       <SecretDialog
         setSecret={actions.setSecret}
+        description={copy.dialogDescription}
         open={replacing}
         onOpenChange={setReplacing}
         fixedKey={secretKey}
@@ -246,7 +268,7 @@ function SecretRow({
         open={confirmingDelete}
         onOpenChange={setConfirmingDelete}
         title={`Delete ${secretKey}?`}
-        description="The secret is removed from dbrowser. New dev server runs and terminals no longer get it."
+        description={copy.deleteDescription}
         confirmLabel="Delete"
         onConfirm={() => {
           setRevealed(null)
@@ -262,28 +284,24 @@ function SecretRow({
 export function EnvSecretsPanel({
   secrets,
   available,
-  actions
+  actions,
+  copy = PROJECT_SECRETS_COPY
 }: {
   secrets: readonly SecretsPanelItem[]
   /** Whether the system offers encryption; without it nothing can be saved or read. */
   available: boolean
   actions: SecretsPanelActions
+  copy?: SecretsPanelCopy
 }): React.JSX.Element {
   const [adding, setAdding] = useState(false)
   const keys = secrets.map((secret) => secret.key)
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-muted-foreground text-xs">
-        Encrypted with your system keychain and injected like overrides; a secret wins over an
-        override with the same name.
-      </p>
+      <p className="text-muted-foreground text-xs">{copy.intro}</p>
       {available ? null : (
         <Alert variant="warning">
-          <AlertDescription>
-            This system offers no encryption for dbrowser to use, so secrets cannot be saved or
-            read. Use overrides for values that are not sensitive.
-          </AlertDescription>
+          <AlertDescription>{copy.unavailable}</AlertDescription>
         </Alert>
       )}
       {secrets.length === 0 ? (
@@ -294,6 +312,7 @@ export function EnvSecretsPanel({
             <SecretRow
               key={secret.key}
               actions={actions}
+              copy={copy}
               secretKey={secret.key}
               editable={available}
               pending={secret.pending ?? false}
@@ -310,6 +329,7 @@ export function EnvSecretsPanel({
       </div>
       <SecretDialog
         setSecret={actions.setSecret}
+        description={copy.dialogDescription}
         open={adding}
         onOpenChange={setAdding}
         fixedKey={null}
