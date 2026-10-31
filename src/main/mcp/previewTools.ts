@@ -13,7 +13,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import * as z from 'zod'
 
-import { MAX_MCP_PROJECT_ID_LENGTH } from '@shared/contracts/mcp'
+import { MAX_PROJECT_ID_LENGTH } from '@shared/contracts/project'
 import { resolveProjectId, type McpActiveWorkspace } from './automationToolInputs'
 
 /** A project's open browser, as main reads it from the guest. */
@@ -33,7 +33,7 @@ export interface PreviewToolDependencies {
 const projectIdInput = z
   .string()
   .min(1)
-  .max(MAX_MCP_PROJECT_ID_LENGTH)
+  .max(MAX_PROJECT_ID_LENGTH)
   .describe(
     "The active workspace's project id. Omit it to list every open browser; any other " +
       'project is refused.'

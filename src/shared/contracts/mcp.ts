@@ -10,8 +10,7 @@
  * carries project ids only, never the CDP URL or its token.
  */
 
-/** Longest accepted project id (matches the other project inputs). */
-export const MAX_MCP_PROJECT_ID_LENGTH = 200
+import { isProjectId } from './project'
 
 export type McpServerState = 'starting' | 'running' | 'failed' | 'stopped'
 
@@ -39,10 +38,6 @@ type UnknownRecord = Record<string, unknown>
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isProjectId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_MCP_PROJECT_ID_LENGTH
 }
 
 export function decodeMcpDrivingSnapshot(value: unknown): McpDrivingSnapshot | null {

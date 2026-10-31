@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  MAX_WORKSPACE_PROJECT_ID_LENGTH,
-  decodeActiveWorkspaceSnapshot,
-  decodeWorkspaceTargetInput
-} from './activeWorkspace'
+import { decodeActiveWorkspaceSnapshot, decodeWorkspaceTargetInput } from './activeWorkspace'
+import { MAX_PROJECT_ID_LENGTH } from './project'
 
 describe('decodeWorkspaceTargetInput', () => {
   it('accepts a project id or null', () => {
@@ -20,7 +17,7 @@ describe('decodeWorkspaceTargetInput', () => {
     expect(decodeWorkspaceTargetInput({ projectId: '' })).toBeNull()
     expect(decodeWorkspaceTargetInput({ projectId: 7 })).toBeNull()
     expect(
-      decodeWorkspaceTargetInput({ projectId: 'x'.repeat(MAX_WORKSPACE_PROJECT_ID_LENGTH + 1) })
+      decodeWorkspaceTargetInput({ projectId: 'x'.repeat(MAX_PROJECT_ID_LENGTH + 1) })
     ).toBeNull()
   })
 })

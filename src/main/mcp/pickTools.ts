@@ -11,7 +11,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import * as z from 'zod'
 
-import { MAX_MCP_PROJECT_ID_LENGTH } from '@shared/contracts/mcp'
+import { MAX_PROJECT_ID_LENGTH } from '@shared/contracts/project'
 import type { PickedElement } from '@shared/contracts/pick'
 import { formatPickedElement } from '../preview/elementPick'
 import { resolveProjectId, type McpActiveWorkspace } from './automationToolInputs'
@@ -57,7 +57,7 @@ export function registerPickTools(server: McpServer, deps: PickToolDependencies)
         projectId: z
           .string()
           .min(1)
-          .max(MAX_MCP_PROJECT_ID_LENGTH)
+          .max(MAX_PROJECT_ID_LENGTH)
           .optional()
           .describe(
             "The active workspace's project id. Omit it to use the active workspace; any " +

@@ -4,6 +4,8 @@
  * running; the preview says what that is and whether to ask first.
  */
 
+import { isProjectId } from './project'
+
 /** Running work that makes a switch ask before it stops it. */
 export type WorkspaceBusy = 'devServer' | 'busyTerminal' | 'agentDriving'
 
@@ -73,17 +75,8 @@ export interface WorkspaceReviewClosed {
   readonly projectId: string
 }
 
-/** Project ids are store-generated; anything longer is not one of them. */
-export const MAX_WORKSPACE_PROJECT_ID_LENGTH = 200
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isProjectId(value: unknown): value is string {
-  return (
-    typeof value === 'string' && value.length > 0 && value.length <= MAX_WORKSPACE_PROJECT_ID_LENGTH
-  )
 }
 
 export function decodeWorkspaceTargetInput(value: unknown): WorkspaceTargetInput | null {

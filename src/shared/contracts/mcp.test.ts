@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   MAX_MCP_DRIVING_PROJECTS,
-  MAX_MCP_PROJECT_ID_LENGTH,
   decodeMcpAgentActionInput,
   decodeMcpDrivingSnapshot
 } from './mcp'
+import { MAX_PROJECT_ID_LENGTH } from './project'
 
 describe('decodeMcpDrivingSnapshot', () => {
   it('accepts the driving project ids', () => {
@@ -30,7 +30,7 @@ describe('decodeMcpDrivingSnapshot', () => {
     ['a string list', { projectIds: 'p1' }],
     ['a non-string id', { projectIds: [1] }],
     ['an empty id', { projectIds: [''] }],
-    ['a long id', { projectIds: ['x'.repeat(MAX_MCP_PROJECT_ID_LENGTH + 1)] }],
+    ['a long id', { projectIds: ['x'.repeat(MAX_PROJECT_ID_LENGTH + 1)] }],
     [
       'too many ids',
       { projectIds: Array.from({ length: MAX_MCP_DRIVING_PROJECTS + 1 }, (_, i) => `p${i}`) }
