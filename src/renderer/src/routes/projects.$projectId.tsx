@@ -2,6 +2,8 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { EllipsisIcon, FolderOpenIcon, FolderXIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
+import type { WorkspaceSwitchPreview } from '@shared/contracts'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { BrowserMenuItems } from '@renderer/components/browser/BrowserMenuItems'
 import { ProjectBrowser, ProjectBrowserControls } from '@renderer/components/browser/ProjectBrowser'
@@ -27,6 +29,7 @@ import {
 } from '@renderer/components/ui/empty'
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@renderer/components/ui/menu'
 import { toastManager } from '@renderer/components/ui/toast'
+import { describeSwitchStops } from '@renderer/components/workspace/switchWorkspace.logic'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { devServerHasOutput } from '@renderer/devServerStore.logic'
 import { useWorkspacePageGate } from '@renderer/hooks/useWorkspacePageGate'
@@ -47,6 +50,8 @@ export const Route = createFileRoute('/projects/$projectId')({
  * overrides and secrets), zooms the page and opens its DevTools, and removes
  * the project. It renders only for the active workspace: reaching another
  * project's page switches to it first (see `useWorkspacePageGate`).
+ * Removing it ends with no active workspace; when that stops busy work, the
+ * one remove dialog lists everything that stops.
  */
 function ProjectHomeRoute(): React.JSX.Element {
   const { projectId } = Route.useParams()
@@ -58,6 +63,7 @@ function ProjectHomeRoute(): React.JSX.Element {
   const openProject = useProjectsStore((state) => state.openProject)
   const revealProject = useProjectsStore((state) => state.revealProject)
   const removeProject = useProjectsStore((state) => state.removeProject)
+  const previewRemoval = useActiveWorkspaceStore((state) => state.previewRemoval)
   const loadTerminals = useTerminalStore((state) => state.loadTerminals)
   const setDevServerTerminal = useTerminalStore((state) => state.setDevServerTerminal)
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
@@ -65,7 +71,8 @@ function ProjectHomeRoute(): React.JSX.Element {
     const entry = state.projects[projectId]
     return entry?.info && devServerHasOutput(entry.state) ? entry.info.terminalId : null
   })
-  const [confirmingRemove, setConfirmingRemove] = useState(false)
+  // The open remove dialog, with what the removal stops (`null`: nothing to warn about).
+  const [removal, setRemoval] = useState<{ preview: WorkspaceSwitchPreview | null } | null>(null)
   const projectExists = project !== null
   // Only the active workspace's page renders; another project's switches first.
   const isActive = useWorkspacePageGate(projectId, projectExists)
@@ -126,6 +133,20 @@ function ProjectHomeRoute(): React.JSX.Element {
 
   const fileManagerName = getLocalFileManagerName(navigator.platform)
 
+  const askToRemove = (): void => {
+    void previewRemoval(project.id)
+      .then((preview) => setRemoval({ preview }))
+      .catch((cause: unknown) => {
+        toastManager.add({
+          type: 'error',
+          title: 'Failed to remove project',
+          description: ipcErrorMessage(cause)
+        })
+      })
+  }
+  const removalStops =
+    removal?.preview?.needsConfirm === true ? describeSwitchStops(removal.preview.closes) : []
+
   const reveal = (): void => {
     void revealProject(project.id).catch((cause: unknown) => {
       toastManager.add({
@@ -158,7 +179,7 @@ function ProjectHomeRoute(): React.JSX.Element {
             <MenuSeparator />
             <BrowserMenuItems projectId={project.id} />
             <MenuSeparator />
-            <MenuItem variant="destructive" onClick={() => setConfirmingRemove(true)}>
+            <MenuItem variant="destructive" onClick={askToRemove}>
               <Trash2Icon />
               Remove project
             </MenuItem>
@@ -168,20 +189,30 @@ function ProjectHomeRoute(): React.JSX.Element {
       footer={<TerminalDrawer projectId={project.id} />}
     >
       <ProjectBrowser projectId={project.id} projectTitle={project.title} />
-      <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
+      <AlertDialog open={removal !== null} onOpenChange={(open) => !open && setRemoval(null)}>
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>{`Remove ${project.title}?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              Removes the project from dbrowser. Files on disk are not touched.
+              {removalStops.length > 0
+                ? 'Removes the project from dbrowser. Files on disk are not touched. Removing it stops everything it runs:'
+                : 'Removes the project from dbrowser. Files on disk are not touched.'}
             </AlertDialogDescription>
+            {removalStops.length > 0 ? (
+              <ul className="mt-2 list-disc pl-5 text-sm">
+                {removalStops.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="ghost" />}>Cancel</AlertDialogClose>
             <Button
               variant="destructive"
               onClick={() => {
-                setConfirmingRemove(false)
+                setRemoval(null)
+                // Main switches to no active workspace before removing it.
                 void removeProject(project.id)
                   .then(() => navigate({ to: '/' }))
                   .catch((cause: unknown) => {
@@ -193,7 +224,7 @@ function ProjectHomeRoute(): React.JSX.Element {
                   })
               }}
             >
-              Remove project
+              {removalStops.length > 0 ? 'Stop and remove' : 'Remove project'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

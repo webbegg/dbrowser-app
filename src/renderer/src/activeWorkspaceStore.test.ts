@@ -174,3 +174,26 @@ describe('createActiveWorkspaceStore.requestSwitch', () => {
     error.mockRestore()
   })
 })
+
+describe('createActiveWorkspaceStore.previewRemoval', () => {
+  it('previews a switch to none when removing the active workspace', async () => {
+    const { bridge } = fakeBridge({ active: 'web', busy: true })
+    const store = createActiveWorkspaceStore(() => bridge)
+
+    await expect(store.getState().previewRemoval('web')).resolves.toEqual(
+      preview('web', null, ['devServer'])
+    )
+    expect(bridge.previewWorkspaceSwitch).toHaveBeenCalledWith(null)
+    expect(bridge.switchWorkspace).not.toHaveBeenCalled()
+    expect(store.getState()).toMatchObject({ activeProjectId: 'web', pending: null })
+  })
+
+  it('previews nothing when removing an inactive workspace', async () => {
+    const { bridge } = fakeBridge({ active: 'web', busy: true })
+    const store = createActiveWorkspaceStore(() => bridge)
+
+    await expect(store.getState().previewRemoval('api')).resolves.toBeNull()
+    expect(bridge.previewWorkspaceSwitch).not.toHaveBeenCalled()
+    expect(store.getState().activeProjectId).toBe('web')
+  })
+})

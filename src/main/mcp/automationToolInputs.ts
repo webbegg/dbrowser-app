@@ -144,25 +144,40 @@ export function decodeNavigateUrl(url: string): Decoded<string> {
   return ok(url)
 }
 
+/** The active workspace as the MCP tools name it: its project id and title. */
+export interface McpActiveWorkspace {
+  readonly projectId: string
+  readonly title: string
+}
+
 /**
- * The project a call drives: `requested`, or the project dbrowser shows.
- * Either way its browser must be open (`openProjectIds`).
+ * The project a call acts on: always the active workspace. `requested`
+ * may name it, and any other project is refused with a message naming the
+ * active one, so the agent can tell the user. When `openProjectIds` is
+ * given, the workspace's browser must be open too.
  */
 export function resolveProjectId(
   requested: string | undefined,
-  activeProjectId: string | null,
-  openProjectIds: ReadonlyArray<string>
+  active: McpActiveWorkspace | null,
+  openProjectIds?: ReadonlyArray<string>
 ): Decoded<string> {
-  const projectId = requested ?? activeProjectId
-  if (projectId === null) {
+  if (active === null) {
     return fail(
-      'dbrowser is not showing a project. Pass projectId; preview_status lists the open browsers.'
+      'No active workspace in dbrowser. Ask the user to open a workspace in dbrowser first.'
     )
   }
-  if (!openProjectIds.includes(projectId)) {
+  const { projectId, title } = active
+  if (requested !== undefined && requested !== projectId) {
     return fail(
-      `No open browser for project "${projectId}". ` +
-        'Call preview_status without projectId to list the open ones.'
+      `Project "${requested}" is not the active workspace. dbrowser lets agents act only on ` +
+        `the active workspace, "${title}" (${projectId}). Omit projectId to use it, or ask the ` +
+        `user to switch to "${requested}" in dbrowser.`
+    )
+  }
+  if (openProjectIds !== undefined && !openProjectIds.includes(projectId)) {
+    return fail(
+      `No open browser for the active workspace "${title}" (${projectId}). ` +
+        "Ask the user to open the workspace's browser in dbrowser."
     )
   }
   return ok(projectId)

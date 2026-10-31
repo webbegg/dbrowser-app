@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AutomationTimeoutError } from '../automation/automationSessions'
 import { registerAutomationTools } from './automationTools'
+import type { McpActiveWorkspace } from './automationToolInputs'
 import { createToolHarness, resultText } from './toolTestHarness'
 
 interface FakeLocator {
@@ -46,7 +47,7 @@ interface Setup {
 
 function setup(
   options: {
-    active?: string | null
+    active?: McpActiveWorkspace | null
     open?: string[]
     run?: (projectId: string, action: (page: Page) => Promise<unknown>) => Promise<unknown>
   } = {}
@@ -60,7 +61,8 @@ function setup(
   const harness = createToolHarness()
   registerAutomationTools(harness.server, {
     openProjectIds: () => options.open ?? ['project-1', 'project-2'],
-    activeProjectId: () => (options.active === undefined ? 'project-1' : options.active),
+    activeWorkspace: async () =>
+      options.active === undefined ? { projectId: 'project-1', title: 'web' } : options.active,
     sessions: { run: run as never }
   })
   return { harness, page, run }
@@ -71,24 +73,34 @@ afterEach(() => {
 })
 
 describe('automation tool handlers', () => {
-  it('drives the active project by default and the requested one otherwise', async () => {
+  it('drives the active workspace by default and when it is named', async () => {
     const { harness, run } = setup()
     await harness.call('preview_press', { key: 'Enter' })
-    await harness.call('preview_press', { key: 'Enter', projectId: 'project-2' })
-    expect(run.mock.calls.map(([projectId]) => projectId)).toEqual(['project-1', 'project-2'])
+    await harness.call('preview_press', { key: 'Enter', projectId: 'project-1' })
+    expect(run.mock.calls.map(([projectId]) => projectId)).toEqual(['project-1', 'project-1'])
   })
 
-  it('refuses a missing active project and a project without a browser', async () => {
+  it('refuses another workspace, naming the active one', async () => {
+    const { harness, run } = setup()
+    const result = await harness.call('preview_press', { key: 'Enter', projectId: 'project-2' })
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toMatch(/"project-2" is not the active workspace/)
+    expect(resultText(result)).toContain('"web" (project-1)')
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('refuses without an active workspace or its browser', async () => {
     const none = setup({ active: null })
     const noActive = await none.harness.call('preview_press', { key: 'Enter' })
     expect(noActive.isError).toBe(true)
-    expect(resultText(noActive)).toMatch(/Pass projectId/)
+    expect(resultText(noActive)).toMatch(/No active workspace/)
 
-    const { harness, run } = setup()
-    const closed = await harness.call('preview_press', { key: 'Enter', projectId: 'other' })
+    const { harness, run } = setup({ open: [] })
+    const closed = await harness.call('preview_press', { key: 'Enter' })
     expect(closed.isError).toBe(true)
-    expect(resultText(closed)).toMatch(/No open browser for project "other"/)
+    expect(resultText(closed)).toMatch(/No open browser for the active workspace "web"/)
     expect(run).not.toHaveBeenCalled()
+    expect(none.run).not.toHaveBeenCalled()
   })
 
   it('turns a timed-out call into a tool error', async () => {
