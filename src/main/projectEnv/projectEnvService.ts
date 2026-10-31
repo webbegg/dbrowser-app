@@ -1,8 +1,11 @@
 /**
  * A project's environment: its `.env*` files (viewed and edited), and the
- * app overrides and secrets dbrowser injects into the project's spawns.
- * Every action names a project; the folder is resolved here, never taken
- * from the renderer.
+ * app overrides and secrets dbrowser injects into the project's spawns; and
+ * the global secrets every project inherits, set in Settings.
+ * Every project action names a project; the folder is resolved here, never
+ * taken from the renderer. The global actions (`getGlobal`,
+ * `setGlobalSecret`, `deleteGlobalSecret`, `revealGlobalSecret`) name no
+ * project and touch no project folder.
  *
  * Spawns get `spawnEnv`: the global secrets every project inherits, then the
  * project's overrides, then its secrets (a project value wins over a global

@@ -355,9 +355,10 @@ const terminalService = createTerminalService({
   resolveProject: (projectId) => projectService.getProject(projectId),
   // The shell gets the login-shell PATH like every other spawn.
   ready: shellEnvironmentReady,
-  // A project's overrides and secrets, read at each spawn (terminals and the
-  // dev server alike) and applied over everything else. Vite never
-  // overwrites a variable already set, so they win over `.env*` files.
+  // The global secrets every project inherits, then the project's overrides
+  // and secrets, read at each spawn (terminals and the dev server alike) and
+  // applied over everything else. Vite never overwrites a variable already
+  // set, so they win over `.env*` files.
   extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
   // An agent started in a project's shell finds dbrowser's MCP server (URL,
   // the terminal's project, and the token Codex reads by variable name).
