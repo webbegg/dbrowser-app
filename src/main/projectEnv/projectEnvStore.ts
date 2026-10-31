@@ -124,17 +124,19 @@ export interface ProjectEnvStoreOptions {
   readonly warn?: (...args: unknown[]) => void
 }
 
-export function createProjectEnvStore(
-  options: ProjectEnvStoreOptions & {
-    /** The folder in `directory`; defaults to `project-env`. */
-    readonly folderName?: string
-    /** What messages call the secrets; defaults to `project`. */
-    readonly scope?: keyof typeof SCOPE_TEXT
-  }
+export function createProjectEnvStore(options: ProjectEnvStoreOptions): ProjectEnvStore {
+  return createScopedEnvStore(options, PROJECT_ENV_DIRECTORY_NAME, 'project')
+}
+
+/** The store both scopes share: `folderName` in `directory`, messages naming `scope`. */
+function createScopedEnvStore(
+  options: ProjectEnvStoreOptions,
+  folderName: string,
+  scope: keyof typeof SCOPE_TEXT
 ): ProjectEnvStore {
   const platform = options.platform ?? process.platform
-  const directory = join(options.directory, options.folderName ?? PROJECT_ENV_DIRECTORY_NAME)
-  const messages = SCOPE_TEXT[options.scope ?? 'project']
+  const directory = join(options.directory, folderName)
+  const messages = SCOPE_TEXT[scope]
   const warn = options.warn ?? ((...args: unknown[]) => console.warn(...args))
   const secretsCache = new Map<string, ProjectEnvEntry[]>()
   let queue: Promise<unknown> = Promise.resolve()
@@ -295,11 +297,7 @@ export interface GlobalSecretsStore {
 }
 
 export function createGlobalSecretsStore(options: ProjectEnvStoreOptions): GlobalSecretsStore {
-  const store = createProjectEnvStore({
-    ...options,
-    folderName: GLOBAL_ENV_DIRECTORY_NAME,
-    scope: 'global'
-  })
+  const store = createScopedEnvStore(options, GLOBAL_ENV_DIRECTORY_NAME, 'global')
   return {
     secretsAvailable: () => store.secretsAvailable(),
     readSecrets: () => store.readSecrets(GLOBAL_ENTRY_ID),
