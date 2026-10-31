@@ -1,0 +1,261 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  createActiveWorkspaceService,
+  type ActiveWorkspaceService,
+  type WorkspaceRunningReaders
+} from './activeWorkspaceService'
+
+interface Running {
+  devServer: boolean
+  busyTerminals: number
+  idleTerminals: number
+  agentDriving: boolean
+  browser: boolean
+  prReview: boolean
+}
+
+const QUIET: Running = {
+  devServer: false,
+  busyTerminals: 0,
+  idleTerminals: 0,
+  agentDriving: false,
+  browser: false,
+  prReview: false
+}
+
+/** A service over fake ports: projects, persisted id, running readers and teardowns. */
+function harness(
+  options: {
+    projects?: string[]
+    persisted?: string | null
+    running?: Record<string, Partial<Running>>
+    failing?: Partial<Record<string, Error>>
+  } = {}
+): {
+  service: ActiveWorkspaceService
+  teardowns: string[]
+  saved: (string | null)[]
+  events: (string | null)[]
+} {
+  const projects = new Set(options.projects ?? ['web', 'api'])
+  const running = (projectId: string): Running => ({
+    ...QUIET,
+    ...options.running?.[projectId]
+  })
+  const teardowns: string[] = []
+  const saved: (string | null)[] = []
+  const events: (string | null)[] = []
+  const step = (name: string) => async (projectId: string) => {
+    teardowns.push(`${name}:${projectId}`)
+    const failure = options.failing?.[name]
+    if (failure) throw failure
+  }
+  const readers: WorkspaceRunningReaders = {
+    devServerRunning: async (projectId) => running(projectId).devServer,
+    terminals: (projectId) => ({
+      busy: running(projectId).busyTerminals,
+      idle: running(projectId).idleTerminals
+    }),
+    agentDriving: (projectId) => running(projectId).agentDriving,
+    browserOpen: (projectId) => running(projectId).browser,
+    prReviewOpen: (projectId) => running(projectId).prReview
+  }
+  const service = createActiveWorkspaceService({
+    storage: {
+      load: async () => options.persisted ?? null,
+      save: async (projectId) => {
+        saved.push(projectId)
+      }
+    },
+    projectExists: async (projectId) => projects.has(projectId),
+    running: readers,
+    teardown: {
+      automation: step('automation'),
+      browser: step('browser'),
+      devServer: step('devServer'),
+      terminals: step('terminals'),
+      prReview: step('prReview')
+    },
+    warn: () => undefined
+  })
+  service.subscribe((projectId) => events.push(projectId))
+  return { service, teardowns, saved, events }
+}
+
+describe('createActiveWorkspaceService.preview', () => {
+  it('asks first when the active workspace runs a dev server', async () => {
+    const { service } = harness({ persisted: 'web', running: { web: { devServer: true } } })
+
+    expect(await service.preview('api')).toEqual({
+      from: 'web',
+      to: 'api',
+      closes: ['devServer'],
+      blockers: ['devServer'],
+      needsConfirm: true
+    })
+  })
+
+  it('lists idle terminals, the browser and a pull request review without asking', async () => {
+    const { service } = harness({
+      persisted: 'web',
+      running: { web: { idleTerminals: 2, browser: true, prReview: true } }
+    })
+
+    expect(await service.preview('api')).toEqual({
+      from: 'web',
+      to: 'api',
+      closes: ['idleTerminals', 'browser', 'prReview'],
+      blockers: [],
+      needsConfirm: false
+    })
+  })
+
+  it('names every busy blocker, in a fixed order', async () => {
+    const { service } = harness({
+      persisted: 'web',
+      running: {
+        web: {
+          devServer: true,
+          busyTerminals: 1,
+          idleTerminals: 1,
+          agentDriving: true,
+          browser: true
+        }
+      }
+    })
+
+    expect(await service.preview(null)).toEqual({
+      from: 'web',
+      to: null,
+      closes: ['devServer', 'busyTerminal', 'idleTerminals', 'agentDriving', 'browser'],
+      blockers: ['devServer', 'busyTerminal', 'agentDriving'],
+      needsConfirm: true
+    })
+  })
+})
+
+describe('createActiveWorkspaceService.switchTo', () => {
+  it('stops every part of the previous workspace once, then makes the target active', async () => {
+    const { service, teardowns, saved, events } = harness({ persisted: 'web' })
+
+    const result = await service.switchTo('api')
+
+    expect(result).toEqual({ activeProjectId: 'api', failures: [] })
+    expect(teardowns).toEqual([
+      'automation:web',
+      'browser:web',
+      'devServer:web',
+      'terminals:web',
+      'prReview:web'
+    ])
+    expect(await service.get()).toBe('api')
+    expect(saved).toEqual(['api'])
+    expect(events).toEqual(['api'])
+  })
+
+  it('closes nothing when switching to the active workspace', async () => {
+    const { service, teardowns, saved, events } = harness({
+      persisted: 'web',
+      running: { web: { devServer: true, busyTerminals: 1, browser: true } }
+    })
+
+    expect(await service.preview('web')).toEqual({
+      from: 'web',
+      to: 'web',
+      closes: [],
+      blockers: [],
+      needsConfirm: false
+    })
+    expect(await service.switchTo('web')).toEqual({ activeProjectId: 'web', failures: [] })
+    expect(teardowns).toEqual([])
+    expect(saved).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  it('reports a failed teardown step and still ends on the target alone', async () => {
+    const { service, teardowns, events } = harness({
+      persisted: 'web',
+      failing: { devServer: new Error('kill failed') }
+    })
+
+    const result = await service.switchTo('api')
+
+    expect(result).toEqual({
+      activeProjectId: 'api',
+      failures: [{ step: 'devServer', message: 'kill failed' }]
+    })
+    expect(teardowns).toEqual([
+      'automation:web',
+      'browser:web',
+      'devServer:web',
+      'terminals:web',
+      'prReview:web'
+    ])
+    expect(await service.get()).toBe('api')
+    expect(events).toEqual(['api'])
+  })
+
+  it('switches to no active workspace', async () => {
+    const { service, teardowns, saved } = harness({ persisted: 'web' })
+
+    expect(await service.switchTo(null)).toEqual({ activeProjectId: null, failures: [] })
+    expect(teardowns).toHaveLength(5)
+    expect(await service.get()).toBeNull()
+    expect(saved).toEqual([null])
+  })
+
+  it('refuses an unknown project and leaves everything running', async () => {
+    const { service, teardowns, saved } = harness({ persisted: 'web' })
+
+    await expect(service.switchTo('gone')).rejects.toThrow('Project not found')
+    expect(teardowns).toEqual([])
+    expect(saved).toEqual([])
+    expect(await service.get()).toBe('web')
+  })
+
+  it('starts from nothing active and stops nothing on the first switch', async () => {
+    const { service, teardowns } = harness()
+
+    expect(await service.preview('web')).toMatchObject({ from: null, closes: [] })
+    await service.switchTo('web')
+    expect(teardowns).toEqual([])
+    expect(await service.get()).toBe('web')
+  })
+})
+
+describe('createActiveWorkspaceService with overlapping switches', () => {
+  it('runs them one after another, each stopping what the previous one opened', async () => {
+    const { service, teardowns, events } = harness({
+      projects: ['web', 'api', 'docs'],
+      persisted: 'web'
+    })
+
+    await Promise.all([service.switchTo('api'), service.switchTo('docs')])
+
+    expect(teardowns.filter((entry) => entry.startsWith('terminals:'))).toEqual([
+      'terminals:web',
+      'terminals:api'
+    ])
+    expect(events).toEqual(['api', 'docs'])
+    expect(await service.get()).toBe('docs')
+  })
+})
+
+describe('createActiveWorkspaceService on launch', () => {
+  it('restores the last active workspace and starts or stops nothing', async () => {
+    const { service, teardowns, saved, events } = harness({ persisted: 'api' })
+
+    expect(await service.get()).toBe('api')
+    expect(teardowns).toEqual([])
+    expect(saved).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  it('clears a persisted workspace whose project is gone', async () => {
+    const { service, saved } = harness({ persisted: 'removed' })
+
+    expect(await service.get()).toBeNull()
+    expect(saved).toEqual([null])
+  })
+})
