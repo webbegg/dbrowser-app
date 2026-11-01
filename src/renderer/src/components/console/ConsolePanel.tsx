@@ -14,16 +14,10 @@ import { useEffect, useMemo, useState } from 'react'
 
 import type { PreviewConsoleEntry } from '@shared/contracts/previewConsole'
 import { ExpandableText } from '@renderer/components/logs/ExpandableText'
+import { LogEmpty } from '@renderer/components/logs/LogEmpty'
 import { LogCopyButton } from '@renderer/components/logs/LogCopyButton'
 import { LogList } from '@renderer/components/logs/LogList'
 import { LogToolbar } from '@renderer/components/logs/LogToolbar'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle
-} from '@renderer/components/ui/empty'
 import { Toggle, ToggleGroup } from '@renderer/components/ui/toggle-group'
 import { useConsoleLogStore } from '@renderer/consoleLogStore'
 import { cn } from '@renderer/lib/utils'
@@ -31,26 +25,6 @@ import { EMPTY_PROJECT_LOG, matchesLogQuery, visibleLog } from '@renderer/logSto
 import { usePreviewStore } from '@renderer/previewStore'
 
 type ConsoleFilter = 'all' | 'errors'
-
-function ConsoleEmpty({
-  icon,
-  title,
-  description
-}: {
-  icon: React.JSX.Element
-  title: string
-  description: string
-}): React.JSX.Element {
-  return (
-    <Empty>
-      <EmptyHeader>
-        <EmptyMedia variant="icon">{icon}</EmptyMedia>
-        <EmptyTitle>{title}</EmptyTitle>
-        <EmptyDescription>{description}</EmptyDescription>
-      </EmptyHeader>
-    </Empty>
-  )
-}
 
 /** The source's file name, e.g. `app.js` for `http://localhost:5173/src/app.js`. */
 function sourceName(source: string): string {
@@ -139,7 +113,7 @@ export function ConsolePanel({ projectId }: { projectId: string }): React.JSX.El
 
   if (!preview?.state.attached) {
     return (
-      <ConsoleEmpty
+      <LogEmpty
         icon={<GlobeIcon />}
         title="The browser is not open"
         description="Open the project's browser to see the warnings and errors its pages log."
@@ -178,13 +152,13 @@ export function ConsolePanel({ projectId }: { projectId: string }): React.JSX.El
         dropped={shown.dropped}
         empty={
           nothingLogged ? (
-            <ConsoleEmpty
+            <LogEmpty
               icon={<ScrollTextIcon />}
               title="No warnings or errors yet"
               description="Warnings and errors the project's pages log show up here."
             />
           ) : (
-            <ConsoleEmpty
+            <LogEmpty
               icon={<SearchXIcon />}
               title="No messages match"
               description="Try another search, or show every level."
