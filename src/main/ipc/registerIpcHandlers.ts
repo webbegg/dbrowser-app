@@ -554,9 +554,18 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     await deps.openExternal(allowed)
   })
 
-  // Terminals: the renderer names a project; main picks the folder, shell and env.
-  ipc.handle(IPC_CHANNELS.terminalOpen, (_event, input: unknown): Promise<TerminalSnapshot> =>
-    deps.terminals.open(requireInput(input, decodeTerminalOpenInput, 'terminal open input'))
+  // Terminals: the renderer names a project; main picks the folder, shell and env. A shell
+  // opens in the active workspace only, held against a switch whose teardown would miss it.
+  ipc.handle(
+    IPC_CHANNELS.terminalOpen,
+    async (_event, input: unknown): Promise<TerminalSnapshot> => {
+      const open = requireInput(input, decodeTerminalOpenInput, 'terminal open input')
+      const snapshot = await deps.workspace.whileActive(open.projectId, () =>
+        deps.terminals.open(open)
+      )
+      if (snapshot === null) throw new Error('Terminals run in the active workspace only.')
+      return snapshot
+    }
   )
 
   // Setup shells: the renderer names a provider and an action, never a command.
