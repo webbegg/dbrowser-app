@@ -15,8 +15,8 @@ import {
 const NONE: RightPanelByProject = {}
 
 describe('projectRightPanel', () => {
-  it('starts closed on the Dev server tab, the first kind, with the Console after it', () => {
-    expect(RIGHT_PANEL_KINDS).toEqual(['devServer', 'console'])
+  it('starts closed on the Dev server tab, the first kind, then the Console and the Network', () => {
+    expect(RIGHT_PANEL_KINDS).toEqual(['devServer', 'console', 'network'])
     expect(DEFAULT_RIGHT_PANEL_KIND).toBe('devServer')
     expect(projectRightPanel(NONE, 'project-1')).toEqual({ isOpen: false, activeKind: 'devServer' })
   })
@@ -89,6 +89,14 @@ describe('decodePersistedRightPanel', () => {
         byProjectId: { 'project-1': { isOpen: false, activeKind: 'console' } }
       })
     ).toEqual({ 'project-1': { isOpen: false, activeKind: 'console' } })
+  })
+
+  it('restores the Network tab a project was left on', () => {
+    expect(
+      decodePersistedRightPanel({
+        byProjectId: { 'project-1': { isOpen: true, activeKind: 'network' } }
+      })
+    ).toEqual({ 'project-1': { isOpen: true, activeKind: 'network' } })
   })
 
   it('drops unknown fields and reads a removed kind (Environment included) as the default tab', () => {

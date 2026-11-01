@@ -63,11 +63,11 @@ describe('RightPanel', () => {
     expect(panel()).toBeNull()
   })
 
-  it('opens on the Dev server tab, the Console after it, with no Environment', () => {
+  it('opens on the Dev server tab, the Console and the Network after it, with no Environment', () => {
     useRightPanelStore.getState().toggle('project-1')
     act(() => root.render(<RightPanel />))
     const tabs = container.querySelectorAll('[role="tab"]')
-    expect([...tabs].map((tab) => tab.textContent)).toEqual(['Dev server', 'Console'])
+    expect([...tabs].map((tab) => tab.textContent)).toEqual(['Dev server', 'Console', 'Network'])
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
     expect(container.textContent).not.toContain('Environment')
   })
@@ -78,6 +78,14 @@ describe('RightPanel', () => {
     const tabs = container.querySelectorAll('[role="tab"]')
     expect(tabs[1]?.getAttribute('aria-selected')).toBe('true')
     expect(container.textContent).toContain('The browser is not open')
+  })
+
+  it("shows the project's requests on the Network tab", () => {
+    useRightPanelStore.getState().open('project-1', 'network')
+    act(() => root.render(<RightPanel />))
+    const tabs = container.querySelectorAll('[role="tab"]')
+    expect(tabs[2]?.getAttribute('aria-selected')).toBe('true')
+    expect(container.textContent).toContain('requests its pages make')
   })
 
   it("shows the dev server's output once it ran, re-attached for each run", () => {

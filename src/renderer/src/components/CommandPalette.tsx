@@ -249,6 +249,9 @@ function OpenCommandPaletteDialog(props: {
   const openConsole = useCallback(() => {
     if (panelProjectId !== null) openProjectRightPanel(panelProjectId, 'console')
   }, [openProjectRightPanel, panelProjectId])
+  const openNetwork = useCallback(() => {
+    if (panelProjectId !== null) openProjectRightPanel(panelProjectId, 'network')
+  }, [openProjectRightPanel, panelProjectId])
   const platform = navigator.platform
   const useMetaForMod = isMacPlatform(platform)
 
@@ -380,6 +383,7 @@ function OpenCommandPaletteDialog(props: {
       openSettings: () => navigate({ to: '/settings' }),
       toggleRightPanel,
       openConsole,
+      openNetwork,
       appearanceMode,
       setAppearanceMode: (mode) => {
         setAppearanceMode(mode)
@@ -396,7 +400,8 @@ function OpenCommandPaletteDialog(props: {
       startGitUrl,
       startNewProject,
       toggleRightPanel,
-      openConsole
+      openConsole,
+      openNetwork
     ]
   )
   const rootActionItems = useMemo(() => buildRootActionItems(handlers), [handlers])

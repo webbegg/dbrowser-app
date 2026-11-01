@@ -6,11 +6,11 @@
  * remembers its visibility and active kind.
  *
  * Kinds are listed in tab order: the dev server's output, then the browser's
- * console (the environment became a page of its own); later phases add
- * theirs here.
+ * console and its network calls (the environment became a page of its own);
+ * later phases add theirs here.
  */
 
-export const RIGHT_PANEL_KINDS = ['devServer', 'console'] as const
+export const RIGHT_PANEL_KINDS = ['devServer', 'console', 'network'] as const
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number]
 
 /** The tab a project's panel opens on the first time. */

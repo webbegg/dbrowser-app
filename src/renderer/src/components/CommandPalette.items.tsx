@@ -5,6 +5,7 @@
  * view model can be tested without rendering.
  */
 import {
+  ArrowDownUpIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
@@ -208,6 +209,8 @@ export interface RootActionHandlers {
   readonly toggleRightPanel: () => void
   /** Opens the right panel on the Console tab. */
   readonly openConsole: () => void
+  /** Opens the right panel on the Network tab. */
+  readonly openNetwork: () => void
   readonly appearanceMode: ThemePreferenceMode
   readonly setAppearanceMode: (mode: ThemePreferenceMode) => void
   /** Present only in development builds. */
@@ -276,6 +279,16 @@ export function buildRootActionItems(
       icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         handlers.openConsole()
+      }
+    },
+    {
+      kind: 'action',
+      value: 'action:open-network',
+      searchTerms: ['Show network', 'requests', 'fetch', 'xhr', 'browser'],
+      title: 'Show network',
+      icon: <ArrowDownUpIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        handlers.openNetwork()
       }
     },
     {

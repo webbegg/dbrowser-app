@@ -3,10 +3,11 @@
  * the project being viewed, once it is the active workspace: each project
  * remembers whether it is open and which tab it shows (`rightPanelStore`).
  * Its kinds are the dev server's output, which opens only when the user asks
- * for it (the toggle or a "Show output" control), and the browser's console
- * (warnings and errors); the environment is a page of its own. Pages that are not a project (home, settings, pull
- * requests) have no panel, so the toggle is disabled there, as upstream
- * disables it without an active project.
+ * for it (the toggle or a "Show output" control), the browser's console
+ * (warnings and errors) and its network calls; the environment is a page of
+ * its own. Pages that are not a project (home, settings, pull requests) have
+ * no panel, so the toggle is disabled there, as upstream disables it without
+ * an active project.
  *
  * The panel sits beside the routed page, so opening it narrows the page and
  * the browser slot with it (the slot is measured; the guest never covers the
@@ -25,6 +26,7 @@ import {
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
 import { ConsolePanel } from './console/ConsolePanel'
 import { DevServerOutputPanel } from './devServer/DevServerOutputPanel'
+import { NetworkPanel } from './network/NetworkPanel'
 import { PanelLayoutControls } from './PanelLayoutControls'
 import { RightPanelTabs } from './RightPanelTabs'
 
@@ -69,7 +71,8 @@ type RightPanelSurface = (projectId: string) => React.JSX.Element
 /** What each kind shows for a project. */
 const RIGHT_PANEL_CONTENT: Record<RightPanelKind, RightPanelSurface> = {
   devServer: (projectId) => <DevServerOutputPanel projectId={projectId} />,
-  console: (projectId) => <ConsolePanel projectId={projectId} />
+  console: (projectId) => <ConsolePanel projectId={projectId} />,
+  network: (projectId) => <NetworkPanel projectId={projectId} />
 }
 
 function RightPanelContent({
