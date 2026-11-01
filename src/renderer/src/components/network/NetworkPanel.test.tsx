@@ -12,6 +12,7 @@ import {
   type PreviewNetworkReadInput
 } from '@shared/contracts/previewNetwork'
 import { useNetworkLogStore } from '@renderer/networkLogStore'
+import { EMPTY_PROJECT_LOG, unseenLogEntries } from '@renderer/logStore.logic'
 import { usePreviewStore } from '@renderer/previewStore'
 import { NetworkPanel } from './NetworkPanel'
 
@@ -269,6 +270,29 @@ describe('NetworkPanel', () => {
     search('nothing like this')
     expect(urls()).toEqual([])
     expect(container.textContent).toContain('No requests match')
+  })
+
+  it('marks entries seen only while it shows them, not while the browser is loading or closed', async () => {
+    const unseen = (): number[] =>
+      unseenLogEntries(
+        useNetworkLogStore.getState().projects['project-1'] ?? EMPTY_PROJECT_LOG,
+        () => true
+      ).map((item) => item.seq)
+    const fake = fakeBridge({ 'project-1': [request(1, 'http://localhost:5173/a')] })
+    fake.getPreviewState.mockReturnValue(new Promise<PreviewState>(() => {}))
+    useBridge(fake)
+    usePreviewStore.setState({ projects: {} })
+    await render('project-1')
+    expect(unseen()).toEqual([1])
+
+    act(() => setAttached('project-1', false))
+    act(() =>
+      bridge.push({ projectId: 'project-1', entries: [request(2, 'http://localhost:5173/b')] })
+    )
+    expect(unseen()).toEqual([1, 2])
+
+    act(() => setAttached('project-1', true))
+    expect(unseen()).toEqual([])
   })
 
   it('says nothing was requested yet, or that the browser is not open', async () => {

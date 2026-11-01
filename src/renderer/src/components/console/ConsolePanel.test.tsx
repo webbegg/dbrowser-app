@@ -12,6 +12,7 @@ import type {
   PreviewConsoleReadInput
 } from '@shared/contracts/previewConsole'
 import { useConsoleLogStore } from '@renderer/consoleLogStore'
+import { EMPTY_PROJECT_LOG, unseenLogEntries } from '@renderer/logStore.logic'
 import { usePreviewStore } from '@renderer/previewStore'
 import { ConsolePanel } from './ConsolePanel'
 
@@ -175,6 +176,27 @@ describe('ConsolePanel', () => {
     expect(rows()).toEqual(['New error'])
     expect(bridge.readPreviewConsole).toHaveBeenCalledTimes(1)
     expect(Object.keys(bridge).filter((name) => /clear/i.test(name))).toEqual([])
+  })
+
+  it('marks entries seen only while it shows them, not while the browser is loading or closed', async () => {
+    const unseen = (): number[] =>
+      unseenLogEntries(
+        useConsoleLogStore.getState().projects['project-1'] ?? EMPTY_PROJECT_LOG,
+        () => true
+      ).map((item) => item.seq)
+    const fake = fakeBridge({ 'project-1': [entry(1, 'error', 'Boom')] })
+    fake.getPreviewState.mockReturnValue(new Promise<PreviewState>(() => {}))
+    useBridge(fake)
+    usePreviewStore.setState({ projects: {} })
+    await render('project-1')
+    expect(unseen()).toEqual([1])
+
+    act(() => setAttached('project-1', false))
+    act(() => bridge.push({ projectId: 'project-1', entries: [entry(2, 'error', 'Again')] }))
+    expect(unseen()).toEqual([1, 2])
+
+    act(() => setAttached('project-1', true))
+    expect(unseen()).toEqual([])
   })
 
   it('says nothing was logged yet, or that the browser is not open', async () => {

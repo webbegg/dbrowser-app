@@ -146,11 +146,13 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
     void load(projectId)
   }, [load, projectId])
 
-  // Showing the tab is seeing its entries: the toolbar's badge stops counting them.
+  // Showing the entries is seeing them: the toolbar's badge stops counting them. While
+  // the browser is loading or closed the tab shows no entries, so it sees none.
   const entries = log.entries
+  const showsEntries = preview?.state.attached === true
   useEffect(() => {
-    markSeen(projectId)
-  }, [entries, markSeen, projectId])
+    if (showsEntries) markSeen(projectId)
+  }, [entries, markSeen, projectId, showsEntries])
 
   const hasPreview = preview !== undefined
   useEffect(() => {
