@@ -8,7 +8,9 @@
  * partition (Electron keeps one listener per event per session): any future
  * need to intercept a preview partition's requests must go through it. Its
  * listeners only observe: `onBeforeRequest` always lets the request through
- * unchanged, and the other events it uses take no callback.
+ * unchanged, and the other events it uses take no callback. A redirect
+ * completes the request's entry with its 3xx status (`onBeforeRedirect`);
+ * the target, which Electron starts under the same request id, gets its own.
  *
  * Attribution is by partition: every request on a project's partition is
  * the project's, so service-worker requests (which may carry no
@@ -222,6 +224,21 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
         responseHeaders: headersOf(raw.responseHeaders)
       })
     })
+    // A redirect ends this entry with its 3xx response; Electron then starts
+    // the same request id again, which records the target as its own entry.
+    webRequest.onBeforeRedirect((details) => {
+      const raw = details as unknown as Details
+      update(raw, {
+        pending: false,
+        endTime: timeOf(raw),
+        statusCode: count(raw.statusCode),
+        statusLine: text(raw.statusLine),
+        fromCache: raw.fromCache === true,
+        ...(raw.responseHeaders === undefined
+          ? {}
+          : { responseHeaders: headersOf(raw.responseHeaders) })
+      })
+    })
     webRequest.onCompleted((details) => {
       const raw = details as unknown as Details
       update(raw, {
@@ -250,6 +267,7 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
       webRequest.onBeforeRequest(null)
       webRequest.onSendHeaders(null)
       webRequest.onResponseStarted(null)
+      webRequest.onBeforeRedirect(null)
       webRequest.onCompleted(null)
       webRequest.onErrorOccurred(null)
       project.contents = null

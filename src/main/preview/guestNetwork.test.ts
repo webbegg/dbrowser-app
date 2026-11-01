@@ -27,6 +27,9 @@ class FakeWebRequest {
   onResponseStarted(listener: Listener): void {
     this.listeners.set('responseStarted', listener)
   }
+  onBeforeRedirect(listener: Listener): void {
+    this.listeners.set('beforeRedirect', listener)
+  }
   onCompleted(listener: Listener): void {
     this.listeners.set('completed', listener)
   }
@@ -67,6 +70,23 @@ class FakeWebRequest {
     }
     this.emit('responseStarted', { ...details, timestamp: 1_200 })
     this.emit('completed', details)
+  }
+
+  /** A server redirect: Electron reports it, then starts the same request id again. */
+  redirect(id: number, from: string, to: string, statusCode = 302): void {
+    this.emit('beforeRedirect', {
+      id,
+      url: from,
+      method: 'GET',
+      resourceType: 'xhr',
+      timestamp: 1_160,
+      redirectURL: to,
+      statusCode,
+      statusLine: `HTTP/1.1 ${statusCode} Found`,
+      fromCache: false,
+      responseHeaders: { Location: [to] }
+    })
+    this.start(id, to)
   }
 
   fail(id: number, error: string): void {
@@ -157,6 +177,32 @@ describe('createGuestNetwork', () => {
       }
     ])
     expect(read).toMatchObject({ cursor: 1, more: false, dropped: 0 })
+  })
+
+  it('completes a redirected request with its 3xx status and records the target as its own entry', () => {
+    const { network, open } = setup()
+    const requests = open('project-1')
+    requests.start(7, 'http://localhost:5173/old')
+    requests.redirect(7, 'http://localhost:5173/old', 'http://localhost:5173/new', 301)
+    requests.complete(7, 200)
+
+    const read = network.read('project-1', {})
+    expect(
+      read.entries.map((entry) => [
+        entry.seq,
+        entry.url,
+        entry.pending,
+        entry.statusCode,
+        entry.endTime
+      ])
+    ).toEqual([
+      [1, 'http://localhost:5173/old', false, 301, 1_160],
+      [2, 'http://localhost:5173/new', false, 200, 1_250]
+    ])
+    expect(read.entries[0]?.responseHeaders).toEqual([
+      { name: 'Location', value: 'http://localhost:5173/new' }
+    ])
+    expect(network.read('project-1', { failedOnly: true }).entries).toEqual([])
   })
 
   it('lets every request through untouched', () => {
@@ -341,7 +387,7 @@ describe('createGuestNetwork', () => {
     const { network, open } = setup()
     const first = open('project-1')
     const second = open('project-2')
-    expect(first.registered()).toHaveLength(5)
+    expect(first.registered()).toHaveLength(6)
     network.dispose()
     expect(first.registered()).toEqual([])
     expect(second.registered()).toEqual([])
