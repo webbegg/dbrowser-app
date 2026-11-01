@@ -4,6 +4,8 @@ import {
   decodeActiveWorkspaceSnapshot,
   decodeWorkspaceReviewClosed,
   decodeMcpDrivingSnapshot,
+  decodePreviewConsoleBatch,
+  decodePreviewConsoleRead,
   type DesktopBridge,
   type DevServerEvent,
   type LocalServersSnapshot,
@@ -210,6 +212,24 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.previewShortcut, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.previewShortcut, handler)
+    }
+  },
+  // The Console tab: both directions decoded here, malformed payloads dropped.
+  readPreviewConsole: async (input) => {
+    const read = decodePreviewConsoleRead(
+      await ipcRenderer.invoke(IPC_CHANNELS.previewConsoleRead, input)
+    )
+    if (!read) throw new Error('The console log answered a malformed read.')
+    return read
+  },
+  onPreviewConsole: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const batch = decodePreviewConsoleBatch(payload)
+      if (batch) listener(batch)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewConsoleEntries, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewConsoleEntries, handler)
     }
   },
   retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),

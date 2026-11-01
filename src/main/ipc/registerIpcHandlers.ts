@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
   decodeMcpAgentActionInput,
+  decodePreviewConsoleReadInput,
   decodePreviewNavigateInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
@@ -43,6 +44,7 @@ import {
   type McpAgentRegistration,
   type McpServerStatus,
   type PickFolderOptions,
+  type PreviewConsoleRead,
   type PreviewScreenshotCopyResult,
   type PreviewState,
   type Project,
@@ -85,6 +87,7 @@ import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
 import type { ElementPicks } from '../preview/elementPick'
+import type { GuestConsoles } from '../preview/guestConsoles'
 import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
@@ -148,6 +151,8 @@ export interface IpcHandlerDependencies {
   readonly copyPreviewScreenshot: (projectId: string) => Promise<PreviewScreenshotCopyResult>
   /** Element pick in a project's page (the browser toolbar's toggle). */
   readonly previewPick: Pick<ElementPicks, 'start' | 'cancel'>
+  /** The console log `preview_console` reads, for the Console tab (read only). */
+  readonly previewConsole: Pick<GuestConsoles, 'read'>
   readonly projectEnv: Pick<
     ProjectEnvService,
     | 'get'
@@ -686,6 +691,21 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       requireInput(input, decodePreviewProjectInput, 'preview input').projectId
     )
   )
+
+  // The Console tab: warnings and errors from the log `preview_console`
+  // reads, after the renderer's cursor. Reading never changes the log.
+  ipc.handle(IPC_CHANNELS.previewConsoleRead, (_event, input: unknown): PreviewConsoleRead => {
+    const { projectId, since } = requireInput(
+      input,
+      decodePreviewConsoleReadInput,
+      'preview console input'
+    )
+    const { entries, cursor, dropped } = deps.previewConsole.read(projectId, {
+      since,
+      level: 'warning'
+    })
+    return { projectId, entries, cursor, dropped }
+  })
 
   for (const [channel, action] of previewActions) {
     ipc.handle(channel, (_event, input: unknown): Promise<PreviewState> =>

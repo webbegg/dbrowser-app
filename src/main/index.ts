@@ -45,7 +45,7 @@ import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createGlobalSecretsStore, createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createElementPicks } from './preview/elementPick'
-import { createGuestConsoles } from './preview/guestConsoles'
+import { CONSOLE_PUSH_INTERVAL_MS, createGuestConsoles } from './preview/guestConsoles'
 import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
 import { resolveGuestPreload } from './preview/guestPreload'
@@ -175,9 +175,20 @@ previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
 
 // Each project's console log, for `preview_console`: read from the guest's
 // `console-message` events (never the debugger) and cleared when the guest
-// is replaced.
+// is replaced. The Console tab reads the same log; its new warnings and
+// errors go to every window in throttled batches.
 const guestConsoles = createGuestConsoles({
-  guestFor: (projectId) => previewService.guestFor(projectId)
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  push: {
+    level: 'warning',
+    intervalMs: CONSOLE_PUSH_INTERVAL_MS,
+    emit: (batch) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed()) continue
+        window.webContents.send(IPC_CHANNELS.previewConsoleEntries, batch)
+      }
+    }
+  }
 })
 previewService.onGuestChange((projectId) => guestConsoles.guestChanged(projectId))
 
@@ -580,6 +591,7 @@ app.whenReady().then(async () => {
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,
+    previewConsole: guestConsoles,
     projectEnv: projectEnvService,
     localServers: localServerDiscovery,
     mcp: {

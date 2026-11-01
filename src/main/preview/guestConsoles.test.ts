@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createGuestConsoles } from './guestConsoles'
+import { createGuestConsoles, type ConsoleBatch } from './guestConsoles'
 
 class FakeGuest extends EventEmitter {
   destroyed = false
@@ -128,5 +128,164 @@ describe('createGuestConsoles', () => {
     consoles.guestChanged('project-1')
     consoles.dispose()
     expect(guest.listenerCount('console-message')).toBe(0)
+  })
+})
+
+describe('createGuestConsoles push', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function pushSetup(): {
+    consoles: ReturnType<typeof createGuestConsoles>
+    guests: Map<string, FakeGuest>
+    batches: ConsoleBatch[]
+  } {
+    const guests = new Map<string, FakeGuest>()
+    const batches: ConsoleBatch[] = []
+    const consoles = createGuestConsoles({
+      guestFor: (projectId) => (guests.get(projectId) ?? null) as unknown as WebContents | null,
+      now: () => 42,
+      push: { level: 'warning', intervalMs: 100, emit: (batch) => batches.push(batch) }
+    })
+    return { consoles, guests, batches }
+  }
+
+  it('pushes the new warnings and errors of a project in one batch per interval', () => {
+    const { consoles, guests, batches } = pushSetup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    batches.length = 0
+
+    guest.log('warning', 'deprecated')
+    guest.log('info', 'noise')
+    guest.log('error', 'boom')
+    expect(batches).toEqual([])
+    vi.advanceTimersByTime(100)
+    expect(batches).toEqual([
+      {
+        projectId: 'project-1',
+        reset: false,
+        cursor: 3,
+        dropped: 0,
+        entries: [
+          expect.objectContaining({ seq: 1, level: 'warning', text: 'deprecated' }),
+          expect.objectContaining({ seq: 3, level: 'error', text: 'boom' })
+        ]
+      }
+    ])
+
+    guest.log('error', 'again')
+    vi.advanceTimersByTime(100)
+    expect(batches.at(-1)?.entries.map((entry) => entry.text)).toEqual(['again'])
+    expect(batches).toHaveLength(2)
+  })
+
+  it('pushes nothing for messages below the level', () => {
+    const { consoles, guests, batches } = pushSetup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    batches.length = 0
+    guest.log('info', 'noise')
+    vi.advanceTimersByTime(500)
+    expect(batches).toEqual([])
+  })
+
+  it('pushes a reset when the guest is replaced or goes away', () => {
+    const { consoles, guests, batches } = pushSetup()
+    const first = new FakeGuest()
+    guests.set('project-1', first)
+    consoles.guestChanged('project-1')
+    first.log('error', 'old page')
+    vi.advanceTimersByTime(100)
+
+    const second = new FakeGuest()
+    guests.set('project-1', second)
+    consoles.guestChanged('project-1')
+    second.log('error', 'new page')
+    vi.advanceTimersByTime(100)
+    expect(batches.at(-1)).toEqual({
+      projectId: 'project-1',
+      reset: true,
+      cursor: 2,
+      dropped: 0,
+      entries: [expect.objectContaining({ seq: 2, text: 'new page' })]
+    })
+
+    guests.delete('project-1')
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    expect(batches.at(-1)).toEqual({
+      projectId: 'project-1',
+      reset: true,
+      cursor: 2,
+      dropped: 0,
+      entries: []
+    })
+  })
+
+  it('reports the entries dropped between two pushes', () => {
+    const guests = new Map<string, FakeGuest>()
+    const batches: ConsoleBatch[] = []
+    const consoles = createGuestConsoles({
+      guestFor: (projectId) => (guests.get(projectId) ?? null) as unknown as WebContents | null,
+      capacity: 2,
+      push: { level: 'warning', intervalMs: 100, emit: (batch) => batches.push(batch) }
+    })
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    for (const text of ['a', 'b', 'c']) guest.log('error', text)
+    vi.advanceTimersByTime(100)
+    expect(batches.at(-1)).toMatchObject({ dropped: 1, cursor: 3 })
+    expect(batches.at(-1)?.entries.map((entry) => entry.text)).toEqual(['b', 'c'])
+  })
+
+  it('leaves what preview_console reads unchanged', () => {
+    const { consoles, guests } = pushSetup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    guest.log('info', 'one')
+    guest.log('error', 'two')
+    const before = consoles.read('project-1', {})
+    vi.advanceTimersByTime(100)
+    expect(consoles.read('project-1', {})).toEqual(before)
+    expect(texts(before)).toEqual(['one', 'two'])
+  })
+
+  it('keeps projects apart and sends nothing after dispose', () => {
+    const { consoles, guests, batches } = pushSetup()
+    const one = new FakeGuest()
+    const two = new FakeGuest()
+    guests.set('project-1', one)
+    guests.set('project-2', two)
+    consoles.guestChanged('project-1')
+    consoles.guestChanged('project-2')
+    vi.advanceTimersByTime(100)
+    batches.length = 0
+    one.log('error', 'from one')
+    two.log('error', 'from two')
+    vi.advanceTimersByTime(100)
+    expect(
+      batches.map((batch) => [batch.projectId, batch.entries.map((entry) => entry.text)])
+    ).toEqual([
+      ['project-1', ['from one']],
+      ['project-2', ['from two']]
+    ])
+
+    one.log('error', 'late')
+    consoles.dispose()
+    vi.advanceTimersByTime(500)
+    expect(batches).toHaveLength(2)
   })
 })

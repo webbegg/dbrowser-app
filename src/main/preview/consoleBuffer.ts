@@ -16,6 +16,7 @@
  * reader handled that range). `clear()` without a bound forgets everything,
  * drops included (a replaced guest).
  */
+import { PREVIEW_CONSOLE_CAPACITY } from '@shared/contracts/previewConsole'
 
 /** Lowest to highest severity. */
 export const CONSOLE_LEVELS = ['debug', 'info', 'warning', 'error'] as const
@@ -27,7 +28,7 @@ export function isConsoleLevel(value: unknown): value is ConsoleLevel {
 }
 
 /** How many entries a project's buffer keeps. */
-export const DEFAULT_CONSOLE_CAPACITY = 500
+export const DEFAULT_CONSOLE_CAPACITY = PREVIEW_CONSOLE_CAPACITY
 /** The longest message text kept, in characters. */
 export const DEFAULT_CONSOLE_TEXT_LENGTH = 4_000
 const MAX_SOURCE_LENGTH = 2_000
