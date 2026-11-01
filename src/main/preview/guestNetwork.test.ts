@@ -307,7 +307,7 @@ describe('createGuestNetwork', () => {
     expect(read.dropped).toBe(2)
     expect(network.read('project-1', { since: 1 }).dropped).toBe(1)
     expect(network.read('project-1', { since: 2 }).dropped).toBe(0)
-    expect(network.newestSeq('project-1')).toBe(4)
+    expect(read.cursor).toBe(4)
   })
 
   it('cuts long strings and header lists so every entry fits the contract', () => {
@@ -380,7 +380,6 @@ describe('createGuestNetwork', () => {
       more: false,
       dropped: 0
     })
-    expect(network.newestSeq('unknown')).toBe(0)
   })
 
   it('removes every listener on dispose', () => {

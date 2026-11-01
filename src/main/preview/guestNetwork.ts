@@ -75,8 +75,6 @@ export interface GuestNetwork {
   /** Follows the project's current guest; call on every guest change. */
   guestChanged(projectId: string): void
   read(projectId: string, options: NetworkReadOptions): PreviewNetworkRead
-  /** The newest sequence number of the project's log (0 when empty or unknown). */
-  newestSeq(projectId: string): number
   /** Removes every listener. */
   dispose(): void
 }
@@ -303,8 +301,6 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
 
     read: (projectId, readOptions) =>
       projects.get(projectId)?.buffer.read(readOptions) ?? EMPTY_READ,
-
-    newestSeq: (projectId) => projects.get(projectId)?.buffer.newestSeq() ?? 0,
 
     dispose: () => {
       for (const project of projects.values()) {
