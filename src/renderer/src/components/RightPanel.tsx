@@ -1,9 +1,10 @@
 /**
  * The workspace's right panel and its titlebar toggle. The panel belongs to
- * the project being viewed: each project remembers whether it is open and
- * which tab it shows (`rightPanelStore`). Its only kind for now is the dev
- * server's output, which opens only when the user asks for it (the toggle
- * or a "Show output" control); the environment is a page of its own. Pages that are not a project (home, settings, pull
+ * the project being viewed, once it is the active workspace: each project
+ * remembers whether it is open and which tab it shows (`rightPanelStore`).
+ * Its only kind for now is the dev server's output, which opens only when the
+ * user asks for it (the toggle or a "Show output" control); the environment
+ * is a page of its own. Pages that are not a project (home, settings, pull
  * requests) have no panel, so the toggle is disabled there, as upstream
  * disables it without an active project.
  *
@@ -14,6 +15,7 @@
 import { useParams } from '@tanstack/react-router'
 
 import { DEFAULT_RESOLVED_KEYBINDINGS, shortcutLabelForCommand } from '@shared/keybindings'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useProjectsStore } from '@renderer/projectsStore'
 import {
   selectProjectRightPanel,
@@ -25,14 +27,15 @@ import { DevServerOutputPanel } from './devServer/DevServerOutputPanel'
 import { PanelLayoutControls } from './PanelLayoutControls'
 import { RightPanelTabs } from './RightPanelTabs'
 
-/** The project whose panel the window shows, or `null` off a (known) project page. */
+/** The project whose panel the window shows, or `null` off the active workspace's page. */
 function useRightPanelProjectId(): string | null {
   const routeProjectId = useParams({
     strict: false,
     select: (params) => params.projectId ?? null
   })
   const projects = useProjectsStore((state) => state.projects)
-  return rightPanelProjectId(routeProjectId, projects)
+  const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
+  return rightPanelProjectId(routeProjectId, projects, activeProjectId)
 }
 
 /**

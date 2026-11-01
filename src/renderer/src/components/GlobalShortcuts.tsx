@@ -25,6 +25,7 @@ import {
 import { isCommandPaletteOpen, openCommandPalette } from '@renderer/commandPaletteBus'
 import { runPreviewCommand } from '@renderer/components/browser/previewCommands'
 import { subscribePreviewShortcuts } from '@renderer/previewStore'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
@@ -32,11 +33,15 @@ import { useTerminalStore } from '@renderer/terminalStore'
 import { isPreviewCommand, previewFocusProjectId } from './GlobalShortcuts.logic'
 
 /**
- * Toggles the viewed project's right panel; `false` off a project page (or
- * on a project not in the list), where there is no panel.
+ * Toggles the viewed project's right panel; `false` off the active
+ * workspace's page (or on a project not in the list), where there is no panel.
  */
 function toggleRightPanel(routeProjectId: string | null): boolean {
-  const projectId = rightPanelProjectId(routeProjectId, useProjectsStore.getState().projects)
+  const projectId = rightPanelProjectId(
+    routeProjectId,
+    useProjectsStore.getState().projects,
+    useActiveWorkspaceStore.getState().activeProjectId
+  )
   if (projectId === null) return false
   useRightPanelStore.getState().toggle(projectId)
   return true

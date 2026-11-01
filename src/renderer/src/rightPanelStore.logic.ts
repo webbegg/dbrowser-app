@@ -114,13 +114,17 @@ export function decodePersistedRightPanel(value: unknown): RightPanelByProject {
 
 /**
  * The project whose panel the window shows: the routed project, once it is
- * in the loaded project list. Other pages (home, settings, pull requests)
- * and a project that is not found have no panel.
+ * in the loaded project list and is the active workspace. Other pages (home,
+ * settings, pull requests), a project that is not found, and a project the
+ * window is still switching to have no panel.
  */
 export function rightPanelProjectId(
   routeProjectId: string | null,
-  projects: ReadonlyArray<{ readonly id: string }> | null
+  projects: ReadonlyArray<{ readonly id: string }> | null,
+  activeProjectId: string | null
 ): string | null {
-  if (routeProjectId === null || projects === null) return null
+  if (routeProjectId === null || projects === null || routeProjectId !== activeProjectId) {
+    return null
+  }
   return projects.some((project) => project.id === routeProjectId) ? routeProjectId : null
 }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Project } from '@shared/contracts'
 import { detachedPreviewState } from '@shared/contracts/preview'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { usePreviewStore } from '@renderer/previewStore'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
@@ -46,6 +47,7 @@ beforeEach(() => {
   useProjectsStore.setState({
     projects: [{ id: 'project-1' } as Project, { id: 'project-2' } as Project]
   })
+  useActiveWorkspaceStore.setState({ activeProjectId: 'project-1', loaded: true })
   forward = null
   ;(window as { desktopBridge?: unknown }).desktopBridge = {
     onPreviewShortcut: (listener: (raw: unknown) => void) => {
@@ -83,6 +85,7 @@ afterEach(() => {
   act(() => root.unmount())
   delete (window as { desktopBridge?: unknown }).desktopBridge
   useProjectsStore.setState({ projects: null })
+  useActiveWorkspaceStore.setState({ activeProjectId: null, loaded: false })
   document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
@@ -184,6 +187,15 @@ describe('GlobalShortcuts right panel', () => {
     rerender()
     expect(press(focus('#elsewhere'), toggleKey).defaultPrevented).toBe(false)
     act(() => forward?.({ projectId: 'project-9', command: 'rightPanel.toggle' }))
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
+  it('leaves the chord alone on a project that is not the active workspace', () => {
+    const toggle = vi.fn()
+    useRightPanelStore.setState({ toggle })
+    routerMocks.params = { projectId: 'project-2' }
+    rerender()
+    expect(press(focus('#elsewhere'), toggleKey).defaultPrevented).toBe(false)
     expect(toggle).not.toHaveBeenCalled()
   })
 })
