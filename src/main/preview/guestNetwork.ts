@@ -50,6 +50,7 @@ import {
   type NetworkReadOptions,
   type NetworkRequestUpdate
 } from './networkBuffer'
+import { createThrottledPush } from './throttledPush'
 
 /** The part of a session this module uses. */
 export type NetworkSession = Pick<Session, 'webRequest'>
@@ -87,9 +88,6 @@ interface ProjectNetwork {
   readonly unsent: Set<number>
   /** The newest sequence number the last batch accounted for. */
   pushed: number
-  /** The next batch must say the log started over. */
-  resetPending: boolean
-  timer: ReturnType<typeof setTimeout> | null
 }
 
 type Details = Record<string, unknown>
@@ -139,32 +137,25 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
   const emit = options.emit
   const pushIntervalMs = options.pushIntervalMs ?? NETWORK_PUSH_INTERVAL_MS
 
-  const flush = (projectId: string, project: ProjectNetwork): void => {
-    project.timer = null
-    const { buffer } = project
-    const reset = project.resetPending
-    // After a reset the buffer holds only entries since, so a read from 0
-    // sends all of them; the drops count the new entries never sent.
-    const since = reset ? 0 : project.pushed
-    const entries = reset ? buffer.read({ since: 0 }).entries : buffer.pick(project.unsent)
-    const dropped = buffer.droppedAfter(since)
-    project.pushed = buffer.newestSeq()
-    project.resetPending = false
-    project.unsent.clear()
-    if (!emit || (!reset && entries.length === 0 && dropped === 0)) return
-    emit({ projectId, reset, entries, dropped })
-  }
-
-  const schedule = (projectId: string, project: ProjectNetwork): void => {
-    if (!emit || project.timer !== null) return
-    project.timer = setTimeout(() => flush(projectId, project), pushIntervalMs)
-  }
-
-  const cancelPush = (project: ProjectNetwork): void => {
-    if (project.timer !== null) clearTimeout(project.timer)
-    project.timer = null
-    project.unsent.clear()
-  }
+  const batches = emit
+    ? createThrottledPush<PreviewNetworkBatch>({
+        intervalMs: pushIntervalMs,
+        take: (projectId, reset) => {
+          const project = projects.get(projectId)
+          if (!project) return { projectId, reset, entries: [], dropped: 0 }
+          const { buffer } = project
+          // After a reset the buffer holds only entries since, so a read from 0
+          // sends all of them; the drops count the new entries never sent.
+          const since = reset ? 0 : project.pushed
+          const entries = reset ? buffer.read({ since: 0 }).entries : buffer.pick(project.unsent)
+          const dropped = buffer.droppedAfter(since)
+          project.pushed = buffer.newestSeq()
+          project.unsent.clear()
+          return { projectId, reset, entries, dropped }
+        },
+        emit
+      })
+    : null
 
   /** Queues a changed entry for the project's next batch. */
   const changed = (
@@ -172,9 +163,9 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
     project: ProjectNetwork,
     entry: PreviewNetworkEntry | null
   ): void => {
-    if (!emit || entry === null) return
+    if (!batches || entry === null) return
     project.unsent.add(entry.seq)
-    schedule(projectId, project)
+    batches.schedule(projectId)
   }
 
   const timeOf = (details: Details): number =>
@@ -285,17 +276,14 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
           contents: null,
           detach: () => undefined,
           unsent: new Set(),
-          pushed: 0,
-          resetPending: false,
-          timer: null
+          pushed: 0
         }
         projects.set(projectId, project)
       }
       project.detach()
       project.buffer.clear()
-      cancelPush(project)
-      project.resetPending = true
-      schedule(projectId, project)
+      project.unsent.clear()
+      batches?.restart(projectId)
       if (contents) attach(projectId, project, contents)
     },
 
@@ -303,10 +291,8 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
       projects.get(projectId)?.buffer.read(readOptions) ?? EMPTY_READ,
 
     dispose: () => {
-      for (const project of projects.values()) {
-        project.detach()
-        cancelPush(project)
-      }
+      for (const project of projects.values()) project.detach()
+      batches?.dispose()
     }
   }
 }

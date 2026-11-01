@@ -38,6 +38,7 @@ import {
   type ConsoleRead,
   type ConsoleReadOptions
 } from './consoleBuffer'
+import { createThrottledPush } from './throttledPush'
 
 /** How often a project's new entries may be pushed to the windows, at most. */
 export const CONSOLE_PUSH_INTERVAL_MS = 200
@@ -101,9 +102,6 @@ interface ProjectConsole {
   readonly unsent: ConsoleEntry[]
   /** How many of those the bounded queue lost. */
   unsentDropped: number
-  /** The next batch must say the log started over. */
-  resetPending: boolean
-  timer: ReturnType<typeof setTimeout> | null
 }
 
 function levelOf(value: unknown): ConsoleLevel {
@@ -119,22 +117,19 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
   const capacity = Math.max(1, options.capacity ?? DEFAULT_CONSOLE_CAPACITY)
   const pushRank = push ? consoleLevelRank(push.level) : 0
 
-  const flush = (projectId: string, project: ProjectConsole): void => {
-    project.timer = null
-    if (!push) return
-    const reset = project.resetPending
-    const entries = project.unsent.splice(0)
-    const dropped = project.unsentDropped
-    project.unsentDropped = 0
-    project.resetPending = false
-    if (!reset && entries.length === 0 && dropped === 0) return
-    push.emit({ projectId, reset, entries, cursor: project.buffer.newestSeq(), dropped })
-  }
-
-  const schedule = (projectId: string, project: ProjectConsole): void => {
-    if (!push || project.timer !== null) return
-    project.timer = setTimeout(() => flush(projectId, project), push.intervalMs)
-  }
+  const batches = push
+    ? createThrottledPush<ConsoleBatch>({
+        intervalMs: push.intervalMs,
+        take: (projectId, reset) => {
+          const project = projects.get(projectId)
+          const entries = project?.unsent.splice(0) ?? []
+          const dropped = project?.unsentDropped ?? 0
+          if (project) project.unsentDropped = 0
+          return { projectId, reset, entries, cursor: project?.buffer.newestSeq() ?? 0, dropped }
+        },
+        emit: push.emit
+      })
+    : null
 
   const attach = (projectId: string, project: ProjectConsole, contents: WebContents): void => {
     const onMessage = (details: ConsoleMessageDetails): void => {
@@ -146,13 +141,13 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
         timestamp: now()
       })
       const entry = project.buffer.newest()
-      if (!push || entry === null || consoleLevelRank(entry.level) < pushRank) return
+      if (!batches || entry === null || consoleLevelRank(entry.level) < pushRank) return
       project.unsent.push(entry)
       if (project.unsent.length > capacity) {
         project.unsent.shift()
         project.unsentDropped += 1
       }
-      schedule(projectId, project)
+      batches.schedule(projectId)
     }
     contents.on('console-message', onMessage)
     project.contents = contents
@@ -175,9 +170,7 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
           contents: null,
           detach: () => undefined,
           unsent: [],
-          unsentDropped: 0,
-          resetPending: false,
-          timer: null
+          unsentDropped: 0
         }
         projects.set(projectId, project)
       }
@@ -185,8 +178,7 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
       project.buffer.clear()
       project.unsent.length = 0
       project.unsentDropped = 0
-      project.resetPending = true
-      schedule(projectId, project)
+      batches?.restart(projectId)
       if (contents) attach(projectId, project, contents)
     },
 
@@ -198,11 +190,8 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
     newestSeq: (projectId) => projects.get(projectId)?.buffer.newestSeq() ?? 0,
 
     dispose: () => {
-      for (const project of projects.values()) {
-        project.detach()
-        if (project.timer !== null) clearTimeout(project.timer)
-        project.timer = null
-      }
+      for (const project of projects.values()) project.detach()
+      batches?.dispose()
     }
   }
 }
