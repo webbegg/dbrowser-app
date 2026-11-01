@@ -250,6 +250,34 @@ describe('createGuestConsoles push', () => {
     expect(batches.at(-1)?.entries.map((entry) => entry.text)).toEqual(['b', 'c'])
   })
 
+  it('still pushes the entries an agent cleared before the batch went out', () => {
+    const { consoles, guests, batches } = pushSetup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    batches.length = 0
+
+    guest.log('error', 'boom')
+    guest.log('warning', 'deprecated')
+    // preview_console_clear, inside the throttle window.
+    expect(consoles.clear('project-1', { through: consoles.newestSeq('project-1') })).toBe(2)
+    vi.advanceTimersByTime(100)
+    expect(batches).toEqual([
+      {
+        projectId: 'project-1',
+        reset: false,
+        cursor: 2,
+        dropped: 0,
+        entries: [
+          expect.objectContaining({ seq: 1, text: 'boom' }),
+          expect.objectContaining({ seq: 2, text: 'deprecated' })
+        ]
+      }
+    ])
+    expect(consoles.read('project-1', {}).entries).toEqual([])
+  })
+
   it('leaves what preview_console reads unchanged', () => {
     const { consoles, guests } = pushSetup()
     const guest = new FakeGuest()

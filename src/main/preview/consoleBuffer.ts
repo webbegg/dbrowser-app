@@ -87,6 +87,8 @@ export interface ConsoleClearOptions {
 
 export interface ConsoleBuffer {
   push(message: ConsoleMessageInput): void
+  /** The entry the last `push` recorded (text and source cut), while it is kept. */
+  newest(): ConsoleEntry | null
   read(options: ConsoleReadOptions): ConsoleRead
   /**
    * Forgets the entries `options` names, or every entry without options;
@@ -145,18 +147,24 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
   return {
     push: (message) => {
       lastSeq += 1
-      entries.push({
+      const entry: ConsoleEntry = {
         seq: lastSeq,
         level: message.level,
         text: cut(message.text, maxTextLength),
         source: message.source.slice(0, MAX_SOURCE_LENGTH),
         line: message.line,
         timestamp: message.timestamp
-      })
+      }
+      entries.push(entry)
       while (entries.length > capacity) {
         const oldest = entries.shift()
         if (oldest) recordDropped(oldest.seq)
       }
+    },
+
+    newest: () => {
+      const last = entries.at(-1)
+      return last !== undefined && last.seq === lastSeq ? last : null
     },
 
     read: ({ since = 0, level, limit }) => {

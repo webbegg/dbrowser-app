@@ -16,15 +16,20 @@
  *
  * With `push`, the app windows follow the log live (the Console tab): new
  * entries at or above `push.level` go out in one batch per project per
- * `push.intervalMs`, so a chatty page cannot flood IPC. A batch with `reset`
- * says the log started over (a replaced or closed guest); it carries every
- * kept entry since. Pushes only read the buffer; nothing they do changes
- * what `read` returns to `preview_console`.
+ * `push.intervalMs`, so a chatty page cannot flood IPC. Each entry is queued
+ * for the next batch when it is logged, so an agent clearing the log
+ * (`preview_console_clear`) before the batch goes out never keeps it from
+ * the windows; the queue holds at most `capacity` entries and the batch
+ * counts the ones it lost. A batch with `reset` says the log started over (a
+ * replaced or closed guest). Pushes never change what `read` returns to
+ * `preview_console`.
  */
 import type { WebContents } from 'electron'
 
 import {
+  consoleLevelRank,
   createConsoleBuffer,
+  DEFAULT_CONSOLE_CAPACITY,
   isConsoleLevel,
   type ConsoleBuffer,
   type ConsoleClearOptions,
@@ -46,7 +51,7 @@ export interface ConsoleBatch {
   readonly entries: ConsoleEntry[]
   /** The newest sequence number the batch accounts for. */
   readonly cursor: number
-  /** Entries dropped for capacity since the previous batch (since the reset). */
+  /** Entries at or above the push level lost for capacity before this batch could carry them. */
   readonly dropped: number
 }
 
@@ -92,8 +97,10 @@ interface ProjectConsole {
   readonly buffer: ConsoleBuffer
   contents: WebContents | null
   detach: () => void
-  /** The newest sequence number the last batch accounted for. */
-  pushed: number
+  /** The entries at or above the push level logged since the last batch, oldest first. */
+  readonly unsent: ConsoleEntry[]
+  /** How many of those the bounded queue lost. */
+  unsentDropped: number
   /** The next batch must say the log started over. */
   resetPending: boolean
   timer: ReturnType<typeof setTimeout> | null
@@ -109,23 +116,19 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
   const now = options.now ?? Date.now
   const projects = new Map<string, ProjectConsole>()
   const push = options.push
+  const capacity = Math.max(1, options.capacity ?? DEFAULT_CONSOLE_CAPACITY)
+  const pushRank = push ? consoleLevelRank(push.level) : 0
 
   const flush = (projectId: string, project: ProjectConsole): void => {
     project.timer = null
     if (!push) return
     const reset = project.resetPending
-    const since = reset ? 0 : project.pushed
-    const read = project.buffer.read({ since, level: push.level })
-    project.pushed = read.cursor
+    const entries = project.unsent.splice(0)
+    const dropped = project.unsentDropped
+    project.unsentDropped = 0
     project.resetPending = false
-    if (!reset && read.entries.length === 0 && read.dropped === 0) return
-    push.emit({
-      projectId,
-      reset,
-      entries: read.entries,
-      cursor: read.cursor,
-      dropped: read.dropped
-    })
+    if (!reset && entries.length === 0 && dropped === 0) return
+    push.emit({ projectId, reset, entries, cursor: project.buffer.newestSeq(), dropped })
   }
 
   const schedule = (projectId: string, project: ProjectConsole): void => {
@@ -142,6 +145,13 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
         line: typeof details.lineNumber === 'number' ? details.lineNumber : 0,
         timestamp: now()
       })
+      const entry = project.buffer.newest()
+      if (!push || entry === null || consoleLevelRank(entry.level) < pushRank) return
+      project.unsent.push(entry)
+      if (project.unsent.length > capacity) {
+        project.unsent.shift()
+        project.unsentDropped += 1
+      }
       schedule(projectId, project)
     }
     contents.on('console-message', onMessage)
@@ -164,7 +174,8 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
           buffer: createConsoleBuffer({ capacity: options.capacity }),
           contents: null,
           detach: () => undefined,
-          pushed: 0,
+          unsent: [],
+          unsentDropped: 0,
           resetPending: false,
           timer: null
         }
@@ -172,6 +183,8 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
       }
       project.detach()
       project.buffer.clear()
+      project.unsent.length = 0
+      project.unsentDropped = 0
       project.resetPending = true
       schedule(projectId, project)
       if (contents) attach(projectId, project, contents)
