@@ -1,14 +1,18 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { MAX_ENV_FILE_BYTES } from '@shared/contracts/projectEnv'
+import { MAX_ENV_ENTRIES, MAX_ENV_FILE_BYTES } from '@shared/contracts/projectEnv'
 import { runCommand as realRunCommand, type RunCommand } from '../providers/runCommand'
 import type { SafeStorageLike } from '../sourceControl/github/gitHubTokenStore'
 import { createProjectEnvService, type ProjectEnvService } from './projectEnvService'
-import { createProjectEnvStore } from './projectEnvStore'
+import {
+  createGlobalSecretsStore,
+  createProjectEnvStore,
+  SecretEncryptionUnavailableError
+} from './projectEnvStore'
 
 const safeStorage: SafeStorageLike = {
   isEncryptionAvailable: () => true,
@@ -29,18 +33,36 @@ const fakeGit: RunCommand = async (command, args, options) => {
 }
 
 function service(
-  options: { encryption?: boolean; runCommand?: RunCommand } = {}
+  options: {
+    encryption?: boolean
+    runCommand?: RunCommand
+    safeStorage?: SafeStorageLike
+    platform?: NodeJS.Platform
+    warn?: (...args: unknown[]) => void
+  } = {}
 ): ProjectEnvService {
+  const storage: SafeStorageLike = {
+    ...(options.safeStorage ?? safeStorage),
+    isEncryptionAvailable: () => options.encryption ?? true
+  }
   return createProjectEnvService({
     resolveProject: async (projectId) =>
-      projectId === 'project-1' ? { workspaceRoot: project } : null,
+      projectId === 'project-1' || projectId === 'project-2' ? { workspaceRoot: project } : null,
     store: createProjectEnvStore({
       directory: join(root, 'userData'),
-      safeStorage: { ...safeStorage, isEncryptionAvailable: () => options.encryption ?? true }
+      safeStorage: storage,
+      platform: options.platform
+    }),
+    globalSecrets: createGlobalSecretsStore({
+      directory: join(root, 'userData'),
+      safeStorage: storage,
+      platform: options.platform,
+      warn: options.warn
     }),
     runCommand: options.runCommand ?? fakeGit,
     gitEnv: () => process.env,
-    ready: Promise.resolve()
+    ready: Promise.resolve(),
+    warn: options.warn
   })
 }
 
@@ -310,6 +332,7 @@ describe('overrides and secrets', () => {
         ...store,
         readSecrets: () => Promise.reject(new Error('EACCES: dummy-secret-value'))
       },
+      globalSecrets: createGlobalSecretsStore({ directory: join(root, 'userData'), safeStorage }),
       runCommand: fakeGit,
       warn: (...args) => warnings.push(args)
     })
@@ -328,5 +351,313 @@ describe('overrides and secrets', () => {
     await env.removeProject('project-1')
 
     expect(await env.spawnEnv('project-1')).toEqual({})
+  })
+})
+
+describe('global secrets', () => {
+  it('gives spawns global secrets, then project overrides, then project secrets', async () => {
+    const env = service()
+    await env.setGlobalSecret({ key: 'ONLY_GLOBAL', value: 'g-only' })
+    await env.setGlobalSecret({ key: 'BY_OVERRIDE', value: 'g-override' })
+    await env.setGlobalSecret({ key: 'BY_SECRET', value: 'g-secret' })
+    await env.setGlobalSecret({ key: 'BY_BOTH', value: 'g-both' })
+    await env.setOverrides({
+      projectId: 'project-1',
+      entries: [
+        { key: 'BY_OVERRIDE', value: 'p-override' },
+        { key: 'BY_BOTH', value: 'p-override' }
+      ]
+    })
+    await env.setSecret({ projectId: 'project-1', key: 'BY_SECRET', value: 'p-secret' })
+    await env.setSecret({ projectId: 'project-1', key: 'BY_BOTH', value: 'p-secret' })
+
+    expect(await env.spawnEnv('project-1')).toEqual({
+      ONLY_GLOBAL: 'g-only',
+      BY_OVERRIDE: 'p-override',
+      BY_SECRET: 'p-secret',
+      BY_BOTH: 'p-secret'
+    })
+  })
+})
+
+describe('inherited global keys in the project snapshot', () => {
+  it('lists the inherited keys without values, flagging the ones the project defines', async () => {
+    const env = service()
+    await env.setGlobalSecret({ key: 'ONLY_GLOBAL', value: 'dummy-only' })
+    await env.setGlobalSecret({ key: 'BY_OVERRIDE', value: 'dummy-override' })
+    await env.setGlobalSecret({ key: 'BY_SECRET', value: 'dummy-secret' })
+    await env.setOverrides({
+      projectId: 'project-1',
+      entries: [{ key: 'BY_OVERRIDE', value: 'p-override' }]
+    })
+    const snapshot = await env.setSecret({
+      projectId: 'project-1',
+      key: 'BY_SECRET',
+      value: 'p-secret'
+    })
+
+    // In the order of the Settings list.
+    expect(snapshot.inheritedKeys).toEqual([
+      { key: 'ONLY_GLOBAL', overridden: false },
+      { key: 'BY_OVERRIDE', overridden: true },
+      { key: 'BY_SECRET', overridden: true }
+    ])
+    expect(JSON.stringify(snapshot)).not.toMatch(/dummy/)
+    // Another project inherits the same keys, overriding none of them.
+    expect((await env.get({ projectId: 'project-2' })).inheritedKeys).toEqual([
+      { key: 'ONLY_GLOBAL', overridden: false },
+      { key: 'BY_OVERRIDE', overridden: false },
+      { key: 'BY_SECRET', overridden: false }
+    ])
+  })
+
+  it('updates the inherited keys after each change, with none when there are no global secrets', async () => {
+    const env = service()
+    expect((await env.get({ projectId: 'project-1' })).inheritedKeys).toEqual([])
+
+    await env.setGlobalSecret({ key: 'TOKEN', value: 'dummy' })
+    expect((await env.get({ projectId: 'project-1' })).inheritedKeys).toEqual([
+      { key: 'TOKEN', overridden: false }
+    ])
+
+    let snapshot = await env.setOverrides({
+      projectId: 'project-1',
+      entries: [{ key: 'TOKEN', value: 'mine' }]
+    })
+    expect(snapshot.inheritedKeys).toEqual([{ key: 'TOKEN', overridden: true }])
+
+    snapshot = await env.setOverrides({ projectId: 'project-1', entries: [] })
+    expect(snapshot.inheritedKeys).toEqual([{ key: 'TOKEN', overridden: false }])
+
+    await env.setSecret({ projectId: 'project-1', key: 'TOKEN', value: 'mine' })
+    snapshot = await env.deleteSecret({ projectId: 'project-1', key: 'TOKEN' })
+    expect(snapshot.inheritedKeys).toEqual([{ key: 'TOKEN', overridden: false }])
+
+    await env.deleteGlobalSecret({ key: 'TOKEN' })
+    expect((await env.get({ projectId: 'project-1' })).inheritedKeys).toEqual([])
+  })
+
+  it('shows the project with no inherited keys when the global secrets cannot be read', async () => {
+    const userData = join(root, 'userData')
+    const env = createProjectEnvService({
+      resolveProject: async () => ({ workspaceRoot: project }),
+      store: createProjectEnvStore({ directory: userData, safeStorage }),
+      globalSecrets: {
+        ...createGlobalSecretsStore({ directory: userData, safeStorage }),
+        readSecrets: () => Promise.reject(new Error('EACCES: dummy-secret-value'))
+      },
+      runCommand: fakeGit,
+      warn: () => undefined
+    })
+    await env.setOverrides({ projectId: 'project-1', entries: [{ key: 'A', value: '1' }] })
+
+    const snapshot = await env.get({ projectId: 'project-1' })
+    expect(snapshot.overrides).toEqual([{ key: 'A', value: '1' }])
+    expect(snapshot.inheritedKeys).toEqual([])
+  })
+})
+
+describe('global secrets: storage and lifecycle', () => {
+  it('leaves spawns exactly as before when there are no global secrets', async () => {
+    const env = service()
+    await env.setOverrides({
+      projectId: 'project-1',
+      entries: [
+        { key: 'API_URL', value: 'http://localhost:3000' },
+        { key: 'SHARED', value: 'from-override' }
+      ]
+    })
+    await env.setSecret({ projectId: 'project-1', key: 'SHARED', value: 'from-secret' })
+    const today = { API_URL: 'http://localhost:3000', SHARED: 'from-secret' }
+
+    expect(await env.spawnEnv('project-1')).toEqual(today)
+    expect(await env.spawnEnv('unknown')).toEqual({})
+
+    // Added, then deleted: nothing of it remains.
+    await env.setGlobalSecret({ key: 'GONE', value: 'dummy' })
+    await env.deleteGlobalSecret({ key: 'GONE' })
+    expect(await env.spawnEnv('project-1')).toEqual(today)
+    expect(await env.spawnEnv('unknown')).toEqual({})
+  })
+
+  it('gives the same global secret to every project', async () => {
+    const env = service()
+    await env.setGlobalSecret({ key: 'NPM_TOKEN', value: 'dummy-npm' })
+    await env.setOverrides({ projectId: 'project-2', entries: [{ key: 'A', value: '1' }] })
+
+    expect(await env.spawnEnv('project-1')).toEqual({ NPM_TOKEN: 'dummy-npm' })
+    expect(await env.spawnEnv('project-2')).toEqual({ NPM_TOKEN: 'dummy-npm', A: '1' })
+  })
+
+  it('lists global keys only, reveals one on request, and deletes one', async () => {
+    const env = service()
+    expect(await env.getGlobal()).toEqual({ secrets: [], secretsAvailable: true })
+
+    await env.setGlobalSecret({ key: 'GITHUB_TOKEN', value: 'dummy-gh' })
+    const snapshot = await env.setGlobalSecret({ key: 'OPENAI_API_KEY', value: 'dummy-ai' })
+    expect(snapshot).toEqual({
+      secrets: [{ key: 'GITHUB_TOKEN' }, { key: 'OPENAI_API_KEY' }],
+      secretsAvailable: true
+    })
+    expect(JSON.stringify(snapshot)).not.toMatch(/dummy/)
+    expect(JSON.stringify(await env.get({ projectId: 'project-1' }))).not.toMatch(/dummy/)
+
+    // Replacing keeps one entry with the new value.
+    await env.setGlobalSecret({ key: 'GITHUB_TOKEN', value: 'dummy-gh-2' })
+    await expect(env.revealGlobalSecret({ key: 'GITHUB_TOKEN' })).resolves.toBe('dummy-gh-2')
+    await expect(env.revealGlobalSecret({ key: 'MISSING' })).resolves.toBeNull()
+
+    expect(await env.deleteGlobalSecret({ key: 'GITHUB_TOKEN' })).toEqual({
+      secrets: [{ key: 'OPENAI_API_KEY' }],
+      secretsAvailable: true
+    })
+    await expect(env.revealGlobalSecret({ key: 'GITHUB_TOKEN' })).resolves.toBeNull()
+  })
+
+  it("keeps global secrets encrypted in their own folder of dbrowser's data, never in a project", async () => {
+    const env = service()
+    await env.setGlobalSecret({ key: 'TOKEN', value: 'dummy-token' })
+
+    const folder = join(root, 'userData', 'global-env')
+    const names = await readdir(folder)
+    expect(names).toHaveLength(1)
+    expect(names[0]).toMatch(/\.secrets\.enc$/)
+    const file = join(folder, names[0])
+    expect((await stat(file)).mode & 0o777).toBe(0o600)
+    expect(await readFile(file, 'utf8')).not.toContain('dummy-token')
+    await expect(readdir(join(root, 'userData', 'project-env'))).rejects.toThrow('ENOENT')
+    expect(await readdir(project)).toEqual([])
+  })
+
+  it('refuses global secrets without encryption, writing nothing', async () => {
+    for (const env of [
+      service({ encryption: false }),
+      service({
+        platform: 'linux',
+        safeStorage: { ...safeStorage, getSelectedStorageBackend: () => 'basic_text' }
+      })
+    ]) {
+      expect((await env.getGlobal()).secretsAvailable).toBe(false)
+      await expect(env.setGlobalSecret({ key: 'TOKEN', value: 'dummy' })).rejects.toBeInstanceOf(
+        SecretEncryptionUnavailableError
+      )
+    }
+    await expect(readdir(join(root, 'userData'))).rejects.toThrow('ENOENT')
+  })
+
+  it('explains missing encryption for global secrets without suggesting an override', async () => {
+    const env = service({ encryption: false })
+
+    const globalError = await env
+      .setGlobalSecret({ key: 'TOKEN', value: 'dummy' })
+      .catch((cause: unknown) => cause)
+    const projectError = await env
+      .setSecret({ projectId: 'project-1', key: 'TOKEN', value: 'dummy' })
+      .catch((cause: unknown) => cause)
+
+    expect(globalError).toBeInstanceOf(SecretEncryptionUnavailableError)
+    expect(globalError).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect((globalError as Error).message).toBe(
+      'This system offers no encryption for saved secrets, so the secret was not saved. ' +
+        'Export it in your shell profile instead.'
+    )
+    expect(projectError).toMatchObject({
+      code: 'ENCRYPTION_UNAVAILABLE',
+      message:
+        'This system offers no encryption for saved secrets, so the secret was not saved. ' +
+        'Set it as an override instead, or export it in your shell profile.'
+    })
+  })
+
+  it('applies the project secret limits to global secrets', async () => {
+    const env = service()
+    for (let index = 0; index < MAX_ENV_ENTRIES; index += 1) {
+      await env.setGlobalSecret({ key: `K${index}`, value: 'v' })
+    }
+    await expect(env.setGlobalSecret({ key: 'ONE_MORE', value: 'v' })).rejects.toThrow(
+      `at most ${MAX_ENV_ENTRIES} global secrets`
+    )
+    expect((await env.getGlobal()).secrets).toHaveLength(MAX_ENV_ENTRIES)
+  })
+
+  it('keeps global secrets when a project is removed', async () => {
+    const env = service()
+    await env.setGlobalSecret({ key: 'TOKEN', value: 'dummy' })
+    await env.setSecret({ projectId: 'project-1', key: 'OWN', value: 'own' })
+
+    await env.removeProject('project-1')
+
+    expect(await env.spawnEnv('project-1')).toEqual({ TOKEN: 'dummy' })
+    expect((await env.getGlobal()).secrets).toEqual([{ key: 'TOKEN' }])
+  })
+
+  it('ignores global secrets this machine cannot decrypt, warning without values', async () => {
+    await service().setGlobalSecret({ key: 'TOKEN', value: 'dummy-global' })
+    const warnings: unknown[][] = []
+    const elsewhere = service({
+      safeStorage: {
+        ...safeStorage,
+        decryptString: () => {
+          throw new Error('dummy-global cannot be decrypted')
+        }
+      },
+      warn: (...args) => warnings.push(args)
+    })
+    await elsewhere.setOverrides({ projectId: 'project-1', entries: [{ key: 'A', value: '1' }] })
+
+    expect(await elsewhere.spawnEnv('project-1')).toEqual({ A: '1' })
+    expect(warnings).toHaveLength(1)
+    expect(JSON.stringify(warnings)).toContain('global secrets')
+    expect(JSON.stringify(warnings)).not.toMatch(/dummy/)
+  })
+
+  it('drops the global secrets too when either project half cannot be read', async () => {
+    const userData = join(root, 'userData')
+    const store = createProjectEnvStore({ directory: userData, safeStorage })
+    const globalSecrets = createGlobalSecretsStore({ directory: userData, safeStorage })
+    await globalSecrets.setSecret('TOKEN', 'dummy-global')
+    await store.writeOverrides('project-1', [{ key: 'A', value: 'dummy-override' }])
+    await store.setSecret('project-1', 'TOKEN', 'dummy-own')
+    const failure = (): Promise<never> => Promise.reject(new Error('EACCES: dummy-secret-value'))
+
+    for (const broken of [
+      { ...store, readSecrets: failure },
+      { ...store, readOverrides: failure }
+    ]) {
+      const warnings: unknown[][] = []
+      const env = createProjectEnvService({
+        resolveProject: async () => ({ workspaceRoot: project }),
+        store: broken,
+        globalSecrets,
+        runCommand: fakeGit,
+        warn: (...args) => warnings.push(args)
+      })
+
+      expect(await env.spawnEnv('project-1')).toEqual({})
+      expect(warnings).toHaveLength(1)
+      expect(JSON.stringify(warnings)).not.toMatch(/dummy|EACCES/)
+    }
+  })
+
+  it('spawns with the project environment when global secrets cannot be read', async () => {
+    const userData = join(root, 'userData')
+    const store = createProjectEnvStore({ directory: userData, safeStorage })
+    const warnings: unknown[][] = []
+    const env = createProjectEnvService({
+      resolveProject: async () => ({ workspaceRoot: project }),
+      store,
+      globalSecrets: {
+        ...createGlobalSecretsStore({ directory: userData, safeStorage }),
+        readSecrets: () => Promise.reject(new Error('EACCES: dummy-secret-value'))
+      },
+      runCommand: fakeGit,
+      warn: (...args) => warnings.push(args)
+    })
+    await store.writeOverrides('project-1', [{ key: 'A', value: '1' }])
+    await store.setSecret('project-1', 'B', '2')
+
+    expect(await env.spawnEnv('project-1')).toEqual({ A: '1', B: '2' })
+    expect(warnings).toHaveLength(1)
+    expect(JSON.stringify(warnings)).not.toMatch(/dummy|EACCES/)
   })
 })

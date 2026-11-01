@@ -5,10 +5,13 @@ import {
   MAX_ENV_KEY_LENGTH,
   MAX_ENV_TOTAL_LENGTH,
   MAX_ENV_VALUE_LENGTH,
+  decodeGlobalEnvSnapshot,
+  decodeGlobalSecretKeyInput,
   decodeProjectEnvProjectInput,
   decodeProjectEnvSnapshot,
   decodeProjectSecretKeyInput,
   decodeSetProjectEnvFileValueInput,
+  decodeSetGlobalSecretInput,
   decodeSetProjectEnvOverridesInput,
   decodeSetProjectSecretInput,
   isEnvFileName,
@@ -156,7 +159,11 @@ describe('decodeProjectEnvSnapshot', () => {
     ],
     overrides: [{ key: 'A', value: '1' }],
     secrets: [{ key: 'TOKEN', value: 'must not survive' }],
-    secretsAvailable: true
+    secretsAvailable: true,
+    inheritedKeys: [
+      { key: 'NPM_TOKEN', overridden: false, value: 'must not survive' },
+      { key: 'TOKEN', overridden: true }
+    ]
   }
 
   it('keeps only the known fields and never a secret value', () => {
@@ -173,7 +180,11 @@ describe('decodeProjectEnvSnapshot', () => {
       ],
       overrides: [{ key: 'A', value: '1' }],
       secrets: [{ key: 'TOKEN' }],
-      secretsAvailable: true
+      secretsAvailable: true,
+      inheritedKeys: [
+        { key: 'NPM_TOKEN', overridden: false },
+        { key: 'TOKEN', overridden: true }
+      ]
     })
   })
 
@@ -186,5 +197,67 @@ describe('decodeProjectEnvSnapshot', () => {
       decodeProjectEnvSnapshot({ ...snapshot, files: [{ ...snapshot.files[0], gitIgnored: 1 }] })
     ).toBeNull()
     expect(decodeProjectEnvSnapshot({ ...snapshot, secrets: [{ key: 'a-b' }] })).toBeNull()
+  })
+
+  it('rejects malformed inherited keys', () => {
+    expect(decodeProjectEnvSnapshot({ ...snapshot, inheritedKeys: undefined })).toBeNull()
+    for (const inheritedKeys of [
+      null,
+      [{ key: 'a-b', overridden: false }],
+      [{ key: 'A' }],
+      [{ key: 'A', overridden: 'yes' }],
+      ['A'],
+      Array.from({ length: MAX_ENV_ENTRIES + 1 }, (_, index) => ({
+        key: `K${index}`,
+        overridden: false
+      }))
+    ]) {
+      expect(decodeProjectEnvSnapshot({ ...snapshot, inheritedKeys })).toBeNull()
+    }
+  })
+})
+
+describe('global secret inputs', () => {
+  it('takes a key and a value, no project, with the project secret rules', () => {
+    expect(decodeSetGlobalSecretInput({ key: 'NPM_TOKEN', value: 'v', projectId: 'p' })).toEqual({
+      key: 'NPM_TOKEN',
+      value: 'v'
+    })
+    expect(decodeSetGlobalSecretInput({ key: 'a-b', value: 'v' })).toBeNull()
+    expect(decodeSetGlobalSecretInput({ key: 'A', value: 'a\0' })).toBeNull()
+    expect(
+      decodeSetGlobalSecretInput({ key: 'A', value: 'x'.repeat(MAX_ENV_VALUE_LENGTH + 1) })
+    ).toBeNull()
+    expect(decodeSetGlobalSecretInput({ key: 'A' })).toBeNull()
+
+    expect(decodeGlobalSecretKeyInput({ key: 'A', value: 'v' })).toEqual({ key: 'A' })
+    expect(decodeGlobalSecretKeyInput({ key: '1A' })).toBeNull()
+    expect(decodeGlobalSecretKeyInput('A')).toBeNull()
+  })
+})
+
+describe('decodeGlobalEnvSnapshot', () => {
+  it('keeps the keys and never a value', () => {
+    expect(
+      decodeGlobalEnvSnapshot({
+        secrets: [{ key: 'TOKEN', value: 'must not survive' }],
+        secretsAvailable: false,
+        projectId: 'p'
+      })
+    ).toEqual({ secrets: [{ key: 'TOKEN' }], secretsAvailable: false })
+  })
+
+  it('rejects malformed snapshots', () => {
+    expect(decodeGlobalEnvSnapshot({ secrets: [], secretsAvailable: 'yes' })).toBeNull()
+    expect(
+      decodeGlobalEnvSnapshot({ secrets: [{ key: 'a-b' }], secretsAvailable: true })
+    ).toBeNull()
+    expect(
+      decodeGlobalEnvSnapshot({
+        secrets: Array.from({ length: MAX_ENV_ENTRIES + 1 }, (_, i) => ({ key: `K${i}` })),
+        secretsAvailable: true
+      })
+    ).toBeNull()
+    expect(decodeGlobalEnvSnapshot(null)).toBeNull()
   })
 })

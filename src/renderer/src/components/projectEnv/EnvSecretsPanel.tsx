@@ -4,6 +4,11 @@
  * names are listed; Reveal fetches one value and shows it until hidden,
  * keeping it in this row's state only. Setting, replacing and deleting each
  * ask first. Without OS encryption nothing can be saved, and the tab says so.
+ *
+ * The panel knows no scope: its caller hands it the secret keys (with each
+ * row's pending and error state), whether encryption is available, the
+ * actions that write, reveal and delete them, and the copy that says where
+ * the secrets go.
  */
 import { EyeIcon, EyeOffIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -22,32 +27,52 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { Label } from '@renderer/components/ui/label'
-import { useProjectEnvStore } from '@renderer/projectEnvStore'
-import {
-  envActionKey,
-  envKeyError,
-  envValueError,
-  type ProjectEnvState
-} from '@renderer/projectEnvStore.logic'
+import { envKeyError, envValueError } from '@renderer/projectEnvStore.logic'
 import { ConfirmRemoveDialog } from './ConfirmRemoveDialog'
 
 const MASK = '••••••••'
 
+/** One listed secret: its key and the state of the last action on it. */
+export interface SecretsPanelItem {
+  readonly key: string
+  /** An action on this secret is in flight. */
+  readonly pending?: boolean
+  /** Why the last action on this secret failed. */
+  readonly error?: string
+}
+
+/** What the panel does with secrets; each rejects with the message to show. */
+export interface SecretsPanelActions {
+  readonly setSecret: (key: string, value: string) => Promise<void>
+  readonly deleteSecret: (key: string) => Promise<void>
+  /** The stored value, or `null` when the secret no longer exists. */
+  readonly revealSecret: (key: string) => Promise<string | null>
+}
+
+/** The sentences that depend on where the secrets go. */
+export interface SecretsPanelCopy {
+  readonly intro: string
+  readonly unavailable: string
+  readonly dialogDescription: string
+  readonly deleteDescription: string
+}
+
 /** Sets a new secret, or replaces one (`fixedKey`). Saving is the confirmation. */
 function SecretDialog({
-  projectId,
+  setSecret,
+  description,
   open,
   onOpenChange,
   fixedKey,
   takenKeys
 }: {
-  projectId: string
+  setSecret: SecretsPanelActions['setSecret']
+  description: string
   open: boolean
   onOpenChange: (open: boolean) => void
   fixedKey: string | null
   takenKeys: readonly string[]
 }): React.JSX.Element {
-  const setSecret = useProjectEnvStore((state) => state.setSecret)
   const id = useId()
   const [key, setKey] = useState('')
   const [value, setValue] = useState('')
@@ -72,7 +97,7 @@ function SecretDialog({
     if (!canSave) return
     setSaving(true)
     setFailure(null)
-    void setSecret(projectId, name, value)
+    void setSecret(name, value)
       .then(() => close(false))
       .catch((cause: unknown) => {
         setFailure(cause instanceof Error ? cause.message : 'An error occurred.')
@@ -86,10 +111,7 @@ function SecretDialog({
         <form onSubmit={save} className="contents">
           <DialogHeader>
             <DialogTitle>{fixedKey === null ? 'Add a secret' : `Replace ${fixedKey}`}</DialogTitle>
-            <DialogDescription>
-              Stored encrypted with your system keychain and injected into this project&apos;s dev
-              server and new terminals.
-            </DialogDescription>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-3">
             {fixedKey === null ? (
@@ -138,20 +160,20 @@ function SecretDialog({
 }
 
 function SecretRow({
-  projectId,
+  actions,
+  copy,
   secretKey,
   editable,
   pending,
   error
 }: {
-  projectId: string
+  actions: SecretsPanelActions
+  copy: SecretsPanelCopy
   secretKey: string
   editable: boolean
   pending: boolean
   error: string | undefined
 }): React.JSX.Element {
-  const revealSecret = useProjectEnvStore((state) => state.revealSecret)
-  const deleteSecret = useProjectEnvStore((state) => state.deleteSecret)
   // Only this row holds a revealed value, and only while it is shown.
   const [revealed, setRevealed] = useState<string | null>(null)
   const [revealError, setRevealError] = useState<string | null>(null)
@@ -164,7 +186,8 @@ function SecretRow({
       return
     }
     setRevealError(null)
-    void revealSecret(projectId, secretKey)
+    void actions
+      .revealSecret(secretKey)
       .then((value) => {
         if (value === null) setRevealError('This secret no longer exists.')
         else setRevealed(value)
@@ -223,7 +246,8 @@ function SecretRow({
       {revealError ? <p className="text-destructive-foreground text-xs">{revealError}</p> : null}
       {error ? <p className="text-destructive-foreground text-xs">{error}</p> : null}
       <SecretDialog
-        projectId={projectId}
+        setSecret={actions.setSecret}
+        description={copy.dialogDescription}
         open={replacing}
         onOpenChange={setReplacing}
         fixedKey={secretKey}
@@ -233,12 +257,12 @@ function SecretRow({
         open={confirmingDelete}
         onOpenChange={setConfirmingDelete}
         title={`Delete ${secretKey}?`}
-        description="The secret is removed from dbrowser. New dev server runs and terminals no longer get it."
+        description={copy.deleteDescription}
         confirmLabel="Delete"
         onConfirm={() => {
           setRevealed(null)
-          void deleteSecret(projectId, secretKey).catch(() => {
-            // Shown in the row from the store's error state.
+          void actions.deleteSecret(secretKey).catch(() => {
+            // Shown in the row from the caller's error state.
           })
         }}
       />
@@ -247,48 +271,43 @@ function SecretRow({
 }
 
 export function EnvSecretsPanel({
-  projectId,
-  entry
+  secrets,
+  available,
+  actions,
+  copy
 }: {
-  projectId: string
-  entry: ProjectEnvState
+  secrets: readonly SecretsPanelItem[]
+  /** Whether the system offers encryption; without it nothing can be saved or read. */
+  available: boolean
+  actions: SecretsPanelActions
+  copy: SecretsPanelCopy
 }): React.JSX.Element {
   const [adding, setAdding] = useState(false)
-  const secrets = entry.snapshot?.secrets ?? []
-  const available = entry.snapshot?.secretsAvailable ?? false
   const keys = secrets.map((secret) => secret.key)
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-muted-foreground text-xs">
-        Encrypted with your system keychain and injected like overrides; a secret wins over an
-        override with the same name.
-      </p>
+      <p className="text-muted-foreground text-xs">{copy.intro}</p>
       {available ? null : (
         <Alert variant="warning">
-          <AlertDescription>
-            This system offers no encryption for dbrowser to use, so secrets cannot be saved or
-            read. Use overrides for values that are not sensitive.
-          </AlertDescription>
+          <AlertDescription>{copy.unavailable}</AlertDescription>
         </Alert>
       )}
       {secrets.length === 0 ? (
         <p className="text-muted-foreground text-xs">No secrets.</p>
       ) : (
         <ul className="flex flex-col divide-y divide-border">
-          {keys.map((key) => {
-            const actionKey = envActionKey({ type: 'secret', key })
-            return (
-              <SecretRow
-                key={key}
-                projectId={projectId}
-                secretKey={key}
-                editable={available}
-                pending={entry.pending.includes(actionKey)}
-                error={entry.errors[actionKey]}
-              />
-            )
-          })}
+          {secrets.map((secret) => (
+            <SecretRow
+              key={secret.key}
+              actions={actions}
+              copy={copy}
+              secretKey={secret.key}
+              editable={available}
+              pending={secret.pending ?? false}
+              error={secret.error}
+            />
+          ))}
         </ul>
       )}
       <div>
@@ -298,7 +317,8 @@ export function EnvSecretsPanel({
         </Button>
       </div>
       <SecretDialog
-        projectId={projectId}
+        setSecret={actions.setSecret}
+        description={copy.dialogDescription}
         open={adding}
         onOpenChange={setAdding}
         fixedKey={null}

@@ -18,6 +18,7 @@ function snapshot(overrides: Partial<ProjectEnvSnapshot> = {}): ProjectEnvSnapsh
     overrides: [],
     secrets: [],
     secretsAvailable: true,
+    inheritedKeys: [],
     ...overrides
   }
 }

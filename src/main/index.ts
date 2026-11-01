@@ -43,7 +43,7 @@ import { createProjectCloneTracker } from './projects/clone/projectCloneTracker'
 import { createProjectService } from './projects/projectService'
 import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
-import { createProjectEnvStore } from './projectEnv/projectEnvStore'
+import { createGlobalSecretsStore, createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createElementPicks } from './preview/elementPick'
 import { createGuestConsoles } from './preview/guestConsoles'
 import { createScreenshotCopier } from './preview/guestScreenshot'
@@ -337,10 +337,12 @@ const pullRequestService = createPullRequestService({
 })
 
 // Env vars: the projects' `.env*` files (viewed and edited, never injected),
-// and the app overrides and safeStorage-encrypted secrets kept in userData.
+// the app overrides and safeStorage-encrypted secrets kept in userData, and
+// the global secrets every project inherits (also encrypted, in userData).
 const projectEnvService = createProjectEnvService({
   resolveProject: (projectId) => projectService.getProject(projectId),
   store: createProjectEnvStore({ directory: app.getPath('userData'), safeStorage }),
+  globalSecrets: createGlobalSecretsStore({ directory: app.getPath('userData'), safeStorage }),
   runCommand,
   // The gitignore check runs `git`, found through the login-shell PATH.
   ready: shellEnvironmentReady
@@ -357,9 +359,10 @@ const terminalService = createTerminalService({
   resolveProject: (projectId) => projectService.getProject(projectId),
   // The shell gets the login-shell PATH like every other spawn.
   ready: shellEnvironmentReady,
-  // A project's overrides and secrets, read at each spawn (terminals and the
-  // dev server alike) and applied over everything else. Vite never
-  // overwrites a variable already set, so they win over `.env*` files.
+  // The global secrets every project inherits, then the project's overrides
+  // and secrets, read at each spawn (terminals and the dev server alike) and
+  // applied over everything else. Vite never overwrites a variable already
+  // set, so they win over `.env*` files.
   extraEnv: (projectId) => projectEnvService.spawnEnv(projectId),
   // An agent started in a project's shell finds dbrowser's MCP server (URL,
   // the terminal's project, and the token Codex reads by variable name).
