@@ -113,13 +113,18 @@ describe('decodePersistedRightPanel', () => {
 describe('rightPanelProjectId', () => {
   const projects = [{ id: 'project-1' }, { id: 'project-2' }]
 
-  it('answers the routed project when it is in the list', () => {
-    expect(rightPanelProjectId('project-2', projects)).toBe('project-2')
+  it('answers the routed project when it is in the list and the active workspace', () => {
+    expect(rightPanelProjectId('project-2', projects, 'project-2')).toBe('project-2')
   })
 
   it('answers null off a project page, for an unknown project, or before the list loads', () => {
-    expect(rightPanelProjectId(null, projects)).toBeNull()
-    expect(rightPanelProjectId('project-9', projects)).toBeNull()
-    expect(rightPanelProjectId('project-1', null)).toBeNull()
+    expect(rightPanelProjectId(null, projects, 'project-1')).toBeNull()
+    expect(rightPanelProjectId('project-9', projects, 'project-9')).toBeNull()
+    expect(rightPanelProjectId('project-1', null, 'project-1')).toBeNull()
+  })
+
+  it('answers null for a project that is not the active workspace', () => {
+    expect(rightPanelProjectId('project-2', projects, 'project-1')).toBeNull()
+    expect(rightPanelProjectId('project-2', projects, null)).toBeNull()
   })
 })

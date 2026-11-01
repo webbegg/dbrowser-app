@@ -64,6 +64,7 @@ import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
 import { useOpenWorkspace } from '@renderer/hooks/useOpenWorkspace'
 import { useTheme } from '@renderer/hooks/useTheme'
 import { getLocalFileManagerName, isMacPlatform } from '@renderer/lib/utils'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { ipcErrorMessage, useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
@@ -228,6 +229,7 @@ function OpenCommandPaletteDialog(props: {
   const { appearanceMode, setAppearanceMode } = useTheme()
   const toggleProjectRightPanel = useRightPanelStore((store) => store.toggle)
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
+  const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
   const addProjectToList = useProjectsStore((state) => state.addProject)
   const createNewProjectInList = useProjectsStore((state) => state.createNewProject)
   const startClone = useCloneStore((state) => state.start)
@@ -238,8 +240,8 @@ function OpenCommandPaletteDialog(props: {
   // Relative paths (`./`, `../`) resolve against the project being viewed.
   const currentProjectCwd =
     projects.find((project) => project.id === currentProjectId)?.workspaceRoot ?? null
-  // The right panel belongs to the project being viewed; elsewhere the action does nothing.
-  const panelProjectId = rightPanelProjectId(currentProjectId, projects)
+  // The right panel belongs to the active workspace's page; elsewhere the action does nothing.
+  const panelProjectId = rightPanelProjectId(currentProjectId, projects, activeProjectId)
   const toggleRightPanel = useCallback(() => {
     if (panelProjectId !== null) toggleProjectRightPanel(panelProjectId)
   }, [panelProjectId, toggleProjectRightPanel])

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Project } from '@shared/contracts'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { EMPTY_DEV_SERVER, type DevServerInfo } from '@renderer/devServerStore.logic'
 import { useProjectsStore } from '@renderer/projectsStore'
@@ -37,6 +38,7 @@ beforeEach(() => {
     projects: [{ id: 'project-1' } as Project, { id: 'project-2' } as Project]
   })
   useRightPanelStore.setState({ byProjectId: {} })
+  useActiveWorkspaceStore.setState({ activeProjectId: 'project-1', loaded: true })
   useDevServerStore.setState({ projects: {} })
   container = document.createElement('div')
   document.body.append(container)
@@ -47,6 +49,7 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   useProjectsStore.setState({ projects: null })
+  useActiveWorkspaceStore.setState({ activeProjectId: null, loaded: false })
 })
 
 function panel(): HTMLElement | null {
@@ -109,6 +112,16 @@ describe('RightPanel', () => {
     routerMocks.params = { projectId: 'project-9' }
     act(() => root.render(<RightPanel key="missing" />))
     expect(panel()).toBeNull()
+  })
+
+  it('has no panel for a project that is not the active workspace', () => {
+    useRightPanelStore.getState().toggle('project-2')
+    routerMocks.params = { projectId: 'project-2' }
+    act(() => root.render(<RightPanel />))
+    expect(panel()).toBeNull()
+
+    act(() => useActiveWorkspaceStore.setState({ activeProjectId: 'project-2' }))
+    expect(panel()).not.toBeNull()
   })
 })
 
