@@ -85,6 +85,7 @@ export function ConsolePanel({ projectId }: { projectId: string }): React.JSX.El
   const log = useConsoleLogStore((state) => state.projects[projectId]) ?? EMPTY_PROJECT_LOG
   const load = useConsoleLogStore((state) => state.load)
   const clear = useConsoleLogStore((state) => state.clear)
+  const markSeen = useConsoleLogStore((state) => state.markSeen)
   const preview = usePreviewStore((state) => state.projects[projectId])
   const loadPreview = usePreviewStore((state) => state.loadPreview)
   const [filter, setFilter] = useState<ConsoleFilter>('all')
@@ -93,6 +94,12 @@ export function ConsolePanel({ projectId }: { projectId: string }): React.JSX.El
   useEffect(() => {
     void load(projectId)
   }, [load, projectId])
+
+  // Showing the tab is seeing its entries: the toolbar's badge stops counting them.
+  const newestSeq = log.entries.at(-1)?.seq ?? 0
+  useEffect(() => {
+    markSeen(projectId)
+  }, [markSeen, newestSeq, projectId])
 
   const hasPreview = preview !== undefined
   useEffect(() => {

@@ -4,7 +4,8 @@
  * a project it reads main's log once, and one lazy subscription folds in the
  * batches main pushes for every project. Each project keeps at most
  * `capacity` entries, and "clear" is a view cursor (`logStore.logic.ts`):
- * main is never asked to clear.
+ * main is never asked to clear. The tab marks what it shows as seen, for
+ * the toolbar's unseen-error badge.
  *
  * Reads and pushes are decoded here too; malformed ones are dropped. A
  * removed project's log is dropped, and what main still pushes for it is
@@ -18,6 +19,7 @@ import {
   applyLogRead,
   clearLogView,
   EMPTY_PROJECT_LOG,
+  markLogSeen,
   type LogBatch,
   type LogItem,
   type LogRead,
@@ -55,6 +57,8 @@ export interface LogStoreState<E extends LogItem> {
   load: (projectId: string) => Promise<void>
   /** Hides everything the project logged so far, in this tab only. */
   clear: (projectId: string) => void
+  /** Marks everything the project logged so far as seen by the user. */
+  markSeen: (projectId: string) => void
   /** Drops a removed project's log, and what main pushes for it afterwards. */
   forgetProject: (projectId: string) => void
 }
@@ -76,12 +80,12 @@ export function createLogStore<E extends LogItem>(
       update: (log: ProjectLog<E>) => ProjectLog<E>
     ): void => {
       if (forgotten.has(projectId)) return
-      set((state) => ({
-        projects: {
-          ...state.projects,
-          [projectId]: update(state.projects[projectId] ?? (EMPTY_PROJECT_LOG as ProjectLog<E>))
-        }
-      }))
+      set((state) => {
+        const current = state.projects[projectId] ?? (EMPTY_PROJECT_LOG as ProjectLog<E>)
+        const next = update(current)
+        if (next === current) return state
+        return { projects: { ...state.projects, [projectId]: next } }
+      })
     }
 
     const ensureSubscribed = (bridge: LogBridge): void => {
@@ -129,6 +133,8 @@ export function createLogStore<E extends LogItem>(
       },
 
       clear: (projectId) => updateProject(projectId, clearLogView),
+
+      markSeen: (projectId) => updateProject(projectId, markLogSeen),
 
       forgetProject: (projectId) => {
         forgotten.add(projectId)
