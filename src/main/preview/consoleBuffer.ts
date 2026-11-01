@@ -15,6 +15,10 @@
  * stay. A clear of every level also forgets the drops up to `through` (the
  * reader handled that range). `clear()` without a bound forgets everything,
  * drops included (a replaced guest).
+ *
+ * A read counts the drops of every level by default; with `droppedAtLevel`
+ * it counts only those at or above its `level` (the Console tab, which shows
+ * warnings and errors only).
  */
 import { PREVIEW_CONSOLE_CAPACITY } from '@shared/contracts/previewConsole'
 
@@ -39,6 +43,13 @@ const MAX_SOURCE_LENGTH = 2_000
  * cleared entries counted as dropped.
  */
 const MAX_DROPPED_RUNS = 64
+/**
+ * How many runs of dropped entries of one level are remembered, for level
+ * drop counts. Past the cap the two oldest merge and keep their counts, so
+ * counts from before the oldest run stay exact and only a cursor inside a
+ * merged run can see an upper bound.
+ */
+const MAX_LEVEL_DROPPED_RUNS = 512
 
 /** The severity rank of `level` (0 for `debug`). */
 export function consoleLevelRank(level: ConsoleLevel): number {
@@ -66,6 +77,8 @@ export interface ConsoleReadOptions {
   readonly level?: ConsoleLevel
   /** At most this many entries, oldest first; all by default. */
   readonly limit?: number
+  /** Count only the dropped entries at or above `level`; every level by default. */
+  readonly droppedAtLevel?: boolean
 }
 
 export interface ConsoleRead {
@@ -104,6 +117,16 @@ export interface ConsoleBufferOptions {
   readonly maxTextLength?: number
 }
 
+/**
+ * Dropped sequence numbers `from` to `to`, with how many of them each level
+ * had (by rank). A run starts as one level only; merged runs mix levels.
+ */
+interface LevelDroppedRun {
+  from: number
+  to: number
+  readonly counts: number[]
+}
+
 function cut(text: string, max: number): string {
   if (text.length <= max) return text
   return `${text.slice(0, max)}… [${text.length - max} more characters]`
@@ -116,6 +139,29 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
   let lastSeq = 0
   /** Runs of sequence numbers dropped for capacity, oldest first, as `[from, to]`. */
   const droppedRuns: Array<[number, number]> = []
+  /** The same drops with their levels, oldest first. */
+  const levelDroppedRuns: LevelDroppedRun[] = []
+
+  const recordLevelDropped = (seq: number, level: ConsoleLevel): void => {
+    const rank = consoleLevelRank(level)
+    const last = levelDroppedRuns.at(-1)
+    if (last && last.to === seq - 1 && last.counts[rank] === last.to - last.from + 1) {
+      last.to = seq
+      last.counts[rank] = (last.counts[rank] ?? 0) + 1
+      return
+    }
+    const counts = CONSOLE_LEVELS.map(() => 0)
+    counts[rank] = 1
+    levelDroppedRuns.push({ from: seq, to: seq, counts })
+    if (levelDroppedRuns.length > MAX_LEVEL_DROPPED_RUNS) {
+      const [first, second] = levelDroppedRuns.splice(0, 2) as [LevelDroppedRun, LevelDroppedRun]
+      levelDroppedRuns.unshift({
+        from: first.from,
+        to: second.to,
+        counts: first.counts.map((n, i) => n + (second.counts[i] ?? 0))
+      })
+    }
+  }
 
   const recordDropped = (seq: number): void => {
     const last = droppedRuns.at(-1)
@@ -136,6 +182,17 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
     while (droppedRuns[0] !== undefined && droppedRuns[0][1] <= through) droppedRuns.shift()
     const first = droppedRuns[0]
     if (first !== undefined && first[0] <= through) first[0] = through + 1
+    while (levelDroppedRuns[0] !== undefined && levelDroppedRuns[0].to <= through) {
+      levelDroppedRuns.shift()
+    }
+    const firstLevel = levelDroppedRuns[0]
+    if (firstLevel !== undefined && firstLevel.from <= through) {
+      firstLevel.from = through + 1
+      const length = firstLevel.to - through
+      for (const [rank, n] of firstLevel.counts.entries()) {
+        firstLevel.counts[rank] = Math.min(n, length)
+      }
+    }
   }
 
   const droppedAfter = (since: number): number =>
@@ -143,6 +200,14 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
       (count, [from, to]) => count + Math.max(0, to - Math.max(from - 1, since)),
       0
     )
+
+  /** Dropped entries after `since` at or above the level of rank `minimum`. */
+  const droppedAtLevelAfter = (since: number, minimum: number): number =>
+    levelDroppedRuns.reduce((total, { from, to, counts }) => {
+      const atLevel = counts.reduce((sum, n, rank) => (rank >= minimum ? sum + n : sum), 0)
+      // Exact for a one-level run (all or none of it counts); an upper bound inside a merged one.
+      return total + Math.min(atLevel, Math.max(0, to - Math.max(from - 1, since)))
+    }, 0)
 
   return {
     push: (message) => {
@@ -158,7 +223,10 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
       entries.push(entry)
       while (entries.length > capacity) {
         const oldest = entries.shift()
-        if (oldest) recordDropped(oldest.seq)
+        if (oldest) {
+          recordDropped(oldest.seq)
+          recordLevelDropped(oldest.seq, oldest.level)
+        }
       }
     },
 
@@ -167,7 +235,7 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
       return last !== undefined && last.seq === lastSeq ? last : null
     },
 
-    read: ({ since = 0, level, limit }) => {
+    read: ({ since = 0, level, limit, droppedAtLevel = false }) => {
       const minimum = level === undefined ? 0 : consoleLevelRank(level)
       const after = entries.filter((entry) => entry.seq > since)
       const matching = after.filter((entry) => consoleLevelRank(entry.level) >= minimum)
@@ -176,7 +244,8 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
       const more = matching.length > returned.length
       // Without `more`, every entry up to the newest was returned, skipped or cleared.
       const cursor = more ? (returned.at(-1)?.seq ?? since) : Math.max(since, lastSeq)
-      return { entries: returned, cursor, more, dropped: droppedAfter(since) }
+      const dropped = droppedAtLevel ? droppedAtLevelAfter(since, minimum) : droppedAfter(since)
+      return { entries: returned, cursor, more, dropped }
     },
 
     clear: (clearOptions) => {
@@ -184,6 +253,7 @@ export function createConsoleBuffer(options: ConsoleBufferOptions = {}): Console
       if (clearOptions === undefined) {
         entries = []
         droppedRuns.length = 0
+        levelDroppedRuns.length = 0
         return before
       }
       if (clearOptions.level === undefined) forgetDroppedThrough(clearOptions.through)

@@ -278,6 +278,39 @@ describe('createGuestConsoles push', () => {
     expect(consoles.read('project-1', {}).entries).toEqual([])
   })
 
+  it('counts only lost warnings and errors as dropped, in pushes and reads', () => {
+    const guests = new Map<string, FakeGuest>()
+    const batches: ConsoleBatch[] = []
+    const consoles = createGuestConsoles({
+      guestFor: (projectId) => (guests.get(projectId) ?? null) as unknown as WebContents | null,
+      capacity: 2,
+      push: { level: 'warning', intervalMs: 100, emit: (batch) => batches.push(batch) }
+    })
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    for (const [level, text] of [
+      ['error', 'a'],
+      ['info', 'x'],
+      ['error', 'b'],
+      ['debug', 'y'],
+      ['error', 'c']
+    ] as const) {
+      guest.log(level, text)
+    }
+    vi.advanceTimersByTime(100)
+    expect(batches.at(-1)).toMatchObject({ dropped: 1, cursor: 5 })
+    expect(batches.at(-1)?.entries.map((entry) => entry.text)).toEqual(['b', 'c'])
+
+    expect(consoles.read('project-1', { level: 'warning', droppedAtLevel: true })).toMatchObject({
+      dropped: 2,
+      entries: [expect.objectContaining({ text: 'c' })]
+    })
+    // What preview_console reads keeps counting every level.
+    expect(consoles.read('project-1', { level: 'warning' }).dropped).toBe(3)
+  })
+
   it('leaves what preview_console reads unchanged', () => {
     const { consoles, guests } = pushSetup()
     const guest = new FakeGuest()

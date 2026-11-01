@@ -1139,7 +1139,11 @@ describe('registerIpcHandlers', () => {
     await expect(
       invoke(IPC_CHANNELS.previewConsoleRead, { projectId: PROJECT.id, since: 3, level: 'debug' })
     ).resolves.toEqual({ projectId: PROJECT.id, entries: [CONSOLE_ERROR], cursor: 7, dropped: 1 })
-    expect(previewConsole.read).toHaveBeenCalledWith(PROJECT.id, { since: 3, level: 'warning' })
+    expect(previewConsole.read).toHaveBeenCalledWith(PROJECT.id, {
+      since: 3,
+      level: 'warning',
+      droppedAtLevel: true
+    })
     await expect(
       invoke(IPC_CHANNELS.previewConsoleRead, { projectId: PROJECT.id, since: -1 })
     ).rejects.toThrow('Invalid preview console input')

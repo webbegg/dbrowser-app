@@ -698,7 +698,8 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
   )
 
   // The Console tab: warnings and errors from the log `preview_console`
-  // reads, after the renderer's cursor. Reading never changes the log.
+  // reads, after the renderer's cursor, and how many of those (not debug or
+  // info) were dropped. Reading never changes the log.
   ipc.handle(IPC_CHANNELS.previewConsoleRead, (_event, input: unknown): PreviewConsoleRead => {
     const { projectId, since } = requireInput(
       input,
@@ -707,7 +708,8 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     )
     const { entries, cursor, dropped } = deps.previewConsole.read(projectId, {
       since,
-      level: 'warning'
+      level: 'warning',
+      droppedAtLevel: true
     })
     return { projectId, entries, cursor, dropped }
   })

@@ -120,6 +120,39 @@ describe('createConsoleBuffer', () => {
     expect(buffer.read({ since: 5 }).dropped).toBe(0)
   })
 
+  it('counts only the dropped entries at or above the level when asked', () => {
+    const buffer = createConsoleBuffer({ capacity: 2 })
+    // 1 info, 2 error, 3 info, 4 warning, 5 debug, 6 error, 7 error
+    for (const level of ['info', 'error', 'info', 'warning', 'debug', 'error', 'error'] as const) {
+      buffer.push(message(level, level))
+    }
+    // Dropped: 1 info, 2 error, 3 info, 4 warning, 5 debug.
+    expect(buffer.read({ level: 'warning' }).dropped).toBe(5)
+    expect(buffer.read({ level: 'warning', droppedAtLevel: true })).toMatchObject({
+      dropped: 2,
+      entries: [expect.objectContaining({ seq: 6 }), expect.objectContaining({ seq: 7 })]
+    })
+    expect(buffer.read({ since: 2, level: 'warning', droppedAtLevel: true }).dropped).toBe(1)
+    expect(buffer.read({ since: 4, level: 'warning', droppedAtLevel: true }).dropped).toBe(0)
+    expect(buffer.read({ level: 'error', droppedAtLevel: true }).dropped).toBe(1)
+    expect(buffer.read({ droppedAtLevel: true }).dropped).toBe(5)
+
+    // A clear of every level settles the drops up to it, at every level.
+    buffer.clear({ through: 2 })
+    expect(buffer.read({ level: 'warning', droppedAtLevel: true }).dropped).toBe(1)
+    expect(buffer.read({ level: 'warning' }).dropped).toBe(3)
+    buffer.clear()
+    expect(buffer.read({ level: 'warning', droppedAtLevel: true }).dropped).toBe(0)
+  })
+
+  it('keeps level drop counts exact from the start however the levels interleave', () => {
+    const buffer = createConsoleBuffer({ capacity: 1 })
+    for (let i = 0; i < 2_000; i += 1) buffer.push(message(`m${i}`, i % 2 === 0 ? 'error' : 'info'))
+    buffer.push(message('last', 'error'))
+    expect(buffer.read({ level: 'warning', droppedAtLevel: true }).dropped).toBe(1_000)
+    expect(buffer.read({ since: 1_990, level: 'warning', droppedAtLevel: true }).dropped).toBe(5)
+  })
+
   it('caps long text and sources', () => {
     const buffer = createConsoleBuffer({ capacity: 3, maxTextLength: 10 })
     buffer.push({ ...message('x'.repeat(50)), source: 's'.repeat(5_000) })
