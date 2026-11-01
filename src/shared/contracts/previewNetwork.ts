@@ -36,7 +36,12 @@ export const CREDENTIAL_HEADER_NAMES: ReadonlyArray<string> = [
   'authorization',
   'proxy-authorization',
   'cookie',
-  'set-cookie'
+  'set-cookie',
+  'x-api-key',
+  'x-auth-token',
+  'x-csrf-token',
+  'x-xsrf-token',
+  'x-amz-security-token'
 ]
 
 export interface PreviewNetworkHeader {

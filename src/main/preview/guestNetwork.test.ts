@@ -280,6 +280,31 @@ describe('createGuestNetwork', () => {
     expect(JSON.stringify(entry)).not.toMatch(/secret-token|abc|a=1/)
   })
 
+  it('masks API key, auth, CSRF and AWS session token headers whatever their case', () => {
+    const { network, open } = setup()
+    const requests = open('project-1')
+    requests.start(1, 'http://localhost:5173/api', {
+      requestHeaders: {
+        'X-API-Key': 'key-1',
+        'x-auth-token': 'auth-2',
+        'X-CSRF-Token': 'csrf-3',
+        'X-XSRF-TOKEN': 'xsrf-4',
+        'X-Amz-Security-Token': 'amz-5'
+      }
+    })
+
+    const [entry] = network.read('project-1', {}).entries
+    expect(entry?.requestHeaders).toEqual([
+      { name: 'Accept', value: 'application/json' },
+      { name: 'X-API-Key', value: '••••••' },
+      { name: 'x-auth-token', value: '••••••' },
+      { name: 'X-CSRF-Token', value: '••••••' },
+      { name: 'X-XSRF-TOKEN', value: '••••••' },
+      { name: 'X-Amz-Security-Token', value: '••••••' }
+    ])
+    expect(JSON.stringify(entry)).not.toMatch(/key-1|auth-2|csrf-3|xsrf-4|amz-5/)
+  })
+
   it('keeps requests without a webContents id (service workers) for the partition’s project', () => {
     const { network, open } = setup()
     const first = open('project-1')
