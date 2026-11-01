@@ -16,7 +16,6 @@ import {
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
-  PanelLeftIcon,
   PanelRightIcon,
   SettingsIcon,
   SunIcon,
@@ -205,7 +204,6 @@ export interface RootActionHandlers {
   readonly addProject: AddProjectSourceHandlers
   readonly goToPullRequests: () => void | Promise<void>
   readonly openSettings: () => void | Promise<void>
-  readonly toggleSidebar: () => void
   readonly toggleRightPanel: () => void
   readonly appearanceMode: ThemePreferenceMode
   readonly setAppearanceMode: (mode: ThemePreferenceMode) => void
@@ -254,17 +252,6 @@ export function buildRootActionItems(
       shortcutCommand: 'settings.open',
       run: async () => {
         await handlers.openSettings()
-      }
-    },
-    {
-      kind: 'action',
-      value: 'action:toggle-sidebar',
-      searchTerms: ['Toggle sidebar', 'hide', 'show', 'projects'],
-      title: 'Toggle sidebar',
-      icon: <PanelLeftIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: 'sidebar.toggle',
-      run: async () => {
-        handlers.toggleSidebar()
       }
     },
     {

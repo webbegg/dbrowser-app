@@ -174,6 +174,7 @@ function setup(
   const client: GitHubGraphQlClient = { query }
   const service = createPullRequestService({
     listProjects: async () => [PROJECT],
+    activeProjectId: async () => PROJECT.id,
     credentials,
     resolver,
     client,

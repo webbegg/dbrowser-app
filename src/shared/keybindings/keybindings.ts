@@ -128,7 +128,6 @@ type WhenToken =
 // last effective binding first, so the `mod+k` palette binding comes after
 // its `mod+shift+p` alias.
 export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
-  { key: 'mod+b', command: 'sidebar.toggle' },
   { key: 'mod+[', command: 'navigation.back', when: '!terminalFocus' },
   { key: 'mod+]', command: 'navigation.forward', when: '!terminalFocus' },
   { key: 'mod+alt+b', command: 'rightPanel.toggle' },

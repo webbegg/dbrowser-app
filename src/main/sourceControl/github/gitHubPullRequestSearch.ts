@@ -38,8 +38,6 @@ import {
 
 /** GitHub's ceiling on a `search` page: `first: 101` is an error, `first: 100` is not. */
 export const PULL_REQUEST_SEARCH_MAX_ROWS = 100
-/** Repositories per search, so a large workspace is a few requests rather than one per repo. */
-export const REPOSITORY_SEARCH_CHUNK = 100
 
 /** What a repository selector may hold before it goes into a search as itself. */
 const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
@@ -119,17 +117,6 @@ export function buildPullRequestSearchQuery(input: {
     'sort:updated-desc',
     ...repositories.map((repository) => `repo:${repository}`)
   ].join(' ')
-}
-
-export function chunkRepositories<T>(
-  repositories: ReadonlyArray<T>,
-  size = REPOSITORY_SEARCH_CHUNK
-): T[][] {
-  const chunks: T[][] = []
-  for (let start = 0; start < repositories.length; start += size) {
-    chunks.push(repositories.slice(start, start + size))
-  }
-  return chunks
 }
 
 function pageRows(rows: number): number {

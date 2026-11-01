@@ -54,6 +54,8 @@ export interface AutomationSessions<TPage> {
   ): Promise<T>
   /** The projects with a connected session, sorted. */
   drivingProjectIds(): string[]
+  /** Closes the project's session, if any (its workspace was left); later calls reconnect. */
+  closeProject(projectId: string): Promise<void>
   /** Closes every session and refuses later calls (the app is quitting). */
   closeAll(): Promise<void>
 }
@@ -211,6 +213,11 @@ export function createAutomationSessions<TPage>(
     },
 
     drivingProjectIds,
+
+    closeProject: async (projectId) => {
+      const session = sessions.get(projectId)
+      if (session) await drop(projectId, session)
+    },
 
     closeAll: async () => {
       closed = true

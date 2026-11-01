@@ -66,7 +66,7 @@ function setup(options: { projectRoot?: string | null } = {}): Setup {
   const harness = createToolHarness()
   registerCaptureTools(harness.server, {
     openProjectIds: () => ['project-1'],
-    activeProjectId: () => 'project-1',
+    activeWorkspace: async () => ({ projectId: 'project-1', title: 'web' }),
     sessions: {
       run: (async (_projectId: string, action: (page: Page) => Promise<unknown>) =>
         action(fakePage as unknown as Page)) as never
@@ -263,11 +263,17 @@ describe('preview_console', () => {
     expect(buffer.read({}).entries).toHaveLength(1)
   })
 
-  it('refuses an unknown project', async () => {
+  it('refuses another workspace, naming the active one', async () => {
     const { harness } = setup()
-    expect((await harness.call('preview_console', { projectId: 'other' })).isError).toBe(true)
-    expect(
-      (await harness.call('preview_console_clear', { projectId: 'other', through: 1 })).isError
-    ).toBe(true)
+    const calls = [
+      harness.call('preview_console', { projectId: 'other' }),
+      harness.call('preview_console_clear', { projectId: 'other', through: 1 }),
+      harness.call('preview_screenshot', { projectId: 'other' })
+    ]
+    for (const result of await Promise.all(calls)) {
+      expect(result.isError).toBe(true)
+      expect(resultText(result)).toMatch(/"other" is not the active workspace/)
+      expect(resultText(result)).toContain('"web" (project-1)')
+    }
   })
 })

@@ -212,9 +212,7 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
   })
 
   it('runs the app commands', () => {
-    const sidebar = vi.fn()
     const palette = vi.fn()
-    window.addEventListener('dbrowser:toggle-sidebar', sidebar)
     window.addEventListener('dbrowser:open-command-palette', palette)
     const toggle = vi.fn()
     const toggleDrawer = vi.fn()
@@ -223,7 +221,6 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
     const forwardHistory = vi.spyOn(window.history, 'forward').mockImplementation(() => undefined)
 
-    forwarded('sidebar.toggle')
     forwarded('commandPalette.toggle')
     forwarded('rightPanel.toggle')
     forwarded('terminal.toggle')
@@ -231,14 +228,12 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
     forwarded('navigation.back')
     forwarded('navigation.forward')
 
-    expect(sidebar).toHaveBeenCalledTimes(1)
     expect(palette).toHaveBeenCalledTimes(1)
     expect(toggle).toHaveBeenCalledExactlyOnceWith('project-1')
     expect(toggleDrawer).toHaveBeenCalledExactlyOnceWith('project-1')
     expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/settings' })
     expect(back).toHaveBeenCalledTimes(1)
     expect(forwardHistory).toHaveBeenCalledTimes(1)
-    window.removeEventListener('dbrowser:toggle-sidebar', sidebar)
     window.removeEventListener('dbrowser:open-command-palette', palette)
   })
 

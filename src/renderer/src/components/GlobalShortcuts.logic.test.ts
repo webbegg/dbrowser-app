@@ -35,7 +35,7 @@ describe('isPreviewCommand', () => {
   it('tells the browser commands from the app commands', () => {
     expect(isPreviewCommand('preview.refresh')).toBe(true)
     expect(isPreviewCommand('preview.devtools')).toBe(true)
-    expect(isPreviewCommand('sidebar.toggle')).toBe(false)
+    expect(isPreviewCommand('settings.open')).toBe(false)
     expect(isPreviewCommand(null)).toBe(false)
   })
 })

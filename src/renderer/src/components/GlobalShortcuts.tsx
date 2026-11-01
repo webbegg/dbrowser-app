@@ -3,7 +3,7 @@
  * App-wide shortcuts that are not owned by a mounted surface: settings, on a
  * project page its right panel and terminal drawer, and the browser's own
  * commands (`preview.*`) while its URL bar, navigation buttons or page has
- * focus (`previewFocus`). The palette, sidebar and history navigation handle
+ * focus (`previewFocus`). The palette and history navigation handle
  * their own keys.
  *
  * Keys typed inside a focused page never reach this window: main resolves
@@ -29,7 +29,6 @@ import { useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
 import { useTerminalStore } from '@renderer/terminalStore'
-import { requestSidebarToggle } from './AppSidebarLayout'
 import { isPreviewCommand, previewFocusProjectId } from './GlobalShortcuts.logic'
 
 /**
@@ -91,9 +90,6 @@ export function GlobalShortcuts(): null {
           case 'commandPalette.toggle':
             // The palette takes the keyboard from the page, so it is closed here.
             openCommandPalette()
-            return
-          case 'sidebar.toggle':
-            requestSidebarToggle()
             return
           case 'rightPanel.toggle':
             toggleRightPanel(projectId)

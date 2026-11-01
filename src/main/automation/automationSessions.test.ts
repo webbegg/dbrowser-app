@@ -241,6 +241,20 @@ describe('createAutomationSessions', () => {
     expect(connect).toHaveBeenCalledTimes(1)
   })
 
+  it("closes one project's session and keeps serving the others", async () => {
+    const { sessions, connections, driving } = setup()
+    await sessions.run('p1', async () => undefined)
+    await sessions.run('p2', async () => undefined)
+
+    await sessions.closeProject('p1')
+
+    expect(connections.map((connection) => connection.closed)).toEqual([true, false])
+    expect(sessions.drivingProjectIds()).toEqual(['p2'])
+    expect(driving.at(-1)).toEqual(['p2'])
+    await sessions.closeProject('p1')
+    await expect(sessions.run('p1', async (page) => page.id)).resolves.toBe(3)
+  })
+
   it('closes every session on closeAll and refuses later calls', async () => {
     const { sessions, connections, driving } = setup()
     await sessions.run('p1', async () => undefined)

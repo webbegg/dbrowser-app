@@ -5,6 +5,17 @@ import { acquireBrowserSurface, createBrowserSurfaceStore } from './browserSurfa
 const RECT = { x: 0, y: 52, width: 800, height: 600 }
 
 describe('browserSurfaceStore', () => {
+  it('keeps only the active workspace browser open', () => {
+    const store = createBrowserSurfaceStore()
+    acquireBrowserSurface(store, 'project-1').present(RECT, true)
+    acquireBrowserSurface(store, 'project-2')
+    store.getState().retainOnly('project-2')
+    expect(store.getState().openedProjectIds).toEqual(['project-2'])
+    expect(store.getState().surfaces['project-1']).toBeUndefined()
+    store.getState().retainOnly(null)
+    expect(store.getState().openedProjectIds).toEqual([])
+  })
+
   it('opens a project the first time a slot claims it, once', () => {
     const store = createBrowserSurfaceStore()
     const first = acquireBrowserSurface(store, 'project-1')

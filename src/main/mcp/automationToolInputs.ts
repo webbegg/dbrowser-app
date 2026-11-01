@@ -10,6 +10,7 @@
  */
 import { AutomationTimeoutError } from '../automation/automationSessions'
 import { CdpLeaseError } from '../automation/debuggerLease'
+import type { McpActiveWorkspace } from '@shared/contracts/mcp'
 import { isAllowedGuestNavigation } from '../preview/webviewSecurity'
 
 /** The default bound of one Playwright action or navigation. */
@@ -145,24 +146,41 @@ export function decodeNavigateUrl(url: string): Decoded<string> {
 }
 
 /**
- * The project a call drives: `requested`, or the project dbrowser shows.
- * Either way its browser must be open (`openProjectIds`).
+ * The description of a tool's `projectId` input: the active workspace, the
+ * only project a tool acts on. `omitted` says what a call without it does.
+ */
+export function projectIdInputDescription(omitted: string): string {
+  return `The active workspace's project id. Omit it to ${omitted}; any other project is refused.`
+}
+
+/**
+ * The project a call acts on: always the active workspace. `requested`
+ * may name it, and any other project is refused with a message naming the
+ * active one, so the agent can tell the user. When `openProjectIds` is
+ * given, the workspace's browser must be open too.
  */
 export function resolveProjectId(
   requested: string | undefined,
-  activeProjectId: string | null,
-  openProjectIds: ReadonlyArray<string>
+  active: McpActiveWorkspace | null,
+  openProjectIds?: ReadonlyArray<string>
 ): Decoded<string> {
-  const projectId = requested ?? activeProjectId
-  if (projectId === null) {
+  if (active === null) {
     return fail(
-      'dbrowser is not showing a project. Pass projectId; preview_status lists the open browsers.'
+      'No active workspace in dbrowser. Ask the user to open a workspace in dbrowser first.'
     )
   }
-  if (!openProjectIds.includes(projectId)) {
+  const { projectId, title } = active
+  if (requested !== undefined && requested !== projectId) {
     return fail(
-      `No open browser for project "${projectId}". ` +
-        'Call preview_status without projectId to list the open ones.'
+      `Project "${requested}" is not the active workspace. dbrowser lets agents act only on ` +
+        `the active workspace, "${title}" (${projectId}). Omit projectId to use it, or ask the ` +
+        `user to switch to "${requested}" in dbrowser.`
+    )
+  }
+  if (openProjectIds !== undefined && !openProjectIds.includes(projectId)) {
+    return fail(
+      `No open browser for the active workspace "${title}" (${projectId}). ` +
+        "Ask the user to open the workspace's browser in dbrowser."
     )
   }
   return ok(projectId)

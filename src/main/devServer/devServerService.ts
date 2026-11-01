@@ -54,6 +54,8 @@ export interface DevServerService {
   start(input: DevServerProjectInput): Promise<DevServerSnapshot>
   /** Stops the process tree; resolves once it exited or was killed. */
   stop(input: DevServerProjectInput): Promise<DevServerSnapshot>
+  /** Whether the project's install or dev script runs now (a switch asks before stopping it). */
+  isRunning(projectId: string): boolean
   /**
    * Stops a removed project's dev server and forgets it. Like `stopAll`, it
    * resolves only after the group SIGKILL was sent.
@@ -178,6 +180,10 @@ export function createDevServerService(options: DevServerServiceOptions): DevSer
     async stop({ projectId }) {
       await entries.get(projectId)?.runner.stop()
       return snapshot(projectId, await inspect(projectId))
+    },
+
+    isRunning(projectId) {
+      return entries.get(projectId)?.runner.isActive() === true
     },
 
     async removeProject(projectId) {

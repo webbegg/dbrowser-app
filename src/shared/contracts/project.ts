@@ -5,6 +5,14 @@
  * record so later phases (clone, dev server, PRs) can extend it.
  */
 
+/** Longest accepted project id: ids are store-generated, anything longer is not one. */
+export const MAX_PROJECT_ID_LENGTH = 200
+
+/** Whether `value` can be a project id; input decoders reject anything else. */
+export function isProjectId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_PROJECT_ID_LENGTH
+}
+
 export interface Project {
   readonly id: string
   /** Defaults to the folder name. */

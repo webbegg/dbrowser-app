@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   IPC_CHANNELS,
+  decodeActiveWorkspaceSnapshot,
+  decodeWorkspaceReviewClosed,
   decodeMcpDrivingSnapshot,
   type DesktopBridge,
   type DevServerEvent,
@@ -62,6 +64,34 @@ const bridge: DesktopBridge = {
       ipcRenderer.removeListener(IPC_CHANNELS.projectsChanged, handler)
     }
   },
+  getActiveWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceGet),
+  getActiveWorkspaceBusy: () => ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceBusy),
+  previewWorkspaceSwitch: (projectId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.activeWorkspacePreview, { projectId }),
+  switchWorkspace: (projectId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.activeWorkspaceSwitch, { projectId }),
+  onActiveWorkspaceChange: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const snapshot = decodeActiveWorkspaceSnapshot(payload)
+      if (snapshot) listener(snapshot)
+    }
+    ipcRenderer.on(IPC_CHANNELS.activeWorkspaceChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.activeWorkspaceChanged, handler)
+    }
+  },
+  reportWorkspaceReview: (projectId) =>
+    ipcRenderer.send(IPC_CHANNELS.activeWorkspaceReviewReport, { projectId }),
+  onWorkspaceReviewClosed: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const closed = decodeWorkspaceReviewClosed(payload)
+      if (closed) listener(closed.projectId)
+    }
+    ipcRenderer.on(IPC_CHANNELS.activeWorkspaceReviewClosed, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.activeWorkspaceReviewClosed, handler)
+    }
+  },
   startProjectClone: (input) => ipcRenderer.invoke(IPC_CHANNELS.startProjectClone, input),
   cancelProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.cancelProjectClone, cloneId),
   retryProjectClone: (cloneId) => ipcRenderer.invoke(IPC_CHANNELS.retryProjectClone, cloneId),
@@ -100,6 +130,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.submitPullRequestReview, input),
   openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
   openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
+  openAgentTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenAgent, input),
   // Fire-and-forget: keystrokes and resizes need no reply (see registerIpcHandlers).
   writeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalWrite, input),
   resizeTerminal: (input) => ipcRenderer.send(IPC_CHANNELS.terminalResize, input),
@@ -194,9 +225,6 @@ const bridge: DesktopBridge = {
   },
   getMcpServerStatus: () => ipcRenderer.invoke(IPC_CHANNELS.mcpGetStatus),
   regenerateMcpToken: () => ipcRenderer.invoke(IPC_CHANNELS.mcpRegenerateToken),
-  // Fire-and-forget like terminal writes: main decodes and keeps the id.
-  reportActiveProject: (projectId) =>
-    ipcRenderer.send(IPC_CHANNELS.mcpReportActiveProject, { projectId }),
   onAgentDriving: (listener) => {
     agentDrivingListeners.add(listener)
     listener(agentDriving)

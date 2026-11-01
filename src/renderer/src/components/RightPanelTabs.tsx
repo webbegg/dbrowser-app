@@ -10,16 +10,23 @@
  * titlebar toggle hides the panel.
  */
 import { Tabs } from '@base-ui/react/tabs'
-import { KeyRoundIcon, type LucideIcon } from 'lucide-react'
+import { SquareTerminalIcon, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { RIGHT_PANEL_KINDS, type RightPanelKind } from '@renderer/rightPanelStore'
 
-const RIGHT_PANEL_TABS: Record<RightPanelKind, { title: string; Icon: LucideIcon }> = {
-  environment: { title: 'Environment', Icon: KeyRoundIcon }
+interface RightPanelTab {
+  readonly title: string
+  readonly Icon: LucideIcon
 }
+
+const RIGHT_PANEL_TABS: Record<RightPanelKind, RightPanelTab> = {
+  devServer: { title: 'Dev server', Icon: SquareTerminalIcon }
+}
+
+const SURFACE_CLASS = 'flex min-h-0 flex-1 flex-col outline-none'
 
 export function RightPanelTabs({
   activeKind,
@@ -69,11 +76,7 @@ export function RightPanelTabs({
           })}
         </Tabs.List>
       </div>
-      <Tabs.Panel
-        value={activeKind}
-        className="flex min-h-0 flex-1 flex-col outline-none"
-        data-right-panel-surface-content
-      >
+      <Tabs.Panel value={activeKind} className={SURFACE_CLASS} data-right-panel-surface-content>
         {children}
       </Tabs.Panel>
     </Tabs.Root>

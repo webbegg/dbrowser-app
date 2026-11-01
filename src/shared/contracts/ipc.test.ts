@@ -34,6 +34,7 @@ describe('IPC_CHANNELS', () => {
   it('exposes the terminal channels', () => {
     expect(IPC_CHANNELS.terminalOpen).toBe('desktop:terminal-open')
     expect(IPC_CHANNELS.terminalOpenSetup).toBe('desktop:terminal-open-setup')
+    expect(IPC_CHANNELS.terminalOpenAgent).toBe('desktop:terminal-open-agent')
     expect(IPC_CHANNELS.terminalWrite).toBe('desktop:terminal-write')
     expect(IPC_CHANNELS.terminalResize).toBe('desktop:terminal-resize')
     expect(IPC_CHANNELS.terminalClose).toBe('desktop:terminal-close')
@@ -80,11 +81,20 @@ describe('IPC_CHANNELS', () => {
   })
 })
 
+describe('active workspace channels', () => {
+  it('exposes get, preview, switch and the change push', () => {
+    expect(IPC_CHANNELS.activeWorkspaceGet).toBe('desktop:active-workspace-get')
+    expect(IPC_CHANNELS.activeWorkspacePreview).toBe('desktop:active-workspace-preview')
+    expect(IPC_CHANNELS.activeWorkspaceSwitch).toBe('desktop:active-workspace-switch')
+    expect(IPC_CHANNELS.activeWorkspaceChanged).toBe('desktop:active-workspace-changed')
+  })
+})
+
 describe('MCP channels', () => {
-  it('exposes the status, token and active project channels', () => {
+  it('exposes the status and token channels', () => {
     expect(IPC_CHANNELS.mcpGetStatus).toBe('desktop:mcp-get-status')
     expect(IPC_CHANNELS.mcpRegenerateToken).toBe('desktop:mcp-regenerate-token')
-    expect(IPC_CHANNELS.mcpReportActiveProject).toBe('desktop:mcp-report-active-project')
+    expect(Object.values(IPC_CHANNELS)).not.toContain('desktop:mcp-report-active-project')
   })
 
   it('exposes the agent driving push channel', () => {

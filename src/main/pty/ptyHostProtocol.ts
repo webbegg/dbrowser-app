@@ -41,7 +41,14 @@ export interface PtyKillRequest {
   readonly group?: true
 }
 
-export type PtyHostRequest = PtySpawnRequest | PtyWriteRequest | PtyResizeRequest | PtyKillRequest
+/** Asks for the pty's foreground process; the host answers with a `foreground` event. */
+export interface PtyForegroundRequest {
+  readonly type: 'foreground'
+  readonly id: string
+}
+
+export type PtyHostRequest =
+  PtySpawnRequest | PtyWriteRequest | PtyResizeRequest | PtyKillRequest | PtyForegroundRequest
 
 export interface PtySpawnedEvent {
   readonly type: 'spawned'
@@ -70,12 +77,22 @@ export interface PtyErrorEvent {
   readonly message: string
 }
 
-export type PtyHostEvent = PtySpawnedEvent | PtyDataEvent | PtyExitEvent | PtyErrorEvent
+export interface PtyForegroundEvent {
+  readonly type: 'foreground'
+  readonly id: string
+  /** node-pty's name of the foreground process; `null` when it cannot tell. */
+  readonly process: string | null
+}
+
+export type PtyHostEvent =
+  PtySpawnedEvent | PtyDataEvent | PtyExitEvent | PtyErrorEvent | PtyForegroundEvent
 
 /** Longest accepted session id. */
 export const MAX_PTY_ID_LENGTH = 200
 /** Largest accepted terminal width or height, in cells. */
 export const MAX_PTY_DIMENSION = 4096
+/** Longest accepted foreground process name. */
+export const MAX_PTY_PROCESS_LENGTH = 1024
 
 type UnknownRecord = Record<string, unknown>
 
@@ -144,6 +161,8 @@ export function decodePtyHostRequest(value: unknown): PtyHostRequest | null {
       return isDimension(value.cols) && isDimension(value.rows)
         ? { type: 'resize', id, cols: value.cols, rows: value.rows }
         : null
+    case 'foreground':
+      return { type: 'foreground', id }
     case 'kill': {
       if (value.group !== undefined && typeof value.group !== 'boolean') return null
       const group = value.group === true ? { group: true as const } : {}
@@ -173,6 +192,13 @@ export function decodePtyHostEvent(value: unknown): PtyHostEvent | null {
         : null
     case 'data':
       return typeof value.data === 'string' ? { type: 'data', id, data: value.data } : null
+    case 'foreground': {
+      const name = value.process
+      if (name === null) return { type: 'foreground', id, process: null }
+      return typeof name === 'string' && name.length <= MAX_PTY_PROCESS_LENGTH
+        ? { type: 'foreground', id, process: name }
+        : null
+    }
     case 'exit': {
       const signal = value.signal
       if (!Number.isInteger(value.exitCode)) return null

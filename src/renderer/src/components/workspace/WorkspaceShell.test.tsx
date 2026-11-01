@@ -1,0 +1,393 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { DesktopBridge, Project, WorkspaceSwitchPreview } from '@shared/contracts'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
+import { useAgentPanelStore } from '@renderer/agentPanelStore'
+import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
+import { useProjectsStore } from '@renderer/projectsStore'
+import { useTerminalStore } from '@renderer/terminalStore'
+import { WorkspaceShell } from './WorkspaceShell'
+
+const routerMocks = vi.hoisted(() => ({
+  pathname: '/',
+  navigate: vi.fn(async () => undefined)
+}))
+
+// xterm needs a real layout; the pane's attach is covered by the agent panel store.
+vi.mock('@renderer/components/terminal/XtermPane', () => ({
+  XtermPane: ({ sessionKey }: { sessionKey: string }) => <div data-xterm-session={sessionKey} />
+}))
+
+vi.mock('@tanstack/react-router', () => ({
+  useLocation: ({ select }: { select: (location: { pathname: string }) => unknown }) =>
+    select({ pathname: routerMocks.pathname }),
+  useNavigate: () => routerMocks.navigate
+}))
+
+type WorkspaceBridge = Pick<
+  DesktopBridge,
+  'getActiveWorkspace' | 'previewWorkspaceSwitch' | 'switchWorkspace' | 'onActiveWorkspaceChange'
+>
+
+function project(id: string, workspaceRoot: string, lastOpenedAt: string): Project {
+  return { id, title: id, workspaceRoot, createdAt: '2026-01-01T00:00:00.000Z', lastOpenedAt }
+}
+
+const PROJECTS = [
+  project('web', '/code/shop/web', '2026-10-30T10:00:00.000Z'),
+  project('docs', '/notes/handbook', '2026-10-01T09:00:00.000Z'),
+  project('api', '/code/shop/api', '2026-10-31T09:00:00.000Z')
+]
+
+/** web runs its dev server; leaving it for docs or api says so. */
+function previewFor(from: string | null, to: string | null): WorkspaceSwitchPreview {
+  const closes: WorkspaceSwitchPreview['closes'] =
+    from === 'web' && to !== 'web' ? ['devServer', 'browser'] : []
+  const blockers = closes.filter((entry) => entry === 'devServer')
+  return { from, to, closes, blockers, needsConfirm: blockers.length > 0 }
+}
+
+let root: Root
+let container: HTMLDivElement
+let bridge: WorkspaceBridge
+const initialTerminalState = useTerminalStore.getState()
+const initialAgentPanelState = useAgentPanelStore.getState()
+
+function renderShell(activeProjectId: string | null, pathname: string): void {
+  routerMocks.pathname = pathname
+  useActiveWorkspaceStore.setState({ activeProjectId, loaded: true, pending: null })
+  bridge.previewWorkspaceSwitch = vi.fn(async (to: string | null) =>
+    previewFor(activeProjectId, to)
+  )
+  act(() =>
+    root.render(
+      <WorkspaceShell>
+        <div data-testid="page" />
+      </WorkspaceShell>
+    )
+  )
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve()
+  })
+}
+
+function launcher(): HTMLElement | null {
+  return container.querySelector('[role="dialog"][aria-label="Workspaces"]')
+}
+
+function button(label: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+    (element) =>
+      element.getAttribute('aria-label') === label || element.textContent?.trim() === label
+  )
+  if (!found) throw new Error(`missing button ${label}`)
+  return found
+}
+
+function agentPanel(): HTMLElement | null {
+  return container.querySelector('aside[aria-label="Claude agent"]')
+}
+
+function rows(): string[] {
+  return [...container.querySelectorAll<HTMLElement>('[data-launcher-workspace]')].map(
+    (row) => row.dataset.launcherWorkspace ?? ''
+  )
+}
+
+function row(id: string): HTMLButtonElement {
+  const found = container.querySelector<HTMLButtonElement>(`[data-launcher-workspace="${id}"]`)
+  if (!found) throw new Error(`missing row ${id}`)
+  return found
+}
+
+function search(): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Search workspaces"]')
+  if (!input) throw new Error('missing search')
+  return input
+}
+
+function type(input: HTMLInputElement, value: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  act(() => {
+    setValue?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+function press(target: Element, key: string): void {
+  act(() => {
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  })
+}
+
+async function openLauncher(): Promise<void> {
+  act(() => button('web — switch workspace').click())
+  await settle()
+}
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  )
+  bridge = {
+    getActiveWorkspace: vi.fn(async () => ({ activeProjectId: null })),
+    previewWorkspaceSwitch: vi.fn(async (to: string | null) => previewFor(null, to)),
+    switchWorkspace: vi.fn(async (to: string | null) => ({ activeProjectId: to, failures: [] })),
+    onActiveWorkspaceChange: vi.fn(() => () => undefined)
+  }
+  vi.stubGlobal('desktopBridge', bridge)
+  routerMocks.navigate.mockClear()
+  useProjectsStore.setState({ projects: PROJECTS })
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  vi.unstubAllGlobals()
+  useProjectsStore.setState({ projects: null })
+  useTerminalStore.setState(initialTerminalState, true)
+  useAgentPanelStore.setState(initialAgentPanelState, true)
+  useActiveWorkspaceStore.setState({ activeProjectId: null, loaded: false, pending: null })
+})
+
+describe('WorkspaceShell', () => {
+  it('is the home screen with no active workspace, and cannot be closed there', async () => {
+    renderShell(null, '/')
+    await settle()
+
+    expect(launcher()).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Close"]')).toBeNull()
+    press(search(), 'Escape')
+    expect(launcher()).not.toBeNull()
+    expect(button('Open api').disabled).toBe(false)
+  })
+
+  it('disables Browser, Pull requests and Environment with no active workspace, never Settings', () => {
+    renderShell(null, '/settings')
+
+    expect(launcher()).toBeNull()
+    expect(button('Browser').disabled).toBe(true)
+    expect(button('Pull requests').disabled).toBe(true)
+    expect(button('Environment').disabled).toBe(true)
+    expect(button('Terminal').disabled).toBe(true)
+    expect(button('Agent').disabled).toBe(true)
+    expect(button('Settings').disabled).toBe(false)
+    act(() => button('Settings').click())
+    expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/settings' })
+  })
+
+  it('takes the rail to the active workspace browser and its pull requests', () => {
+    renderShell('web', '/settings')
+
+    act(() => button('Browser').click())
+    act(() => button('Pull requests').click())
+    expect(routerMocks.navigate.mock.calls).toEqual([
+      [{ to: '/projects/$projectId', params: { projectId: 'web' } }],
+      [{ to: '/pull-requests' }]
+    ])
+  })
+
+  it('opens the Environment page from the rail and marks it current there', () => {
+    renderShell('web', '/settings')
+    expect(button('Environment').getAttribute('aria-current')).toBeNull()
+    act(() => button('Environment').click())
+    expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/environment' })
+
+    renderShell('web', '/environment')
+    expect(button('Environment').getAttribute('aria-current')).toBe('page')
+    expect(button('Pull requests').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('orders the rail: Browser, Pull requests, Agent, then Terminal, Environment and Settings at the bottom', () => {
+    renderShell('web', '/projects/web')
+
+    const labels = [
+      ...container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Workspace"] button')
+    ]
+      .slice(1)
+      .map((element) => element.getAttribute('aria-label'))
+    expect(labels).toEqual([
+      'Browser',
+      'Pull requests',
+      'Agent',
+      'Terminal',
+      'Environment',
+      'Settings'
+    ])
+  })
+
+  it('shows and hides the Claude agent panel of the active workspace from the rail', () => {
+    renderShell('web', '/pull-requests')
+    expect(agentPanel()).toBeNull()
+
+    act(() => button('Agent').click())
+    expect(agentPanel()).not.toBeNull()
+    expect(button('Agent').getAttribute('aria-pressed')).toBe('true')
+    expect(routerMocks.navigate).not.toHaveBeenCalled()
+
+    act(() => button('Hide agent').click())
+    expect(agentPanel()).toBeNull()
+    expect(button('Agent').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it("never shows another workspace's agent panel", () => {
+    useAgentPanelStore.getState().toggle('docs')
+    renderShell('web', '/projects/web')
+
+    expect(agentPanel()).toBeNull()
+    expect(button('Agent').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('offers a restart once the agent shell exited', () => {
+    useAgentPanelStore.getState().toggle('web')
+    const session = useAgentPanelStore.getState().session
+    if (session)
+      useAgentPanelStore.setState({ session: { ...session, status: 'exited', exitCode: 0 } })
+    renderShell('web', '/projects/web')
+
+    expect(agentPanel()?.textContent).toContain('Process exited (code 0)')
+    act(() => button('Restart').click())
+    expect(useAgentPanelStore.getState().session).toMatchObject({
+      status: 'starting',
+      generation: 2
+    })
+  })
+
+  it('toggles the terminal drawer from the rail on the workspace browser', () => {
+    const toggleDrawer = vi.fn()
+    useTerminalStore.setState({ toggleDrawer })
+    renderShell('web', '/projects/web')
+
+    act(() => button('Terminal').click())
+
+    expect(toggleDrawer).toHaveBeenCalledExactlyOnceWith('web')
+    expect(routerMocks.navigate).not.toHaveBeenCalled()
+  })
+
+  it('opens the workspace browser with its terminal drawer from any other page', () => {
+    const setDrawerOpen = vi.fn()
+    useTerminalStore.setState({ setDrawerOpen })
+    renderShell('web', '/pull-requests')
+
+    act(() => button('Terminal').click())
+
+    expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: '/projects/$projectId',
+      params: { projectId: 'web' }
+    })
+    expect(setDrawerOpen).toHaveBeenCalledExactlyOnceWith('web', true)
+  })
+
+  it('marks the Terminal button pressed while the workspace drawer is open', () => {
+    useTerminalStore.setState({
+      projects: { web: { tabs: [], activeTerminalId: null, drawerOpen: true, loaded: true } }
+    })
+    renderShell('web', '/projects/web')
+
+    expect(button('Terminal').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('lists workspaces by recency and filters them by title or folder', async () => {
+    renderShell('web', '/projects/web')
+    await openLauncher()
+
+    expect(rows()).toEqual(['api', 'web', 'docs'])
+    type(search(), 'shop')
+    expect(rows()).toEqual(['api', 'web'])
+    type(search(), 'handbook')
+    expect(rows()).toEqual(['docs'])
+  })
+
+  it("spells out what leaving stops from main's preview, and names the action", async () => {
+    renderShell('web', '/projects/web')
+    await openLauncher()
+
+    expect(bridge.previewWorkspaceSwitch).toHaveBeenCalledWith('api')
+    expect(launcher()?.textContent).toContain('Leaving web stops:')
+    expect(launcher()?.textContent).toContain('The dev server')
+    expect(button('Stop web and open api').disabled).toBe(false)
+
+    act(() => row('web').click())
+    expect(button('Back to web').disabled).toBe(false)
+    expect(launcher()?.textContent).not.toContain('Leaving web stops:')
+  })
+
+  it('says when nothing is running in the active workspace', async () => {
+    renderShell('api', '/projects/api')
+    act(() => button('api — switch workspace').click())
+    await settle()
+
+    expect(launcher()?.textContent).toContain('Nothing is running in api.')
+    expect(button('Open web').disabled).toBe(false)
+  })
+
+  it('commits with exactly one switch call and no second question', async () => {
+    renderShell('web', '/projects/web')
+    await openLauncher()
+
+    await act(async () => button('Stop web and open api').click())
+
+    expect(bridge.switchWorkspace).toHaveBeenCalledExactlyOnceWith('api')
+    expect(useActiveWorkspaceStore.getState()).toMatchObject({
+      activeProjectId: 'api',
+      pending: null
+    })
+    expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: '/projects/$projectId',
+      params: { projectId: 'api' }
+    })
+    expect(launcher()).toBeNull()
+  })
+
+  it('opens the selection with Enter in the search or a double click', async () => {
+    renderShell(null, '/')
+    await settle()
+    type(search(), 'doc')
+    await act(async () => press(search(), 'Enter'))
+    expect(bridge.switchWorkspace).toHaveBeenCalledExactlyOnceWith('docs')
+
+    act(() => root.unmount())
+    root = createRoot(container)
+    renderShell(null, '/')
+    await settle()
+    act(() => row('web').click())
+    await act(async () => row('web').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    expect(bridge.switchWorkspace).toHaveBeenLastCalledWith('web')
+  })
+
+  it('leaves everything as it was on Escape or the close button', async () => {
+    renderShell('web', '/projects/web')
+    await openLauncher()
+    press(search(), 'Escape')
+    expect(launcher()).toBeNull()
+
+    await openLauncher()
+    act(() => button('Close').click())
+    expect(launcher()).toBeNull()
+    expect(bridge.switchWorkspace).not.toHaveBeenCalled()
+    expect(routerMocks.navigate).not.toHaveBeenCalled()
+    expect(useActiveWorkspaceStore.getState().activeProjectId).toBe('web')
+  })
+
+  it('offers to add a workspace from the launcher', async () => {
+    const opened = vi.fn()
+    const stop = onOpenCommandPalette(opened)
+    renderShell(null, '/')
+    await settle()
+
+    act(() => button('Add workspace…').click())
+    expect(opened).toHaveBeenCalledExactlyOnceWith({ open: 'add-project' })
+    stop()
+  })
+})

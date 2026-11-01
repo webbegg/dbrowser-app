@@ -2,8 +2,7 @@
 /**
  * The place on a project page where its browser shows. The slot leases the
  * project's surface and presents its rect in window coordinates, measured on
- * every resize of the slot or of the sidebar gap (a sidebar toggle moves the
- * column), on window resizes and on scrolls; the browser host positions the
+ * every resize of the slot, on window resizes and on scrolls; the browser host positions the
  * project's `<webview>` over it. `visible: false` (an overlay covers the
  * slot) hides the guest without unmounting it, and so does unmounting the
  * slot.
@@ -41,8 +40,7 @@ export function BrowserSurfaceSlot({
     }
     updateRef.current = update
     update()
-    const observed: Element[] = [element, ...document.querySelectorAll('[data-slot="sidebar-gap"]')]
-    const stopObserving = observeResize(observed, update)
+    const stopObserving = observeResize([element], update)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
     return () => {

@@ -10,8 +10,13 @@
  * carries project ids only, never the CDP URL or its token.
  */
 
-/** Longest accepted project id (matches the other project inputs). */
-export const MAX_MCP_PROJECT_ID_LENGTH = 200
+import { isProjectId } from './project'
+
+/** The active workspace as the MCP tools name it: its project id and title. */
+export interface McpActiveWorkspace {
+  readonly projectId: string
+  readonly title: string
+}
 
 export type McpServerState = 'starting' | 'running' | 'failed' | 'stopped'
 
@@ -35,33 +40,10 @@ export interface McpDrivingSnapshot {
   readonly projectIds: ReadonlyArray<string>
 }
 
-/** The project the window shows, or `null` outside a project. */
-export interface McpActiveProjectInput {
-  readonly projectId: string | null
-}
-
 type UnknownRecord = Record<string, unknown>
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export function decodeMcpActiveProjectInput(value: unknown): McpActiveProjectInput | null {
-  if (!isRecord(value)) return null
-  const { projectId } = value
-  if (projectId === null) return { projectId: null }
-  if (
-    typeof projectId !== 'string' ||
-    projectId.length === 0 ||
-    projectId.length > MAX_MCP_PROJECT_ID_LENGTH
-  ) {
-    return null
-  }
-  return { projectId }
-}
-
-function isProjectId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_MCP_PROJECT_ID_LENGTH
 }
 
 export function decodeMcpDrivingSnapshot(value: unknown): McpDrivingSnapshot | null {

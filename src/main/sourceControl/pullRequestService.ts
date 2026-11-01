@@ -1,13 +1,14 @@
 /**
- * The pull request list for the whole workspace, in the main process so the
+ * The pull request list for the active workspace, in the main process so the
  * token never reaches the renderer. Following the upstream pull request
  * service:
  *
- * 1. every project's GitHub repository is resolved from `git remote -v`
- *    (twelve at a time) and deduplicated by `owner/repo`, so a repository
- *    cloned twice is listed once, under the first project;
- * 2. the repositories are read with one GitHub search per hundred;
- * 3. a search GitHub could not run reports its projects in `errors[]` rather
+ * 1. the active workspace's GitHub repository is resolved from
+ *    `git remote -v` (none without an active workspace, whatever the
+ *    renderer asks); without one the list is unavailable, before any token
+ *    is read;
+ * 2. the repository is read with one GitHub search;
+ * 3. a search GitHub could not run reports the workspace in `errors[]` rather
  *    than failing the page, while a refused token, a rate limit or a network
  *    failure answers the whole request with that error;
  * 4. answers are cached for 30 s per question; `refresh` asks again.
@@ -83,7 +84,6 @@ import {
 import {
   PULL_REQUEST_SEARCH_MAX_ROWS,
   buildPullRequestSearchQuery,
-  chunkRepositories,
   decodePullRequestSearch,
   pullRequestSearchGraphQlQuery,
   type GitHubPullRequestSearchItem
@@ -114,7 +114,6 @@ import type { GitHubRepositoryResolver } from './github/gitHubRepositoryResolver
 import type { GitHubRestClient } from './github/gitHubRestClient'
 
 const CACHE_TTL_MS = 30_000
-const RESOLVE_CONCURRENCY = 12
 const GITHUB_HOST = 'github.com'
 const JSON_ACCEPT = 'application/vnd.github+json'
 const DIFF_ACCEPT = 'application/vnd.github.diff'
@@ -187,9 +186,10 @@ export interface PullRequestService {
   submitReview(input: PullRequestSubmitReviewInput): Promise<PullRequestSubmitReviewResponse>
 }
 
+/** The active workspace's project and the GitHub repository its remote names. */
 interface WorkspaceRepository {
   readonly repository: string
-  readonly projects: ReadonlyArray<Project>
+  readonly project: Project
 }
 
 const AUTH_REQUIRED_MESSAGE =
@@ -324,23 +324,6 @@ function diffWeight(response: PullRequestDiffResponse): number {
   return weight
 }
 
-async function mapWithConcurrency<T, R>(
-  items: ReadonlyArray<T>,
-  limit: number,
-  run: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length)
-  let next = 0
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const index = next++
-      results[index] = await run(items[index]!)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  return results
-}
-
 function isAboutViewer(input: PullRequestListInput): boolean {
   const author = input.filters?.author?.trim()
   return (
@@ -436,6 +419,8 @@ function toEntry(
 
 export function createPullRequestService(options: {
   readonly listProjects: () => Promise<Project[]>
+  /** The active workspace (`null` for none): the only project the list reads. */
+  readonly activeProjectId: () => Promise<string | null>
   readonly credentials: GitHubCredentials
   readonly resolver: GitHubRepositoryResolver
   readonly client: GitHubGraphQlClient
@@ -453,30 +438,18 @@ export function createPullRequestService(options: {
   const cache = new Map<string, { result: PullRequestListResult; at: number }>()
   const inFlight = new Map<string, Promise<PullRequestListResponse>>()
 
-  const resolveRepositories = async (
-    projects: ReadonlyArray<Project>,
+  const resolveRepository = async (
+    project: Project,
     refresh: boolean
-  ): Promise<WorkspaceRepository[]> => {
-    const remotes = await mapWithConcurrency(projects, RESOLVE_CONCURRENCY, (project) =>
-      options.resolver.resolve(project.workspaceRoot, { refresh })
-    )
-    const byRepository = new Map<string, { repository: string; projects: Project[] }>()
-    projects.forEach((project, index) => {
-      const remote = remotes[index]
-      if (!remote) return
-      const key = remote.repository.toLowerCase()
-      const held = byRepository.get(key)
-      if (held) held.projects.push(project)
-      else byRepository.set(key, { repository: remote.repository, projects: [project] })
-    })
-    return [...byRepository.values()]
+  ): Promise<WorkspaceRepository | null> => {
+    const remote = await options.resolver.resolve(project.workspaceRoot, { refresh })
+    return remote === null ? null : { repository: remote.repository, project }
   }
 
   const read = async (
     input: PullRequestListInput,
     credential: GitHubCredential,
-    repositories: ReadonlyArray<WorkspaceRepository>,
-    projectCount: number,
+    workspace: WorkspaceRepository,
     interactive: boolean
   ): Promise<PullRequestListResult> => {
     // A search that names the reader needs their login first; otherwise the
@@ -484,22 +457,19 @@ export function createPullRequestService(options: {
     let viewer: string | null = isAboutViewer(input)
       ? await options.viewer.login(credential, { interactive })
       : null
-    const byRepository = new Map(
-      repositories.map((entry) => [entry.repository.toLowerCase(), entry.projects[0]!])
-    )
+    const { project, repository } = workspace
     const entries: PullRequestListEntry[] = []
     const errors: PullRequestListProjectError[] = []
     let truncated = false
-    for (const chunk of chunkRepositories(repositories)) {
-      const query = buildPullRequestSearchQuery({
-        repositories: chunk.map((entry) => entry.repository),
-        state: input.state,
-        involvement: input.involvement ?? 'all',
-        viewer: viewer ?? '@me',
-        query: input.query,
-        filters: input.filters
-      })
-      if (query === null) continue
+    const query = buildPullRequestSearchQuery({
+      repositories: [repository],
+      state: input.state,
+      involvement: input.involvement ?? 'all',
+      viewer: viewer ?? '@me',
+      query: input.query,
+      filters: input.filters
+    })
+    if (query !== null) {
       try {
         const body = await options.client.query(
           credential,
@@ -513,28 +483,20 @@ export function createPullRequestService(options: {
           viewer ??= page.viewer
           options.viewer.remember(credential, page.viewer)
         }
-        truncated ||= page.hasNextPage
+        truncated = page.hasNextPage
         for (const item of page.items) {
-          const project = byRepository.get(item.repository.toLowerCase())
-          if (project) entries.push(toEntry(item, project, viewer))
+          if (item.repository.toLowerCase() === repository.toLowerCase()) {
+            entries.push(toEntry(item, project, viewer))
+          }
         }
       } catch (cause) {
         if (
-          cause instanceof GitHubApiError &&
-          (cause.kind === 'failed' || cause.kind === 'not_found')
+          !(cause instanceof GitHubApiError) ||
+          (cause.kind !== 'failed' && cause.kind !== 'not_found')
         ) {
-          for (const entry of chunk) {
-            for (const project of entry.projects) {
-              errors.push({
-                projectId: project.id,
-                projectTitle: project.title,
-                message: cause.message
-              })
-            }
-          }
-          continue
+          throw cause
         }
-        throw cause
+        errors.push({ projectId: project.id, projectTitle: project.title, message: cause.message })
       }
     }
     return {
@@ -542,8 +504,8 @@ export function createPullRequestService(options: {
       viewers: viewer === null ? {} : { [GITHUB_HOST]: viewer },
       errors,
       truncated,
-      projectCount,
-      repositoryCount: repositories.length,
+      projectCount: 1,
+      repositoryCount: 1,
       fetchedAt: new Date(now()).toISOString()
     }
   }
@@ -554,31 +516,33 @@ export function createPullRequestService(options: {
   ): Promise<PullRequestListResponse> => {
     const refresh = listOptions?.refresh === true
     const interactive = input.background !== true
-    const allProjects = await options.listProjects()
-    const projects =
-      input.projectId === undefined
-        ? allProjects
-        : allProjects.filter((project) => project.id === input.projectId)
-    const empty = (repositoryCount: number): PullRequestListResponse => ({
+    // Read per call: a switch between two reads moves the list with it.
+    const activeId = await options.activeProjectId()
+    const project =
+      activeId === null
+        ? undefined
+        : (await options.listProjects()).find((entry) => entry.id === activeId)
+    const empty = (projectCount: number): PullRequestListResponse => ({
       ok: true,
       result: {
         entries: [],
         viewers: {},
         errors: [],
         truncated: false,
-        projectCount: projects.length,
-        repositoryCount,
+        projectCount,
+        repositoryCount: 0,
         fetchedAt: new Date(now()).toISOString()
       }
     })
-    if (projects.length === 0) return empty(0)
+    if (project === undefined) return empty(0)
 
+    // A workspace without a GitHub repository is unavailable, token or not.
+    const workspace = await resolveRepository(project, refresh)
+    if (workspace === null) return empty(1)
     const credential = await options.credentials.get()
     if (credential === null) {
       return { ok: false, error: { kind: 'auth_required', message: AUTH_REQUIRED_MESSAGE } }
     }
-    const repositories = await resolveRepositories(projects, refresh)
-    if (repositories.length === 0) return empty(0)
 
     const key = JSON.stringify({
       credential: credential.fingerprint,
@@ -586,8 +550,8 @@ export function createPullRequestService(options: {
       involvement: input.involvement ?? 'all',
       filters: input.filters ?? {},
       query: input.query?.trim() ?? '',
-      projects: projects.map((project) => project.id),
-      repositories: repositories.map((entry) => entry.repository.toLowerCase())
+      project: project.id,
+      repository: workspace.repository.toLowerCase()
     })
     const held = cache.get(key)
     if (!refresh && held !== undefined && now() - held.at < ttlMs) {
@@ -598,7 +562,7 @@ export function createPullRequestService(options: {
 
     const run = (async (): Promise<PullRequestListResponse> => {
       try {
-        const result = await read(input, credential, repositories, projects.length, interactive)
+        const result = await read(input, credential, workspace, interactive)
         for (const [cachedKey, cached] of cache) {
           if (now() - cached.at >= ttlMs) cache.delete(cachedKey)
         }

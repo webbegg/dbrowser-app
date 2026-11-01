@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { McpDrivingSnapshot } from '@shared/contracts'
-import { useReportActiveProject } from '@renderer/hooks/useReportActiveProject'
+import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePageHeader } from './WorkspacePageHeader'
 
 let root: Root
 let container: HTMLDivElement
 
-function ReportActive({ projectId }: { projectId: string | null }): null {
-  useReportActiveProject(projectId)
+/** Makes `projectId` the active workspace, as main's push would. */
+function ActiveWorkspace({ projectId }: { projectId: string | null }): null {
+  useEffect(() => {
+    useActiveWorkspaceStore.setState({ activeProjectId: projectId })
+  }, [projectId])
   return null
 }
 
@@ -19,7 +22,6 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   Object.assign(window, {
     desktopBridge: {
-      reportActiveProject: vi.fn(),
       onAgentDriving: (listener: (snapshot: McpDrivingSnapshot) => void) => {
         listener({ projectIds: ['p1'] })
         return () => undefined
@@ -43,7 +45,7 @@ describe('WorkspacePageHeader', () => {
     await act(async () =>
       root.render(
         <>
-          <ReportActive projectId="p1" />
+          <ActiveWorkspace projectId="p1" />
           <WorkspacePageHeader>
             <h1>Project</h1>
           </WorkspacePageHeader>
@@ -59,7 +61,7 @@ describe('WorkspacePageHeader', () => {
     await act(async () =>
       root.render(
         <>
-          <ReportActive projectId="p2" />
+          <ActiveWorkspace projectId="p2" />
           <WorkspacePageHeader>
             <h1>Project</h1>
           </WorkspacePageHeader>

@@ -3,7 +3,8 @@
  * The pull request list controls remembered in localStorage, so the page
  * reopens the way it was left. Validated with type guards instead of the
  * upstream Effect Schema; anything that does not decode falls back to the
- * defaults (all involvement, open state).
+ * defaults (all involvement, open state). A project filter stored by an
+ * older version is dropped on read: the list follows the active workspace.
  */
 import type {
   PullRequestInvolvement,
@@ -25,7 +26,6 @@ export type PullRequestListSort = (typeof PULL_REQUEST_LIST_SORTS)[number]
 export interface PullRequestListPreferences {
   readonly involvement: PullRequestInvolvement
   readonly state: PullRequestListState
-  readonly projectId?: string
   readonly host?: string
   readonly q?: string | undefined
   readonly draft?: 'only' | 'hide'
@@ -48,7 +48,6 @@ export const DEFAULT_PULL_REQUEST_LIST_PREFERENCES = {
 /** Every filter back at the default scope; the typed search and the sort are not filters. */
 export const CLEARED_PULL_REQUEST_LIST_FILTERS = {
   ...DEFAULT_PULL_REQUEST_LIST_PREFERENCES,
-  projectId: undefined,
   host: undefined,
   draft: undefined,
   review: undefined,
@@ -114,7 +113,6 @@ function decodePreferences(value: unknown): PullRequestListPreferences | null {
       raw.labels.length <= MAX_PREFERENCE_LABELS &&
       raw.labels.every(isBoundedString))
   if (
-    !optional('projectId', isBoundedString) ||
     !optional('host', isBoundedString) ||
     !optional('q', isBoundedString) ||
     !optional('author', isBoundedString) ||
@@ -142,7 +140,6 @@ export function pullRequestListPreferences(
   return {
     involvement: search.involvement,
     state: search.state,
-    ...(search.projectId ? { projectId: search.projectId } : {}),
     ...(search.host ? { host: search.host } : {}),
     ...(search.q ? { q: search.q } : {}),
     ...(search.draft ? { draft: search.draft } : {}),

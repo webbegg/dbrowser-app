@@ -1,15 +1,15 @@
 /**
  * The workspace's right panel and its titlebar toggle. The panel belongs to
  * the project being viewed: each project remembers whether it is open and
- * which tab it shows (`rightPanelStore`), and the Environment tab holds the
- * project's `.env*` files, overrides and secrets. Pages that are not a
- * project (home, settings, pull requests) have no panel, so the toggle is
- * disabled there, as upstream disables it without an active project.
+ * which tab it shows (`rightPanelStore`). Its only kind for now is the dev
+ * server's output, which opens only when the user asks for it (the toggle
+ * or a "Show output" control); the environment is a page of its own. Pages that are not a project (home, settings, pull
+ * requests) have no panel, so the toggle is disabled there, as upstream
+ * disables it without an active project.
  *
  * The panel sits beside the routed page, so opening it narrows the page and
  * the browser slot with it (the slot is measured; the guest never covers the
- * panel). Closing it unmounts its content, as the earlier Environment sheet
- * did: unsaved drafts and revealed secrets are dropped.
+ * panel). Closing it unmounts its content.
  */
 import { useParams } from '@tanstack/react-router'
 
@@ -21,9 +21,9 @@ import {
   type RightPanelKind
 } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
+import { DevServerOutputPanel } from './devServer/DevServerOutputPanel'
 import { PanelLayoutControls } from './PanelLayoutControls'
 import { RightPanelTabs } from './RightPanelTabs'
-import { EnvironmentSection } from './projectEnv/EnvironmentSection'
 
 /** The project whose panel the window shows, or `null` off a (known) project page. */
 function useRightPanelProjectId(): string | null {
@@ -60,6 +60,13 @@ export function RightPanelToggle({ projectId }: { projectId: string | null }): R
   )
 }
 
+type RightPanelSurface = (projectId: string) => React.JSX.Element
+
+/** What each kind shows for a project. */
+const RIGHT_PANEL_CONTENT: Record<RightPanelKind, RightPanelSurface> = {
+  devServer: (projectId) => <DevServerOutputPanel projectId={projectId} />
+}
+
 function RightPanelContent({
   kind,
   projectId
@@ -67,14 +74,7 @@ function RightPanelContent({
   kind: RightPanelKind
   projectId: string
 }): React.JSX.Element {
-  switch (kind) {
-    case 'environment':
-      return (
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-4">
-          <EnvironmentSection projectId={projectId} />
-        </div>
-      )
-  }
+  return RIGHT_PANEL_CONTENT[kind](projectId)
 }
 
 export function RightPanel(): React.JSX.Element | null {

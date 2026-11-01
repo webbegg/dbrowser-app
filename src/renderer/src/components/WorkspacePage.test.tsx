@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { selectActiveRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
+import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { WorkspacePage } from './WorkspacePage'
 
 let root: Root
@@ -83,7 +83,7 @@ describe('WorkspacePage', () => {
     )
     expect(rightPanelToggle().disabled).toBe(false)
     act(() => rightPanelToggle().click())
-    expect(selectActiveRightPanel(useRightPanelStore.getState(), 'project-1')).toBe('environment')
+    expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1').isOpen).toBe(true)
     expect(rightPanelToggle().getAttribute('aria-pressed')).toBe('true')
   })
 })

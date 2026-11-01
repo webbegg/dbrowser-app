@@ -10,7 +10,6 @@ import { useProjectsStore } from './projectsStore'
 import {
   LEGACY_RIGHT_PANEL_STORAGE_KEY,
   RIGHT_PANEL_STORAGE_KEY,
-  selectActiveRightPanel,
   selectProjectRightPanel,
   useRightPanelStore
 } from './rightPanelStore'
@@ -25,12 +24,6 @@ function project(id: string): Project {
 }
 
 describe('rightPanelStore', () => {
-  it('opens a project on a tab', () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
-    expect(selectActiveRightPanel(useRightPanelStore.getState(), 'project-1')).toBe('environment')
-    expect(selectActiveRightPanel(useRightPanelStore.getState(), 'project-2')).toBeNull()
-  })
-
   it('remembers each project apart', () => {
     useRightPanelStore.getState().toggle('project-1')
     useRightPanelStore.getState().toggle('project-2')
@@ -40,19 +33,13 @@ describe('rightPanelStore', () => {
     expect(selectProjectRightPanel(state, 'project-2').isOpen).toBe(true)
   })
 
-  it('close hides the panel without clearing its tab', () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
+  it('close hides the panel', () => {
+    useRightPanelStore.getState().toggle('project-1')
     useRightPanelStore.getState().close('project-1')
-    expect(selectActiveRightPanel(useRightPanelStore.getState(), 'project-1')).toBeNull()
     expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
       isOpen: false,
-      activeKind: 'environment'
+      activeKind: 'devServer'
     })
-  })
-
-  it('has no active panel off a project page', () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
-    expect(selectActiveRightPanel(useRightPanelStore.getState(), null)).toBeNull()
   })
 
   it('close on a never-opened panel is a no-op', () => {
@@ -62,19 +49,19 @@ describe('rightPanelStore', () => {
   })
 
   it('persists each project under a new dbrowser storage key', () => {
-    useRightPanelStore.getState().open('project-1', 'environment')
+    useRightPanelStore.getState().toggle('project-1')
     expect(RIGHT_PANEL_STORAGE_KEY).toBe('dbrowser:right-panel-state:v2')
     const stored = JSON.parse(window.localStorage.getItem(RIGHT_PANEL_STORAGE_KEY) ?? 'null')
     expect(stored).toEqual({
-      state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'environment' } } },
+      state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'devServer' } } },
       version: 2
     })
   })
 
   it("drops a removed project's panel", () => {
     useProjectsStore.setState({ projects: [project('project-1'), project('project-2')] })
-    useRightPanelStore.getState().open('project-1', 'environment')
-    useRightPanelStore.getState().open('project-2', 'environment')
+    useRightPanelStore.getState().toggle('project-1')
+    useRightPanelStore.getState().toggle('project-2')
     useProjectsStore.setState({ projects: [project('project-2')] })
     expect(Object.keys(useRightPanelStore.getState().byProjectId)).toEqual(['project-2'])
     useProjectsStore.setState({ projects: null })
@@ -87,7 +74,7 @@ describe('rightPanelStore rehydration', () => {
     return import('./rightPanelStore')
   }
 
-  it('reads back the decoded per-project state', async () => {
+  it('reads back the decoded per-project state, a stored Environment tab as the default tab', async () => {
     window.localStorage.setItem(
       RIGHT_PANEL_STORAGE_KEY,
       JSON.stringify({
@@ -102,8 +89,8 @@ describe('rightPanelStore rehydration', () => {
     )
     const fresh = await loadFreshStore()
     expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({
-      'project-1': { isOpen: true, activeKind: 'environment' },
-      'project-2': { isOpen: true, activeKind: 'environment' }
+      'project-1': { isOpen: true, activeKind: 'devServer' },
+      'project-2': { isOpen: true, activeKind: 'devServer' }
     })
   })
 

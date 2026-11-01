@@ -93,6 +93,17 @@ export interface SetupTerminalOpenInput {
   readonly rows: number
 }
 
+/**
+ * Opens the agent session in a workspace. The renderer names the workspace
+ * and the size only; main checks it is the active one and resolves the
+ * folder, the environment and the agent command.
+ */
+export interface AgentTerminalOpenInput {
+  readonly projectId: string
+  readonly cols: number
+  readonly rows: number
+}
+
 export type TerminalEvent =
   /** Output coalesced over a few milliseconds; unfiltered. */
   | { readonly type: 'output'; readonly terminalId: string; readonly data: string }
@@ -127,9 +138,23 @@ export const RESERVED_TERMINAL_ID_PREFIX = 'dev-'
  */
 export const SETUP_TERMINAL_ID_PREFIX = 'setup-'
 
-/** Ids only main creates: command sessions and setup sessions. */
+/**
+ * Ids with this prefix name agent sessions: a shell in the active workspace
+ * that main starts an agent CLI in, through `openAgentTerminal`. A renderer
+ * attaches to, types into, resizes and closes them, but never lists them
+ * with its own shells.
+ */
+export const AGENT_TERMINAL_ID_PREFIX = 'agent-'
+/** The one Claude agent session: there is one active workspace at a time. */
+export const CLAUDE_AGENT_TERMINAL_ID = `${AGENT_TERMINAL_ID_PREFIX}claude`
+
+/** Ids only main creates: command, setup and agent sessions. */
 export function isReservedTerminalId(terminalId: string): boolean {
-  return isCommandTerminalId(terminalId) || isSetupTerminalId(terminalId)
+  return (
+    isCommandTerminalId(terminalId) ||
+    isSetupTerminalId(terminalId) ||
+    isAgentTerminalId(terminalId)
+  )
 }
 
 export function isCommandTerminalId(terminalId: string): boolean {
@@ -138,6 +163,10 @@ export function isCommandTerminalId(terminalId: string): boolean {
 
 export function isSetupTerminalId(terminalId: string): boolean {
   return terminalId.startsWith(SETUP_TERMINAL_ID_PREFIX)
+}
+
+export function isAgentTerminalId(terminalId: string): boolean {
+  return terminalId.startsWith(AGENT_TERMINAL_ID_PREFIX)
 }
 
 /** The one setup session of a provider. */
@@ -219,4 +248,11 @@ export function decodeSetupTerminalOpenInput(value: unknown): SetupTerminalOpenI
     cols,
     rows
   }
+}
+
+export function decodeAgentTerminalOpenInput(value: unknown): AgentTerminalOpenInput | null {
+  if (!isRecord(value)) return null
+  const { projectId, cols, rows } = value
+  if (!isProjectId(projectId) || !isDimension(cols) || !isDimension(rows)) return null
+  return { projectId, cols, rows }
 }

@@ -3,10 +3,10 @@
  * Right-panel visibility and active tab, per project.
  *
  * Upstream keeps an ordered set of surfaces per chat thread. dbrowser keys
- * the panel by project and has one tab per kind (`environment` for now), so
- * each project remembers whether its panel is open and which tab it shows;
- * the pure transitions live in `rightPanelStore.logic.ts`. Pages that are not
- * a project have no panel.
+ * the panel by project and has one tab per kind (only the dev server's
+ * output for now), so each project remembers whether its panel is open and
+ * which tab it shows; the pure transitions live in `rightPanelStore.logic.ts`.
+ * Pages that are not a project have no panel.
  *
  * Kept in localStorage. v2 replaced the global v1 panel (placeholder kinds,
  * no project), which is discarded; a removed project's entry is dropped.
@@ -96,14 +96,4 @@ export function selectProjectRightPanel(
   projectId: string
 ): ProjectRightPanel {
   return projectRightPanel(state.byProjectId, projectId)
-}
-
-/** The tab the project's panel shows, or `null` while it is hidden or off a project page. */
-export function selectActiveRightPanel(
-  state: RightPanelState,
-  projectId: string | null
-): RightPanelKind | null {
-  if (projectId === null) return null
-  const panel = projectRightPanel(state.byProjectId, projectId)
-  return panel.isOpen ? panel.activeKind : null
 }

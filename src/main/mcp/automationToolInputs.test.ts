@@ -10,10 +10,20 @@ import {
   decodeScroll,
   decodeTarget,
   decodeWaitFor,
+  projectIdInputDescription,
   resolveProjectId,
   serializeEvaluateValue,
   truncateText
 } from './automationToolInputs'
+
+describe('projectIdInputDescription', () => {
+  it('names the active workspace and what a call without the id does', () => {
+    expect(projectIdInputDescription('use the active workspace')).toBe(
+      "The active workspace's project id. Omit it to use the active workspace; any other " +
+        'project is refused.'
+    )
+  })
+})
 
 describe('decodeTarget', () => {
   it('accepts a ref from the latest snapshot', () => {
@@ -134,27 +144,46 @@ describe('decodeNavigateUrl', () => {
 
 describe('resolveProjectId', () => {
   const open = ['p1', 'p2']
+  const web = { projectId: 'p2', title: 'web' }
 
-  it('defaults to the active project', () => {
-    expect(resolveProjectId(undefined, 'p2', open)).toEqual({ ok: true, value: 'p2' })
+  it('defaults to the active workspace', () => {
+    expect(resolveProjectId(undefined, web, open)).toEqual({ ok: true, value: 'p2' })
   })
 
-  it('takes an explicit open project', () => {
-    expect(resolveProjectId('p1', 'p2', open)).toEqual({ ok: true, value: 'p1' })
+  it('takes the active workspace when it is named', () => {
+    expect(resolveProjectId('p2', web, open)).toEqual({ ok: true, value: 'p2' })
   })
 
-  it('refuses a project without an open browser', () => {
-    const result = resolveProjectId('missing', 'p1', open)
+  it('refuses another workspace, naming the active one by title', () => {
+    const result = resolveProjectId('p1', web, open)
+    expect(result).toEqual({
+      ok: false,
+      error:
+        'Project "p1" is not the active workspace. dbrowser lets agents act only on the ' +
+        'active workspace, "web" (p2). Omit projectId to use it, or ask the user to switch ' +
+        'to "p1" in dbrowser.'
+    })
+  })
+
+  it('says there is no active workspace, with or without a project', () => {
+    for (const requested of [undefined, 'p1']) {
+      const result = resolveProjectId(requested, null, open)
+      expect(result).toMatchObject({ ok: false })
+      expect(!result.ok && result.error).toMatch(/^No active workspace in dbrowser\./)
+    }
+  })
+
+  it('refuses an active workspace whose browser is closed', () => {
+    const result = resolveProjectId(undefined, { projectId: 'p3', title: 'api' }, open)
     expect(result).toMatchObject({ ok: false })
-    expect(!result.ok && result.error).toContain('preview_status')
+    expect(!result.ok && result.error).toContain('No open browser for the active workspace "api"')
   })
 
-  it('refuses when nothing is active and no project was given', () => {
-    expect(resolveProjectId(undefined, null, open)).toMatchObject({ ok: false })
-  })
-
-  it('refuses an active project whose browser is closed', () => {
-    expect(resolveProjectId(undefined, 'p3', open)).toMatchObject({ ok: false })
+  it('skips the browser check when no open browsers are given', () => {
+    expect(resolveProjectId(undefined, { projectId: 'p3', title: 'api' })).toEqual({
+      ok: true,
+      value: 'p3'
+    })
   })
 })
 

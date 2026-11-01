@@ -51,6 +51,7 @@ import { createPreviewService } from '../../src/main/preview/previewService'
 import { createWebviewSecurity, previewPartitionFor } from '../../src/main/preview/webviewSecurity'
 
 const PROJECT_ID = 'smoke-project'
+const ACTIVE_WORKSPACE = { projectId: PROJECT_ID, title: 'Smoke' }
 const PARTITION = previewPartitionFor(PROJECT_ID)
 const IDLE_MS = 1_500
 const ECHO_CHANNEL = 'smoke:driving-echo'
@@ -188,11 +189,11 @@ async function run(): Promise<void> {
     registerTools: (mcp) => {
       registerPreviewTools(mcp, {
         guests: () => preview.openGuests(),
-        activeProjectId: () => PROJECT_ID
+        activeWorkspace: async () => ACTIVE_WORKSPACE
       })
       registerAutomationTools(mcp, {
         openProjectIds: () => preview.openGuests().map((guest) => guest.projectId),
-        activeProjectId: () => PROJECT_ID,
+        activeWorkspace: async () => ACTIVE_WORKSPACE,
         sessions
       })
     }

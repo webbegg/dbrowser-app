@@ -135,6 +135,7 @@ function setup(
   const client: GitHubGraphQlClient = { query }
   const service = createPullRequestService({
     listProjects: async () => [PROJECT],
+    activeProjectId: async () => PROJECT.id,
     credentials,
     resolver,
     client,
@@ -544,6 +545,7 @@ function setupOverFetch(options: {
   })
   const service = createPullRequestService({
     listProjects: async () => [PROJECT],
+    activeProjectId: async () => PROJECT.id,
     credentials: { get: vi.fn(async () => CREDENTIAL), invalidate: vi.fn() },
     resolver: {
       resolve: vi.fn(async () => {
