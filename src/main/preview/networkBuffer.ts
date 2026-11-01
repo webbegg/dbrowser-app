@@ -59,6 +59,8 @@ export interface NetworkBuffer {
   read(options: NetworkReadOptions): PreviewNetworkRead
   /** The kept entries among `seqs`, oldest first. */
   pick(seqs: ReadonlySet<number>): PreviewNetworkEntry[]
+  /** How many entries after `since` were dropped for capacity (a read's `dropped`). */
+  droppedAfter(since: number): number
   /** Forgets every entry; numbering continues. */
   clear(): void
   /** The newest sequence number handed out (0 before the first entry). */
@@ -71,7 +73,8 @@ export interface NetworkBufferOptions {
 
 export function createNetworkBuffer(options: NetworkBufferOptions = {}): NetworkBuffer {
   const capacity = Math.max(1, options.capacity ?? PREVIEW_NETWORK_CAPACITY)
-  let entries: PreviewNetworkEntry[] = []
+  /** The kept entries by seq; a Map keeps insertion order, which is seq order. */
+  const entries = new Map<number, PreviewNetworkEntry>()
   /** Request id to the seq of its entry, for the entries still kept. */
   const byRequest = new Map<number, number>()
   let lastSeq = 0
@@ -104,11 +107,12 @@ export function createNetworkBuffer(options: NetworkBufferOptions = {}): Network
         requestHeaders: [],
         responseHeaders: []
       }
-      entries.push(entry)
+      entries.set(entry.seq, entry)
       byRequest.set(request.requestId, entry.seq)
-      while (entries.length > capacity) {
-        const oldest = entries.shift()
+      while (entries.size > capacity) {
+        const oldest = entries.values().next().value
         if (oldest === undefined) break
+        entries.delete(oldest.seq)
         if (byRequest.get(oldest.requestId) === oldest.seq) byRequest.delete(oldest.requestId)
         droppedRun = droppedRun === null ? [oldest.seq, oldest.seq] : [droppedRun[0], oldest.seq]
       }
@@ -117,17 +121,15 @@ export function createNetworkBuffer(options: NetworkBufferOptions = {}): Network
 
     update: (requestId, update) => {
       const seq = byRequest.get(requestId)
-      if (seq === undefined) return null
-      const index = entries.findIndex((entry) => entry.seq === seq)
-      const current = entries[index]
+      const current = seq === undefined ? undefined : entries.get(seq)
       if (current === undefined) return null
       const next = { ...current, ...update }
-      entries[index] = next
+      entries.set(current.seq, next)
       return next
     },
 
     read: ({ since = 0, limit, failedOnly = false, resourceType }) => {
-      const matching = entries.filter(
+      const matching = [...entries.values()].filter(
         (entry) =>
           entry.seq > since &&
           (!failedOnly || isFailedNetworkEntry(entry)) &&
@@ -141,10 +143,13 @@ export function createNetworkBuffer(options: NetworkBufferOptions = {}): Network
       return { entries: returned, cursor, more, dropped: droppedAfter(since) }
     },
 
-    pick: (seqs) => entries.filter((entry) => seqs.has(entry.seq)),
+    pick: (seqs) =>
+      [...seqs].flatMap((seq) => entries.get(seq) ?? []).sort((a, b) => a.seq - b.seq),
+
+    droppedAfter,
 
     clear: () => {
-      entries = []
+      entries.clear()
       byRequest.clear()
       droppedRun = null
     },

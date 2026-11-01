@@ -149,7 +149,7 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
     // sends all of them; the drops count the new entries never sent.
     const since = reset ? 0 : project.pushed
     const entries = reset ? buffer.read({ since: 0 }).entries : buffer.pick(project.unsent)
-    const { dropped } = buffer.read({ since, limit: 0 })
+    const dropped = buffer.droppedAfter(since)
     project.pushed = buffer.newestSeq()
     project.resetPending = false
     project.unsent.clear()
