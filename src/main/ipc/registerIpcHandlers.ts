@@ -34,6 +34,7 @@ import {
   type ClientSettings,
   type CreateNewProjectInput,
   type CreateNewProjectResult,
+  type DevServerProjectInput,
   type DevServerSnapshot,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
@@ -611,11 +612,20 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     deps.terminals.resize(resize)
   })
 
-  // Dev servers: the renderer names a project; main picks the folder, commands and env.
+  // Dev servers: the renderer names a project; main picks the folder, commands and env. A dev
+  // server starts in the active workspace only, held against a switch whose teardown would
+  // miss it. Reading, trusting and stopping work for any project.
+  const startDevServer = async (input: DevServerProjectInput): Promise<DevServerSnapshot> => {
+    const snapshot = await deps.workspace.whileActive(input.projectId, () =>
+      deps.devServers.start(input)
+    )
+    if (snapshot === null) throw new Error('Dev servers run in the active workspace only.')
+    return snapshot
+  }
   const devServerActions = [
     [IPC_CHANNELS.devServerGet, deps.devServers.get],
     [IPC_CHANNELS.devServerTrust, deps.devServers.trust],
-    [IPC_CHANNELS.devServerStart, deps.devServers.start],
+    [IPC_CHANNELS.devServerStart, startDevServer],
     [IPC_CHANNELS.devServerStop, deps.devServers.stop]
   ] as const
   for (const [channel, action] of devServerActions) {

@@ -1004,6 +1004,22 @@ describe('registerIpcHandlers', () => {
     }
   })
 
+  it('starts a dev server in the active workspace only', async () => {
+    await expect(invoke(IPC_CHANNELS.devServerStart, { projectId: 'project-2' })).rejects.toThrow(
+      'Dev servers run in the active workspace only.'
+    )
+    expect(devServers.start).not.toHaveBeenCalled()
+
+    for (const [channel, action] of [
+      [IPC_CHANNELS.devServerGet, devServers.get],
+      [IPC_CHANNELS.devServerTrust, devServers.trust],
+      [IPC_CHANNELS.devServerStop, devServers.stop]
+    ] as const) {
+      await expect(invoke(channel, { projectId: 'project-2' })).resolves.toEqual(DEV_SERVER)
+      expect(action).toHaveBeenCalledWith({ projectId: 'project-2' })
+    }
+  })
+
   it('registers a preview guest for the asking window from decoded input only', async () => {
     const handler = electron.handlers.get(IPC_CHANNELS.previewRegisterWebview)
     if (!handler) throw new Error('No preview register handler')
