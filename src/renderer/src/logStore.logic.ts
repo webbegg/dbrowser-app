@@ -7,9 +7,10 @@
  * Entries carry main's sequence numbers, which never restart, so a later
  * entry with the same number replaces the earlier one and "clear" is only a
  * view cursor: the tab hides what was logged up to it and main keeps its log
- * (the agent's tools still read all of it). "Seen" is another cursor: the
- * newest entry the tab showed, so the toolbar's badge counts only what came
- * after it.
+ * (the agent's tools still read all of it). "Seen" keeps each entry as the
+ * tab last showed it, so the toolbar's badge counts an entry that came after,
+ * or one that changed in place into something the badge counts (a request
+ * seen pending that failed later).
  */
 
 export interface LogItem {
@@ -26,8 +27,8 @@ export interface ProjectLog<E extends LogItem> {
   readonly clearedThrough: number
   /** The dropped count when the view was cleared; earlier drops are hidden too. */
   readonly clearedDropped: number
-  /** The seen cursor: the newest sequence number the tab showed the user. */
-  readonly seenThrough: number
+  /** Each entry as the tab last showed it to the user, by sequence number. */
+  readonly seen: ReadonlyMap<number, E>
   /** Whether main's log was read once, so pushes alone are not taken for all of it. */
   readonly loaded: boolean
 }
@@ -48,7 +49,7 @@ export const EMPTY_PROJECT_LOG: ProjectLog<never> = {
   dropped: 0,
   clearedThrough: 0,
   clearedDropped: 0,
-  seenThrough: 0,
+  seen: new Map<number, never>(),
   loaded: false
 }
 
@@ -120,16 +121,23 @@ export function matchesLogQuery(query: string, fields: readonly string[]): boole
   return fields.some((field) => field.toLowerCase().includes(needle))
 }
 
-/** Marks everything logged so far as seen; the same log when nothing is new. */
+/** Marks every entry as it is now as seen; the same log when nothing changed. */
 export function markLogSeen<E extends LogItem>(log: ProjectLog<E>): ProjectLog<E> {
-  const last = log.entries.at(-1)?.seq ?? 0
-  return last > log.seenThrough ? { ...log, seenThrough: last } : log
+  const unchanged =
+    log.entries.length === log.seen.size &&
+    log.entries.every((entry) => log.seen.get(entry.seq) === entry)
+  if (unchanged) return log
+  return { ...log, seen: new Map(log.entries.map((entry) => [entry.seq, entry])) }
 }
 
-/** The entries `counts` counts that came after the newest one the tab showed. */
+/** The entries `counts` counts that the tab never showed counted. */
 export function unseenLogEntries<E extends LogItem>(
   log: ProjectLog<E>,
   counts: (entry: E) => boolean
 ): E[] {
-  return log.entries.filter((entry) => entry.seq > log.seenThrough && counts(entry))
+  return log.entries.filter((entry) => {
+    if (!counts(entry)) return false
+    const seen = log.seen.get(entry.seq)
+    return seen === undefined || !counts(seen)
+  })
 }

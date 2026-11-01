@@ -147,10 +147,10 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
   }, [load, projectId])
 
   // Showing the tab is seeing its entries: the toolbar's badge stops counting them.
-  const newestSeq = log.entries.at(-1)?.seq ?? 0
+  const entries = log.entries
   useEffect(() => {
     markSeen(projectId)
-  }, [markSeen, newestSeq, projectId])
+  }, [entries, markSeen, projectId])
 
   const hasPreview = preview !== undefined
   useEffect(() => {

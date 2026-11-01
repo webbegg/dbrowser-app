@@ -253,6 +253,34 @@ describe('UnseenErrorBadge', () => {
     expect(badge()).toBeNull()
   })
 
+  it('counts a request that failed after it was seen pending, unless the tab shows it failing', async () => {
+    const pending = { pending: true, endTime: null, statusCode: null, statusLine: '' }
+    useFakeBridge({ network: { 'project-1': [request(1, pending)] } })
+    await render()
+    await act(async () => useRightPanelStore.getState().open('project-1', 'network'))
+    act(() => useRightPanelStore.getState().close('project-1'))
+    expect(badge()).toBeNull()
+
+    act(() =>
+      bridge.pushNetwork({
+        projectId: 'project-1',
+        entries: [request(1, { statusCode: 500, statusLine: 'HTTP/1.1 500 Internal Server Error' })]
+      })
+    )
+    expect(badge()?.textContent).toBe('1')
+
+    await act(async () => useRightPanelStore.getState().open('project-1', 'network'))
+    expect(badge()).toBeNull()
+    act(() => bridge.pushNetwork({ projectId: 'project-1', entries: [request(2, pending)] }))
+    act(() =>
+      bridge.pushNetwork({
+        projectId: 'project-1',
+        entries: [request(2, { error: 'net::ERR_FAILED', statusCode: null, statusLine: '' })]
+      })
+    )
+    expect(badge()).toBeNull()
+  })
+
   it("counts only its own project's errors, per workspace", async () => {
     useFakeBridge({
       console: { 'project-1': [log(1, 'error', 'Mine')], 'project-2': [log(1, 'error', 'Theirs')] }
