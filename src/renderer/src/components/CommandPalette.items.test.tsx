@@ -17,6 +17,7 @@ function handlers(overrides: Partial<RootActionHandlers> = {}): RootActionHandle
     goToPullRequests: vi.fn(),
     openSettings: vi.fn(),
     toggleRightPanel: vi.fn(),
+    openConsole: vi.fn(),
     appearanceMode: 'dark',
     setAppearanceMode: vi.fn(),
     ...overrides
@@ -44,6 +45,7 @@ describe('buildRootActionItems', () => {
       'action:pull-requests',
       'action:settings',
       'action:toggle-right-panel',
+      'action:open-console',
       'action:appearance'
     ])
   })
@@ -71,11 +73,13 @@ describe('buildRootActionItems', () => {
     await asAction(byValue.get('action:pull-requests')).run()
     await asAction(byValue.get('action:settings')).run()
     await asAction(byValue.get('action:toggle-right-panel')).run()
+    await asAction(byValue.get('action:open-console')).run()
     await asAction(byValue.get('action:design-system')).run()
 
     expect(h.goToPullRequests).toHaveBeenCalledTimes(1)
     expect(h.openSettings).toHaveBeenCalledTimes(1)
     expect(h.toggleRightPanel).toHaveBeenCalledTimes(1)
+    expect(h.openConsole).toHaveBeenCalledTimes(1)
     expect(h.openDesignSystem).toHaveBeenCalledTimes(1)
   })
 

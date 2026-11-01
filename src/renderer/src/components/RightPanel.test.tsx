@@ -63,14 +63,21 @@ describe('RightPanel', () => {
     expect(panel()).toBeNull()
   })
 
-  it('opens on the Dev server tab, with no Environment', () => {
+  it('opens on the Dev server tab, the Console after it, with no Environment', () => {
     useRightPanelStore.getState().toggle('project-1')
     act(() => root.render(<RightPanel />))
     const tabs = container.querySelectorAll('[role="tab"]')
-    expect(tabs).toHaveLength(1)
-    expect(tabs[0]?.textContent).toBe('Dev server')
+    expect([...tabs].map((tab) => tab.textContent)).toEqual(['Dev server', 'Console'])
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
     expect(container.textContent).not.toContain('Environment')
+  })
+
+  it("shows the project's console on the Console tab", () => {
+    useRightPanelStore.getState().open('project-1', 'console')
+    act(() => root.render(<RightPanel />))
+    const tabs = container.querySelectorAll('[role="tab"]')
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('true')
+    expect(container.textContent).toContain('The browser is not open')
   })
 
   it("shows the dev server's output once it ran, re-attached for each run", () => {

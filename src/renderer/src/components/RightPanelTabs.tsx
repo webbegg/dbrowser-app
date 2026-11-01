@@ -10,7 +10,7 @@
  * titlebar toggle hides the panel.
  */
 import { Tabs } from '@base-ui/react/tabs'
-import { SquareTerminalIcon, type LucideIcon } from 'lucide-react'
+import { ScrollTextIcon, SquareTerminalIcon, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { isElectron } from '@renderer/lib/env'
@@ -23,7 +23,8 @@ interface RightPanelTab {
 }
 
 const RIGHT_PANEL_TABS: Record<RightPanelKind, RightPanelTab> = {
-  devServer: { title: 'Dev server', Icon: SquareTerminalIcon }
+  devServer: { title: 'Dev server', Icon: SquareTerminalIcon },
+  console: { title: 'Console', Icon: ScrollTextIcon }
 }
 
 const SURFACE_CLASS = 'flex min-h-0 flex-1 flex-col outline-none'
