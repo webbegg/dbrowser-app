@@ -42,6 +42,11 @@ describe('IPC_CHANNELS', () => {
     expect(IPC_CHANNELS.terminalEvent).toBe('desktop:terminal-event')
   })
 
+  it('exposes the preview network channels', () => {
+    expect(IPC_CHANNELS.previewNetworkRead).toBe('desktop:preview-network-read')
+    expect(IPC_CHANNELS.previewNetworkEntries).toBe('desktop:preview-network-entries')
+  })
+
   it('exposes the dev server channels', () => {
     expect(IPC_CHANNELS.devServerGet).toBe('desktop:dev-server-get')
     expect(IPC_CHANNELS.devServerTrust).toBe('desktop:dev-server-trust')

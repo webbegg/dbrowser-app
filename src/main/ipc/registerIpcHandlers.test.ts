@@ -110,6 +110,9 @@ const CONSOLE_ERROR = {
   line: 3,
   timestamp: 1_700_000_000_000
 }
+let previewNetwork: {
+  read: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewNetwork']['read']>>
+}
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -366,6 +369,9 @@ beforeEach(() => {
   previewConsole = {
     read: vi.fn(() => ({ entries: [CONSOLE_ERROR], cursor: 7, more: false, dropped: 1 }))
   }
+  previewNetwork = {
+    read: vi.fn(() => ({ entries: [], cursor: 3, more: false, dropped: 0 }))
+  }
   // The sender check is `trustedIpc`'s (tested there); these tests call the handlers directly.
   const ipc: IpcHandlerDependencies['ipc'] = {
     handle: (channel, handler) => {
@@ -385,6 +391,7 @@ beforeEach(() => {
     copyPreviewScreenshot,
     previewPick,
     previewConsole,
+    previewNetwork,
     mcp,
     localServers,
     terminals,
@@ -1137,6 +1144,23 @@ describe('registerIpcHandlers', () => {
       invoke(IPC_CHANNELS.previewConsoleRead, { projectId: PROJECT.id, since: -1 })
     ).rejects.toThrow('Invalid preview console input')
     expect(previewConsole.read).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a project network log from a decoded project id and cursor only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewNetworkRead, { projectId: PROJECT.id, since: 2, limit: 1 })
+    ).resolves.toEqual({ entries: [], cursor: 3, more: false, dropped: 0 })
+    expect(previewNetwork.read).toHaveBeenCalledWith(PROJECT.id, { since: 2 })
+    await expect(
+      invoke(IPC_CHANNELS.previewNetworkRead, { projectId: PROJECT.id })
+    ).resolves.toEqual({ entries: [], cursor: 3, more: false, dropped: 0 })
+    expect(previewNetwork.read).toHaveBeenLastCalledWith(PROJECT.id, { since: 0 })
+    for (const input of [{ projectId: '' }, { projectId: PROJECT.id, since: -1 }, null]) {
+      await expect(invoke(IPC_CHANNELS.previewNetworkRead, input)).rejects.toThrow(
+        'Invalid preview network input'
+      )
+    }
+    expect(previewNetwork.read).toHaveBeenCalledTimes(2)
   })
 
   it('runs project env actions on decoded input only, never a path', async () => {

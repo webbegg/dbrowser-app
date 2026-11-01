@@ -6,6 +6,8 @@ import {
   decodeMcpDrivingSnapshot,
   decodePreviewConsoleBatch,
   decodePreviewConsoleRead,
+  decodePreviewNetworkBatch,
+  decodePreviewNetworkRead,
   type DesktopBridge,
   type DevServerEvent,
   type LocalServersSnapshot,
@@ -230,6 +232,25 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.previewConsoleEntries, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.previewConsoleEntries, handler)
+    }
+  },
+  // The network log: the read and every pushed batch are decoded here, so
+  // the renderer only ever sees well-formed, bounded entries.
+  readPreviewNetwork: async (input) => {
+    const read = decodePreviewNetworkRead(
+      await ipcRenderer.invoke(IPC_CHANNELS.previewNetworkRead, input)
+    )
+    if (!read) throw new TypeError('Invalid preview network read')
+    return read
+  },
+  onPreviewNetwork: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const batch = decodePreviewNetworkBatch(payload)
+      if (batch) listener(batch)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewNetworkEntries, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewNetworkEntries, handler)
     }
   },
   retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),
