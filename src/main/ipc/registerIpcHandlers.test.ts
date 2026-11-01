@@ -1153,11 +1153,11 @@ describe('registerIpcHandlers', () => {
   it('reads a project network log from a decoded project id and cursor only', async () => {
     await expect(
       invoke(IPC_CHANNELS.previewNetworkRead, { projectId: PROJECT.id, since: 2, limit: 1 })
-    ).resolves.toEqual({ entries: [], cursor: 3, more: false, dropped: 0 })
+    ).resolves.toEqual({ projectId: PROJECT.id, entries: [], cursor: 3, more: false, dropped: 0 })
     expect(previewNetwork.read).toHaveBeenCalledWith(PROJECT.id, { since: 2 })
     await expect(
       invoke(IPC_CHANNELS.previewNetworkRead, { projectId: PROJECT.id })
-    ).resolves.toEqual({ entries: [], cursor: 3, more: false, dropped: 0 })
+    ).resolves.toEqual({ projectId: PROJECT.id, entries: [], cursor: 3, more: false, dropped: 0 })
     expect(previewNetwork.read).toHaveBeenLastCalledWith(PROJECT.id, { since: 0 })
     for (const input of [{ projectId: '' }, { projectId: PROJECT.id, since: -1 }, null]) {
       await expect(invoke(IPC_CHANNELS.previewNetworkRead, input)).rejects.toThrow(

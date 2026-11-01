@@ -82,6 +82,8 @@ export function isFailedNetworkEntry(
 
 /** A bounded read of a project's network log (`readPreviewNetwork`). */
 export interface PreviewNetworkRead {
+  /** The project the read was made for. */
+  readonly projectId: string
   /** Oldest first. */
   readonly entries: ReadonlyArray<PreviewNetworkEntry>
   /** Pass as `since` to read on. */
@@ -208,12 +210,13 @@ function decodeEntries(value: unknown): PreviewNetworkEntry[] | null {
 }
 
 export function decodePreviewNetworkRead(value: unknown): PreviewNetworkRead | null {
-  if (!isRecord(value)) return null
+  const project = decodePreviewProjectInput(value)
+  if (!project || !isRecord(value)) return null
   const { cursor, more, dropped } = value
   if (!isCount(cursor) || typeof more !== 'boolean' || !isCount(dropped)) return null
   const entries = decodeEntries(value.entries)
   if (!entries) return null
-  return { entries, cursor, more, dropped }
+  return { projectId: project.projectId, entries, cursor, more, dropped }
 }
 
 export function decodePreviewNetworkBatch(value: unknown): PreviewNetworkBatch | null {

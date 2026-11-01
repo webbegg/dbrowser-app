@@ -17,6 +17,9 @@ import {
   type PreviewNetworkRead
 } from '@shared/contracts/previewNetwork'
 
+/** A read of one project's log; the IPC handler adds the project id. */
+export type NetworkRead = Omit<PreviewNetworkRead, 'projectId'>
+
 export interface NetworkRequestStart {
   readonly requestId: number
   readonly method: string
@@ -56,7 +59,7 @@ export interface NetworkBuffer {
   start(request: NetworkRequestStart): PreviewNetworkEntry
   /** Changes the request's entry in place; null when the log no longer has it. */
   update(requestId: number, update: NetworkRequestUpdate): PreviewNetworkEntry | null
-  read(options: NetworkReadOptions): PreviewNetworkRead
+  read(options: NetworkReadOptions): NetworkRead
   /** The kept entries among `seqs`, oldest first. */
   pick(seqs: ReadonlySet<number>): PreviewNetworkEntry[]
   /** How many entries after `since` were dropped for capacity (a read's `dropped`). */

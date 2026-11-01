@@ -56,7 +56,7 @@ function fakeBridge(logs: Record<string, PreviewNetworkEntry[]> = {}): FakeBridg
   return {
     readPreviewNetwork: vi.fn(async ({ projectId, since }: PreviewNetworkReadInput) => {
       const entries = (logs[projectId] ?? []).filter((item) => item.seq > since)
-      return { entries, cursor: entries.at(-1)?.seq ?? since, more: false, dropped: 0 }
+      return { projectId, entries, cursor: entries.at(-1)?.seq ?? since, more: false, dropped: 0 }
     }),
     onPreviewNetwork: vi.fn((listener: (batch: PreviewNetworkBatch) => void) => {
       listeners.add(listener)

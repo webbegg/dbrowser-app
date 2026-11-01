@@ -7,7 +7,7 @@
  * main is never asked to clear. The tab marks what it shows as seen, for
  * the toolbar's unseen-error badge.
  *
- * Reads and pushes are decoded here too; malformed ones are dropped. A
+ * Reads and pushes arrive decoded (the preload drops malformed ones). A
  * removed project's log is dropped, and what main still pushes for it is
  * ignored.
  */
@@ -39,14 +39,12 @@ export interface LogSource<E extends LogItem> {
     bridge: LogBridge,
     projectId: string,
     since: number
-  ) => Promise<unknown> | undefined
-  readonly decodeRead: (raw: unknown) => (LogRead<E> & { projectId: string }) | null
+  ) => Promise<LogRead<E> & { readonly projectId: string }> | undefined
   /** Follows main's pushes; `undefined` when the bridge lacks the call. */
   readonly subscribe: (
     bridge: LogBridge,
-    listener: (raw: unknown) => void
+    listener: (batch: LogBatch<E> & { readonly projectId: string }) => void
   ) => (() => void) | undefined
-  readonly decodeBatch: (raw: unknown) => (LogBatch<E> & { projectId: string }) | null
   /** The entries the tab keeps at all; every entry by default. */
   readonly keep?: (entry: E) => boolean
 }
@@ -92,12 +90,7 @@ export function createLogStore<E extends LogItem>(
       if (subscribedTo === bridge) return
       unsubscribe?.()
       subscribedTo = bridge
-      unsubscribe = source.subscribe(bridge, (raw) => {
-        const batch = source.decodeBatch(raw)
-        if (!batch) {
-          console.warn(`Ignored a malformed ${source.name} batch.`)
-          return
-        }
+      unsubscribe = source.subscribe(bridge, (batch) => {
         const entries = batch.entries.filter(keep)
         updateProject(batch.projectId, (log) =>
           applyLogBatch(log, { ...batch, entries }, source.capacity)
@@ -116,9 +109,9 @@ export function createLogStore<E extends LogItem>(
         try {
           const pending = source.read(bridge, projectId, 0)
           if (!pending) return
-          const read = source.decodeRead(await pending)
-          if (!read || read.projectId !== projectId) {
-            console.warn(`Ignored a malformed ${source.name} read.`)
+          const read = await pending
+          if (read.projectId !== projectId) {
+            console.warn(`Ignored a ${source.name} read made for another project.`)
             return
           }
           const entries = read.entries.filter(keep)

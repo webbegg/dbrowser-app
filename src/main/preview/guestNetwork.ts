@@ -40,13 +40,13 @@ import {
   MAX_PREVIEW_NETWORK_URL_LENGTH,
   type PreviewNetworkBatch,
   type PreviewNetworkEntry,
-  type PreviewNetworkHeader,
-  type PreviewNetworkRead
+  type PreviewNetworkHeader
 } from '@shared/contracts/previewNetwork'
 
 import {
   createNetworkBuffer,
   type NetworkBuffer,
+  type NetworkRead,
   type NetworkReadOptions,
   type NetworkRequestUpdate
 } from './networkBuffer'
@@ -75,7 +75,7 @@ export const NETWORK_PUSH_INTERVAL_MS = 100
 export interface GuestNetwork {
   /** Follows the project's current guest; call on every guest change. */
   guestChanged(projectId: string): void
-  read(projectId: string, options: NetworkReadOptions): PreviewNetworkRead
+  read(projectId: string, options: NetworkReadOptions): NetworkRead
   /** Removes every listener. */
   dispose(): void
 }
@@ -92,7 +92,7 @@ interface ProjectNetwork {
 
 type Details = Record<string, unknown>
 
-const EMPTY_READ: PreviewNetworkRead = { entries: [], cursor: 0, more: false, dropped: 0 }
+const EMPTY_READ: NetworkRead = { entries: [], cursor: 0, more: false, dropped: 0 }
 
 /** `value` cut to at most `max` characters, the last one an ellipsis when cut. */
 function cut(value: string, max: number): string {

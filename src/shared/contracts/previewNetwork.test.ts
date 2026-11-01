@@ -127,8 +127,16 @@ describe('decodePreviewNetworkEntry', () => {
 
 describe('decodePreviewNetworkRead', () => {
   it('keeps the entries, cursor, more flag and drop count', () => {
-    const read = { entries: [PENDING, ENTRY], cursor: 9, more: true, dropped: 2, extra: 1 }
+    const read = {
+      projectId: 'p',
+      entries: [PENDING, ENTRY],
+      cursor: 9,
+      more: true,
+      dropped: 2,
+      extra: 1
+    }
     expect(decodePreviewNetworkRead(read)).toEqual({
+      projectId: 'p',
       entries: [PENDING, ENTRY],
       cursor: 9,
       more: true,
@@ -137,13 +145,22 @@ describe('decodePreviewNetworkRead', () => {
   })
 
   it.each([
-    ['a malformed entry', { entries: [{ seq: 1 }], cursor: 1, more: false, dropped: 0 }],
-    ['a negative cursor', { entries: [], cursor: -1, more: false, dropped: 0 }],
-    ['a missing more flag', { entries: [], cursor: 0, dropped: 0 }],
-    ['a fractional drop count', { entries: [], cursor: 0, more: false, dropped: 0.5 }],
+    ['a missing project id', { entries: [], cursor: 0, more: false, dropped: 0 }],
+    ['an empty project id', { projectId: '', entries: [], cursor: 0, more: false, dropped: 0 }],
+    [
+      'a malformed entry',
+      { projectId: 'p', entries: [{ seq: 1 }], cursor: 1, more: false, dropped: 0 }
+    ],
+    ['a negative cursor', { projectId: 'p', entries: [], cursor: -1, more: false, dropped: 0 }],
+    ['a missing more flag', { projectId: 'p', entries: [], cursor: 0, dropped: 0 }],
+    [
+      'a fractional drop count',
+      { projectId: 'p', entries: [], cursor: 0, more: false, dropped: 0.5 }
+    ],
     [
       'more entries than the log keeps',
       {
+        projectId: 'p',
         entries: Array.from({ length: PREVIEW_NETWORK_CAPACITY + 1 }, () => ENTRY),
         cursor: 0,
         more: false,

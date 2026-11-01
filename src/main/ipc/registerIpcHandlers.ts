@@ -728,7 +728,7 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       decodePreviewNetworkReadInput,
       'preview network input'
     )
-    return deps.previewNetwork.read(projectId, { since })
+    return { projectId, ...deps.previewNetwork.read(projectId, { since }) }
   })
 
   // Local servers: a window retains discovery while it offers them. Retains
