@@ -46,6 +46,7 @@ import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createGlobalSecretsStore, createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createElementPicks } from './preview/elementPick'
 import { createGuestConsoles } from './preview/guestConsoles'
+import { createGuestNetwork } from './preview/guestNetwork'
 import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
 import { resolveGuestPreload } from './preview/guestPreload'
@@ -180,6 +181,22 @@ const guestConsoles = createGuestConsoles({
   guestFor: (projectId) => previewService.guestFor(projectId)
 })
 previewService.onGuestChange((projectId) => guestConsoles.guestChanged(projectId))
+
+// Each project's network log, for the Network tab: read from the preview
+// partition's `session.webRequest` (observe-only, never the debugger; this
+// module owns those events), cleared when the guest is replaced. New and
+// updated entries go to every window in throttled batches.
+const guestNetwork = createGuestNetwork({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  sessionFor: (projectId) => session.fromPartition(previewPartitionFor(projectId)),
+  emit: (batch) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue
+      window.webContents.send(IPC_CHANNELS.previewNetworkEntries, batch)
+    }
+  }
+})
+previewService.onGuestChange((projectId) => guestNetwork.guestChanged(projectId))
 
 // The browser menu's "Copy screenshot": `capturePage`, not the debugger, so
 // it works while DevTools are open and never starts a lease.
@@ -580,6 +597,7 @@ app.whenReady().then(async () => {
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,
+    previewNetwork: guestNetwork,
     projectEnv: projectEnvService,
     localServers: localServerDiscovery,
     mcp: {
@@ -621,6 +639,7 @@ app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
   guestConsoles.dispose()
+  guestNetwork.dispose()
   void automationSessions.closeAll().finally(() => cdpEndpoint.close())
   void mcpServer.close()
 })

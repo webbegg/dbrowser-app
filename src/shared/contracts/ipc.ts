@@ -49,6 +49,11 @@ import type {
   PreviewState
 } from './preview'
 import type { PreviewPickEvent } from './pick'
+import type {
+  PreviewNetworkBatch,
+  PreviewNetworkRead,
+  PreviewNetworkReadInput
+} from './previewNetwork'
 import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
 import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
@@ -172,6 +177,9 @@ export const IPC_CHANNELS = {
   previewPickEvent: 'desktop:preview-pick-event',
   previewStateChange: 'desktop:preview-state-change',
   previewShortcut: 'desktop:preview-shortcut',
+  // The network log of each project's browser (`previewNetwork.ts`).
+  previewNetworkRead: 'desktop:preview-network-read',
+  previewNetworkEntries: 'desktop:preview-network-entries',
   localServersRetain: 'desktop:local-servers-retain',
   localServersRelease: 'desktop:local-servers-release',
   localServersChanged: 'desktop:local-servers-changed',
@@ -516,6 +524,18 @@ export interface DesktopBridge {
    * sees them), as app commands; returns the unsubscribe function.
    */
   onPreviewShortcut: (listener: (event: PreviewShortcutEvent) => void) => () => void
+  /**
+   * The project's network log after `since` (0 for every kept entry): the
+   * entries, the cursor to read on, and how many were dropped because the log
+   * was full. Credential headers arrive masked. Rejects for malformed input.
+   */
+  readPreviewNetwork: (input: PreviewNetworkReadInput) => Promise<PreviewNetworkRead>
+  /**
+   * Every project's new and updated network entries, in batches main sends
+   * at most once per short interval per project; an entry with a known `seq`
+   * replaces it. Malformed pushes are dropped. Returns the unsubscribe function.
+   */
+  onPreviewNetwork: (listener: (batch: PreviewNetworkBatch) => void) => () => void
   /**
    * Adds one retain of local server discovery for this window: main scans
    * the machine's loopback HTTP servers while any window retains it, and

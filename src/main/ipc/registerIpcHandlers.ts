@@ -4,6 +4,7 @@ import {
   decodeDevServerProjectInput,
   decodeMcpAgentActionInput,
   decodePreviewNavigateInput,
+  decodePreviewNetworkReadInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
   decodeGlobalSecretKeyInput,
@@ -43,6 +44,7 @@ import {
   type McpAgentRegistration,
   type McpServerStatus,
   type PickFolderOptions,
+  type PreviewNetworkRead,
   type PreviewScreenshotCopyResult,
   type PreviewState,
   type Project,
@@ -85,6 +87,7 @@ import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
 import type { ElementPicks } from '../preview/elementPick'
+import type { GuestNetwork } from '../preview/guestNetwork'
 import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
@@ -148,6 +151,8 @@ export interface IpcHandlerDependencies {
   readonly copyPreviewScreenshot: (projectId: string) => Promise<PreviewScreenshotCopyResult>
   /** Element pick in a project's page (the browser toolbar's toggle). */
   readonly previewPick: Pick<ElementPicks, 'start' | 'cancel'>
+  /** Each project's network log (the Network tab's snapshot). */
+  readonly previewNetwork: Pick<GuestNetwork, 'read'>
   readonly projectEnv: Pick<
     ProjectEnvService,
     | 'get'
@@ -692,6 +697,17 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       action(requireInput(input, decodePreviewProjectInput, 'preview input'))
     )
   }
+
+  // The network log: the renderer names a project and a cursor; new and
+  // updated entries are pushed on `previewNetworkEntries` from main's wiring.
+  ipc.handle(IPC_CHANNELS.previewNetworkRead, (_event, input: unknown): PreviewNetworkRead => {
+    const { projectId, since } = requireInput(
+      input,
+      decodePreviewNetworkReadInput,
+      'preview network input'
+    )
+    return deps.previewNetwork.read(projectId, { since })
+  })
 
   // Local servers: a window retains discovery while it offers them. Retains
   // are counted per window (no input is read) and forgotten when the window
