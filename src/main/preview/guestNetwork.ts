@@ -22,7 +22,10 @@
  *
  * New and updated entries are pushed (`emit`) in one batch per project at
  * most every `pushIntervalMs`, so a chatty page cannot flood IPC; a batch
- * carries each entry's latest state once.
+ * carries each entry's latest state once, and how many new entries the log
+ * dropped before they could be sent. After a guest change the next batch
+ * says the log started over (`reset`), like `GuestConsoles`, and carries
+ * every entry kept since.
  */
 import type { Session, WebContents } from 'electron'
 
@@ -82,6 +85,10 @@ interface ProjectNetwork {
   detach: () => void
   /** The entries changed since the last batch. */
   readonly unsent: Set<number>
+  /** The newest sequence number the last batch accounted for. */
+  pushed: number
+  /** The next batch must say the log started over. */
+  resetPending: boolean
   timer: ReturnType<typeof setTimeout> | null
 }
 
@@ -134,9 +141,23 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
 
   const flush = (projectId: string, project: ProjectNetwork): void => {
     project.timer = null
-    const entries = project.buffer.pick(project.unsent)
+    const { buffer } = project
+    const reset = project.resetPending
+    // After a reset the buffer holds only entries since, so a read from 0
+    // sends all of them; the drops count the new entries never sent.
+    const since = reset ? 0 : project.pushed
+    const entries = reset ? buffer.read({ since: 0 }).entries : buffer.pick(project.unsent)
+    const { dropped } = buffer.read({ since, limit: 0 })
+    project.pushed = buffer.newestSeq()
+    project.resetPending = false
     project.unsent.clear()
-    if (emit && entries.length > 0) emit({ projectId, entries })
+    if (!emit || (!reset && entries.length === 0 && dropped === 0)) return
+    emit({ projectId, reset, entries, dropped })
+  }
+
+  const schedule = (projectId: string, project: ProjectNetwork): void => {
+    if (!emit || project.timer !== null) return
+    project.timer = setTimeout(() => flush(projectId, project), pushIntervalMs)
   }
 
   const cancelPush = (project: ProjectNetwork): void => {
@@ -153,9 +174,7 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
   ): void => {
     if (!emit || entry === null) return
     project.unsent.add(entry.seq)
-    if (project.timer === null) {
-      project.timer = setTimeout(() => flush(projectId, project), pushIntervalMs)
-    }
+    schedule(projectId, project)
   }
 
   const timeOf = (details: Details): number =>
@@ -250,6 +269,8 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
           contents: null,
           detach: () => undefined,
           unsent: new Set(),
+          pushed: 0,
+          resetPending: false,
           timer: null
         }
         projects.set(projectId, project)
@@ -257,6 +278,8 @@ export function createGuestNetwork(options: GuestNetworkOptions): GuestNetwork {
       project.detach()
       project.buffer.clear()
       cancelPush(project)
+      project.resetPending = true
+      schedule(projectId, project)
       if (contents) attach(projectId, project, contents)
     },
 

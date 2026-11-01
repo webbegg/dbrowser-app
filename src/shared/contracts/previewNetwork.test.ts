@@ -156,17 +156,27 @@ describe('decodePreviewNetworkRead', () => {
 })
 
 describe('decodePreviewNetworkBatch', () => {
-  it('keeps the project id and its new and updated entries', () => {
-    expect(decodePreviewNetworkBatch({ projectId: 'p', entries: [ENTRY], extra: 1 })).toEqual({
-      projectId: 'p',
-      entries: [ENTRY]
-    })
+  it('keeps the project id, the reset flag, the drops and the new and updated entries', () => {
+    expect(
+      decodePreviewNetworkBatch({
+        projectId: 'p',
+        reset: true,
+        entries: [ENTRY],
+        dropped: 3,
+        extra: 1
+      })
+    ).toEqual({ projectId: 'p', reset: true, entries: [ENTRY], dropped: 3 })
   })
 
   it.each([
-    ['a missing project id', { entries: [ENTRY] }],
-    ['a malformed entry', { projectId: 'p', entries: [{ ...ENTRY, seq: -1 }] }],
-    ['entries that are not a list', { projectId: 'p', entries: ENTRY }]
+    ['a missing project id', { reset: false, entries: [ENTRY], dropped: 0 }],
+    [
+      'a malformed entry',
+      { projectId: 'p', reset: false, entries: [{ ...ENTRY, seq: -1 }], dropped: 0 }
+    ],
+    ['entries that are not a list', { projectId: 'p', reset: false, entries: ENTRY, dropped: 0 }],
+    ['a missing reset flag', { projectId: 'p', entries: [ENTRY], dropped: 0 }],
+    ['a negative drop count', { projectId: 'p', reset: false, entries: [ENTRY], dropped: -1 }]
   ])('rejects %s', (_label, value) => {
     expect(decodePreviewNetworkBatch(value)).toBeNull()
   })

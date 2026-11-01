@@ -416,6 +416,55 @@ describe('createGuestNetwork', () => {
       expect(batches.flatMap((batch) => batch.entries.map((entry) => entry.seq))).toEqual([2])
     })
 
+    it('says the log started over when the guest is replaced or closed', () => {
+      const { batches, guests, network, open } = pushing()
+      const requests = open('project-1')
+      requests.start(1, 'http://localhost:5173/old')
+      vi.advanceTimersByTime(100)
+      expect(batches.map((batch) => batch.reset)).toEqual([true])
+
+      requests.complete(1, 200)
+      vi.advanceTimersByTime(100)
+      expect(batches.at(-1)).toMatchObject({ reset: false, dropped: 0 })
+
+      guests.set('project-1', new FakeGuest())
+      network.guestChanged('project-1')
+      requests.start(2, 'http://localhost:5173/new')
+      vi.advanceTimersByTime(100)
+      expect(batches.at(-1)).toMatchObject({ projectId: 'project-1', reset: true, dropped: 0 })
+      expect(batches.at(-1)?.entries.map((entry) => entry.seq)).toEqual([2])
+
+      guests.delete('project-1')
+      network.guestChanged('project-1')
+      vi.advanceTimersByTime(100)
+      expect(batches.at(-1)).toEqual({
+        projectId: 'project-1',
+        reset: true,
+        entries: [],
+        dropped: 0
+      })
+    })
+
+    it('counts the entries dropped before they could be sent', () => {
+      vi.useFakeTimers()
+      const batches: PreviewNetworkBatch[] = []
+      const { open } = setup({ capacity: 2, emit: (batch) => batches.push(batch) })
+      const requests = open('project-1')
+      vi.advanceTimersByTime(100)
+      requests.start(1, 'http://localhost:5173/a')
+      requests.start(2, 'http://localhost:5173/b')
+      requests.start(3, 'http://localhost:5173/c')
+      requests.start(4, 'http://localhost:5173/d')
+      vi.advanceTimersByTime(100)
+      expect(batches.at(-1)).toMatchObject({ reset: false, dropped: 2 })
+      expect(batches.at(-1)?.entries.map((entry) => entry.seq)).toEqual([3, 4])
+
+      requests.start(5, 'http://localhost:5173/e')
+      vi.advanceTimersByTime(100)
+      expect(batches.at(-1)).toMatchObject({ reset: false, dropped: 0 })
+      expect(batches.at(-1)?.entries.map((entry) => entry.seq)).toEqual([5])
+    })
+
     it('sends nothing after dispose', () => {
       const { batches, network, open } = pushing()
       open('project-1').start(1, 'http://localhost:5173/')

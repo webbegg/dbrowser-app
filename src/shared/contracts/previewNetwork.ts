@@ -94,7 +94,14 @@ export interface PreviewNetworkRead {
  */
 export interface PreviewNetworkBatch {
   readonly projectId: string
+  /**
+   * The log started over (a replaced or closed browser): drop every earlier
+   * entry. The batch then carries every entry kept since.
+   */
+  readonly reset: boolean
   readonly entries: ReadonlyArray<PreviewNetworkEntry>
+  /** New entries the log dropped because it was full before they could be sent. */
+  readonly dropped: number
 }
 
 export interface PreviewNetworkReadInput {
@@ -207,7 +214,9 @@ export function decodePreviewNetworkRead(value: unknown): PreviewNetworkRead | n
 export function decodePreviewNetworkBatch(value: unknown): PreviewNetworkBatch | null {
   const project = decodePreviewProjectInput(value)
   if (!project || !isRecord(value)) return null
+  const { reset, dropped } = value
+  if (typeof reset !== 'boolean' || !isCount(dropped)) return null
   const entries = decodeEntries(value.entries)
   if (!entries) return null
-  return { projectId: project.projectId, entries }
+  return { projectId: project.projectId, reset, entries, dropped }
 }
