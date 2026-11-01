@@ -912,6 +912,18 @@ describe('registerIpcHandlers', () => {
     expect(terminals.open).toHaveBeenCalledTimes(1)
   })
 
+  it('opens terminals in the active workspace only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpen, { projectId: 'project-2', cols: 80, rows: 24 })
+    ).rejects.toThrow('Terminals run in the active workspace only.')
+    expect(terminals.open).not.toHaveBeenCalled()
+
+    await expect(
+      invoke(IPC_CHANNELS.terminalOpen, { projectId: PROJECT.id, cols: 80, rows: 24 })
+    ).resolves.toEqual(TERMINAL)
+    expect(terminals.open).toHaveBeenCalledTimes(1)
+  })
+
   it('opens setup terminals from a provider and an action only, never a command', async () => {
     await expect(
       invoke(IPC_CHANNELS.terminalOpenSetup, {
