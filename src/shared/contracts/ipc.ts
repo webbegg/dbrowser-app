@@ -77,6 +77,7 @@ import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
 import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
+import type { PullRequestMergeInput, PullRequestMergeResponse } from './pullRequestMerge'
 import type {
   PullRequestSubmitReviewInput,
   PullRequestSubmitReviewResponse
@@ -157,6 +158,8 @@ export const IPC_CHANNELS = {
   replyToPullRequestReviewThread: 'desktop:reply-to-pull-request-review-thread',
   setPullRequestReviewThreadResolved: 'desktop:set-pull-request-review-thread-resolved',
   submitPullRequestReview: 'desktop:submit-pull-request-review',
+  // The right panel header's Merge button (`pullRequestMerge.ts`).
+  mergePullRequest: 'desktop:merge-pull-request',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalOpenAgent: 'desktop:terminal-open-agent',
@@ -407,6 +410,12 @@ export interface DesktopBridge {
   submitPullRequestReview: (
     input: PullRequestSubmitReviewInput
   ) => Promise<PullRequestSubmitReviewResponse>
+  /**
+   * Squash-merges the pull request at the head the reader saw. A refusal
+   * (branch protection, conflicts, a head that moved) answers `refused` with
+   * GitHub's reason; a token that may not write answers `forbidden`.
+   */
+  mergePullRequest: (input: PullRequestMergeInput) => Promise<PullRequestMergeResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`

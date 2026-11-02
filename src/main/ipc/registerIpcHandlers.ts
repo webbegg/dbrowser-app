@@ -88,6 +88,10 @@ import {
   type PullRequestSubmitReviewResponse
 } from '@shared/contracts/pullRequestReview'
 import {
+  decodePullRequestMergeInput,
+  type PullRequestMergeResponse
+} from '@shared/contracts/pullRequestMerge'
+import {
   decodeProjectFileInput,
   decodeProjectFilesInput,
   type ProjectFileResponse,
@@ -143,6 +147,7 @@ export interface IpcHandlerDependencies {
     | 'replyToReviewThread'
     | 'setReviewThreadResolved'
     | 'submitReview'
+    | 'merge'
   >
   /** The right panel header's lookup: the project's current branch and its pull request. */
   readonly currentPullRequest: Pick<CurrentPullRequestService, 'current'>
@@ -578,6 +583,12 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     IPC_CHANNELS.submitPullRequestReview,
     (_event, input: unknown): Promise<PullRequestSubmitReviewResponse> =>
       deps.pullRequests.submitReview(decodePullRequestSubmitReviewInput(input))
+  )
+
+  ipc.handle(
+    IPC_CHANNELS.mergePullRequest,
+    (_event, input: unknown): Promise<PullRequestMergeResponse> =>
+      deps.pullRequests.merge(decodePullRequestMergeInput(input))
   )
 
   // The renderer names a project; main reads its branch with git and asks GitHub.

@@ -41,6 +41,7 @@ import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
 import { createPullRequestPrompt } from './agentPrompts.logic'
+import { MergeButton } from './MergeButton'
 import {
   PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS,
   PULL_REQUEST_MERGE_STATUS_LABEL,
@@ -196,7 +197,7 @@ function HeaderContent({
           <PullRequestChip number={view.pullRequest.number} url={view.pullRequest.url} />
           <MergeStatus status={view.status} />
           <span className="flex-1" />
-          {/* Ticket 06: the Merge button goes here, enabled from `view.status`. */}
+          <MergeButton pullRequest={view.pullRequest} status={view.status} />
         </>
       )
     case 'no_pull_request':

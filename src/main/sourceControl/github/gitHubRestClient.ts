@@ -3,8 +3,8 @@
  * (`gitHubHttp.ts`), with the `Accept` header the caller picks (JSON, or a
  * media type such as `application/vnd.github.diff`) and a byte cap the body
  * is read up to and no further. The body comes back as text; decoding it is
- * the caller's job, since a diff is not JSON. `post` sends one JSON body
- * (a write the reader asked for) and reads GitHub's JSON answer the same way.
+ * the caller's job, since a diff is not JSON. `post` and `put` send one JSON
+ * body (a write the reader asked for) and read GitHub's JSON answer the same way.
  */
 import { gitHubApiUrls } from './gitHubApi'
 import type { GitHubCredential } from './gitHubCredentials'
@@ -39,12 +39,42 @@ export interface GitHubRestClient {
   post(
     credential: GitHubCredential,
     path: string,
-    options: { readonly body: unknown; readonly maxBytes: number }
+    options: GitHubWriteOptions
   ): Promise<{ readonly body: string; readonly truncated: boolean }>
+  /** As `post`, with `PUT` (a merge, say). */
+  put(
+    credential: GitHubCredential,
+    path: string,
+    options: GitHubWriteOptions
+  ): Promise<{ readonly body: string; readonly truncated: boolean }>
+}
+
+export interface GitHubWriteOptions {
+  readonly body: unknown
+  readonly maxBytes: number
 }
 
 export function createGitHubRestClient(options: GitHubTransportOptions): GitHubRestClient {
   const base = gitHubApiUrls('github.com').rest
+
+  const write = async (
+    method: 'POST' | 'PUT',
+    credential: GitHubCredential,
+    path: string,
+    writeOptions: GitHubWriteOptions
+  ): Promise<{ readonly body: string; readonly truncated: boolean }> => {
+    const answer = await sendGitHubRequest(options, {
+      credential,
+      url: `${base}/${path}`,
+      method,
+      accept: 'application/vnd.github+json',
+      body: JSON.stringify(writeOptions.body),
+      graphql: false,
+      maxBytes: writeOptions.maxBytes,
+      interactive: true
+    })
+    return { body: answer.body, truncated: answer.truncated }
+  }
 
   return {
     get: async (credential, path, getOptions) => {
@@ -61,18 +91,7 @@ export function createGitHubRestClient(options: GitHubTransportOptions): GitHubR
       })
       return { body: answer.body, truncated: answer.truncated }
     },
-    post: async (credential, path, postOptions) => {
-      const answer = await sendGitHubRequest(options, {
-        credential,
-        url: `${base}/${path}`,
-        method: 'POST',
-        accept: 'application/vnd.github+json',
-        body: JSON.stringify(postOptions.body),
-        graphql: false,
-        maxBytes: postOptions.maxBytes,
-        interactive: true
-      })
-      return { body: answer.body, truncated: answer.truncated }
-    }
+    post: (credential, path, postOptions) => write('POST', credential, path, postOptions),
+    put: (credential, path, putOptions) => write('PUT', credential, path, putOptions)
   }
 }

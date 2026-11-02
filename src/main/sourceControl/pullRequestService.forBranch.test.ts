@@ -144,6 +144,9 @@ function setup(
       },
       post: async () => {
         throw new Error('unexpected REST write')
+      },
+      put: async () => {
+        throw new Error('unexpected REST write')
       }
     },
     viewer: createGitHubViewerCache({ client, now: () => NOW }),
