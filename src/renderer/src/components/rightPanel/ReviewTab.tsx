@@ -32,11 +32,10 @@ export function ReviewTab({ projectId }: { projectId: string }): React.JSX.Eleme
         <EmptyMedia variant="icon">
           <EyeIcon />
         </EmptyMedia>
-        <EmptyTitle>Review with Claude</EmptyTitle>
+        <EmptyTitle>Ask the agent to review</EmptyTitle>
         <EmptyDescription>
           {view.kind === 'ready' ? (
             <>
-              Ask the agent to review{' '}
               {view.fileCount === 1 ? '1 changed file' : `${view.fileCount} changed files`} against{' '}
               <span className="font-medium text-foreground">{view.base.defaultBranch}</span>{' '}
               (merge-base <span className="font-mono">{view.shortMergeBase}</span>).

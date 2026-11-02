@@ -192,6 +192,8 @@ describe('RightPanel Review tab', () => {
 
   it('opens the agent panel and writes the review prompt once the session attaches', async () => {
     await renderWorkspace()
+    expect(container.textContent).toContain('Ask the agent to review')
+    expect(container.textContent).not.toContain('Claude')
     expect(container.textContent).toContain('main')
 
     act(() => button('Review changes').click())
