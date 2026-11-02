@@ -14,8 +14,10 @@
  * GitHub cache).
  *
  * Main's typed errors are kept as the answer; a read that rejects (or no
- * desktop bridge at all) is kept as `loadError`. A forgotten project's
- * answer is dropped when it arrives.
+ * desktop bridge at all) is kept as `loadError`. Forgetting a project drops
+ * its queued read (its waiting refreshes settle without reading) and the
+ * answer of the read in flight, so nothing brings the project back; a
+ * refresh after that starts afresh, without waiting for the dropped read.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
@@ -56,15 +58,24 @@ export type ProjectReadStore<Response> = UseBoundStore<StoreApi<ProjectReadStore
 /** One project's reads: the one in flight, and the one asked for after it started. */
 interface ReadLane {
   readonly running: Promise<void>
-  queued: { force: boolean; readonly settled: Promise<void> } | null
+  queued: QueuedRead | null
+}
+
+interface QueuedRead {
+  force: boolean
+  /** Set when the project is forgotten before the queued read starts. */
+  dropped: boolean
+  readonly settled: Promise<void>
 }
 
 export function createProjectReadStore<Response>(
   read: ProjectReader<Response>
 ): ProjectReadStore<Response> {
   const lanes = new Map<string, ReadLane>()
+  /** Bumped when a project is forgotten, so a read started before that stores nothing. */
+  const generations = new Map<string, number>()
 
-  return create<ProjectReadStoreState<Response>>()((set, get) => {
+  return create<ProjectReadStoreState<Response>>()((set) => {
     const update = (projectId: string, change: Partial<ProjectRead<Response>>): void =>
       set((state) => ({
         byProjectId: {
@@ -74,13 +85,15 @@ export function createProjectReadStore<Response>(
       }))
 
     const readAndStore = async (projectId: string, force: boolean): Promise<void> => {
+      const generation = generations.get(projectId) ?? 0
+      const current = (): boolean => (generations.get(projectId) ?? 0) === generation
       update(projectId, { loading: true })
       try {
         const response = await read(projectId, { force })
-        if (!(projectId in get().byProjectId)) return
+        if (!current()) return
         update(projectId, { response, loadError: null, loading: false })
       } catch (cause) {
-        if (!(projectId in get().byProjectId)) return
+        if (!current()) return
         update(projectId, { response: null, loadError: ipcErrorMessage(cause), loading: false })
       }
     }
@@ -105,20 +118,28 @@ export function createProjectReadStore<Response>(
           lane.queued.force ||= force
           return lane.queued.settled
         }
-        const queued: { force: boolean; settled: Promise<void> } = {
+        const queued: QueuedRead = {
           force,
-          settled: lane.running.then(() => start(projectId, queued.force))
+          dropped: false,
+          settled: lane.running.then(() =>
+            queued.dropped ? undefined : start(projectId, queued.force)
+          )
         }
         lane.queued = queued
         return queued.settled
       },
-      forgetProject: (projectId) =>
+      forgetProject: (projectId) => {
+        const lane = lanes.get(projectId)
+        if (lane?.queued) lane.queued.dropped = true
+        lanes.delete(projectId)
+        generations.set(projectId, (generations.get(projectId) ?? 0) + 1)
         set((state) => {
           if (!(projectId in state.byProjectId)) return state
           const byProjectId = { ...state.byProjectId }
           delete byProjectId[projectId]
           return { byProjectId }
         })
+      }
     }
   })
 }

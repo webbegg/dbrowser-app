@@ -88,6 +88,37 @@ describe('createProjectReadStore', () => {
     expect(reads.started.map((read) => read.projectId)).toEqual(['web', 'api'])
   })
 
+  it('drops a forgotten project: its queued read never starts and no answer brings it back', async () => {
+    const reads = manualReads()
+    const store = createProjectReadStore(reads.read)
+    const first = store.getState().refresh('web')
+    const queued = store.getState().refresh('web')
+    store.getState().forgetProject('web')
+
+    reads.answer(0, 'old')
+    await first
+    await queued
+    await flush()
+
+    expect(reads.started).toHaveLength(1)
+    expect('web' in store.getState().byProjectId).toBe(false)
+  })
+
+  it('stores nothing from a read that was in flight when its project was forgotten', async () => {
+    const reads = manualReads()
+    const store = createProjectReadStore(reads.read)
+    const first = store.getState().refresh('web')
+    store.getState().forgetProject('web')
+    const after = store.getState().refresh('web')
+
+    reads.answer(0, 'old')
+    await first
+    expect(selectProjectRead(store.getState(), 'web').response).toBeNull()
+    reads.answer(1, 'new')
+    await after
+    expect(selectProjectRead(store.getState(), 'web').response).toBe('new')
+  })
+
   it('keeps the previous answer while the next read is in flight', async () => {
     const read = vi.fn<(projectId: string) => Promise<string>>(async () => 'first')
     const store = createProjectReadStore(read)
