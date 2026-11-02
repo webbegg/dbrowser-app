@@ -12,7 +12,6 @@ import { useState } from 'react'
 
 import { BrowserSurfaceSlot } from '@renderer/browser/BrowserSurfaceSlot'
 import { displayedPageUrl, isBlankPage } from '@renderer/browser/browserView.logic'
-import { DevServerControl } from '@renderer/components/devServer/DevServerControl'
 import { isElectron } from '@renderer/lib/env'
 import { useProjectLocalServers } from '@renderer/localServersStore'
 import { BrowserToolbar } from './BrowserToolbar'
@@ -34,13 +33,7 @@ const UNAVAILABLE = 'The browser is only available in the desktop app.'
  * shortcuts work from the URL bar and buttons. While the URL bar is focused,
  * local servers are looked for and offered as suggestions.
  */
-export function ProjectBrowserControls({
-  projectId,
-  projectTitle
-}: {
-  projectId: string
-  projectTitle: string
-}): React.JSX.Element {
+export function ProjectBrowserControls({ projectId }: { projectId: string }): React.JSX.Element {
   const browser = useProjectBrowser(projectId)
   const { state } = browser
   const [urlBarFocused, setUrlBarFocused] = useState(false)
@@ -67,12 +60,7 @@ export function ProjectBrowserControls({
           disabled: !state.attached && !picking,
           onToggle: () => void togglePreviewPick(projectId)
         }}
-        trailing={
-          <>
-            <UnseenErrorBadge projectId={projectId} />
-            <DevServerControl projectId={projectId} projectTitle={projectTitle} />
-          </>
-        }
+        trailing={<UnseenErrorBadge projectId={projectId} />}
       />
     </div>
   )
