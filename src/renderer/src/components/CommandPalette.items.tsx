@@ -207,9 +207,9 @@ export interface RootActionHandlers {
   readonly goToPullRequests: () => void | Promise<void>
   readonly openSettings: () => void | Promise<void>
   readonly toggleRightPanel: () => void
-  /** Opens the right panel on the Console tab. */
+  /** Opens the right panel's bottom panel on the Console tab. */
   readonly openConsole: () => void
-  /** Opens the right panel on the Network tab. */
+  /** Opens the right panel's bottom panel on the Network tab. */
   readonly openNetwork: () => void
   readonly appearanceMode: ThemePreferenceMode
   readonly setAppearanceMode: (mode: ThemePreferenceMode) => void

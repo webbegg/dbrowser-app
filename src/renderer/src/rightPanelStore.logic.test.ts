@@ -1,72 +1,162 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  clampBottomPanelHeight,
+  CLOSED_RIGHT_PANEL,
   closeRightPanel,
   decodePersistedRightPanel,
-  DEFAULT_RIGHT_PANEL_KIND,
+  DEFAULT_BOTTOM_PANEL_HEIGHT,
   forgetRightPanelProject,
+  MIN_BOTTOM_PANEL_HEIGHT,
+  MIN_FILE_AREA_HEIGHT,
+  openRightPanelBottomTab,
   projectRightPanel,
-  RIGHT_PANEL_KINDS,
+  RIGHT_PANEL_BOTTOM_TABS,
+  RIGHT_PANEL_FILE_TABS,
   rightPanelProjectId,
+  selectRightPanelBottomTab,
+  selectRightPanelFileTab,
+  setRightPanelBottomHeight,
   toggleRightPanel,
+  toggleRightPanelBottomCollapsed,
+  type ProjectRightPanel,
   type RightPanelByProject
 } from './rightPanelStore.logic'
 
 const NONE: RightPanelByProject = {}
 
+function layout(overrides: Partial<ProjectRightPanel> = {}): ProjectRightPanel {
+  return { ...CLOSED_RIGHT_PANEL, ...overrides }
+}
+
 describe('projectRightPanel', () => {
-  it('starts closed on the Dev server tab, the first kind, then the Console and the Network', () => {
-    expect(RIGHT_PANEL_KINDS).toEqual(['devServer', 'console', 'network'])
-    expect(DEFAULT_RIGHT_PANEL_KIND).toBe('devServer')
-    expect(projectRightPanel(NONE, 'project-1')).toEqual({ isOpen: false, activeKind: 'devServer' })
+  it('starts closed on the Changes file tab and the Run bottom tab, expanded', () => {
+    expect(RIGHT_PANEL_FILE_TABS).toEqual(['allFiles', 'changes', 'checks', 'review'])
+    expect(RIGHT_PANEL_BOTTOM_TABS).toEqual(['run', 'console', 'network'])
+    expect(projectRightPanel(NONE, 'project-1')).toEqual({
+      isOpen: false,
+      fileTab: 'changes',
+      bottomTab: 'run',
+      bottomHeight: DEFAULT_BOTTOM_PANEL_HEIGHT,
+      bottomCollapsed: false
+    })
+  })
+})
+
+describe('toggleRightPanel', () => {
+  it('opens a project on its last layout and leaves the others as they are', () => {
+    const before: RightPanelByProject = {
+      'project-1': layout({ fileTab: 'checks', bottomTab: 'console' }),
+      'project-2': layout({ isOpen: true })
+    }
+    expect(toggleRightPanel(before, 'project-1')).toEqual({
+      'project-1': layout({ isOpen: true, fileTab: 'checks', bottomTab: 'console' }),
+      'project-2': layout({ isOpen: true })
+    })
+  })
+
+  it('closes an open project, keeping its layout', () => {
+    const before: RightPanelByProject = { 'project-1': layout({ isOpen: true, bottomHeight: 300 }) }
+    expect(toggleRightPanel(before, 'project-1')).toEqual({
+      'project-1': layout({ bottomHeight: 300 })
+    })
   })
 })
 
 describe('closeRightPanel', () => {
-  it('hides the panel and keeps its tab for the next open', () => {
-    const before: RightPanelByProject = { 'project-1': { isOpen: true, activeKind: 'devServer' } }
+  it('hides the panel and keeps its layout for the next open', () => {
+    const before: RightPanelByProject = { 'project-1': layout({ isOpen: true, fileTab: 'review' }) }
     expect(closeRightPanel(before, 'project-1')).toEqual({
-      'project-1': { isOpen: false, activeKind: 'devServer' }
+      'project-1': layout({ fileTab: 'review' })
     })
   })
 
   it('is a no-op for a closed or unknown project', () => {
-    const before: RightPanelByProject = {
-      'project-1': { isOpen: false, activeKind: 'devServer' }
-    }
+    const before: RightPanelByProject = { 'project-1': layout() }
     expect(closeRightPanel(before, 'project-1')).toBe(before)
     expect(closeRightPanel(before, 'project-2')).toBe(before)
   })
 })
 
-describe('toggleRightPanel', () => {
-  it('opens a project on its last tab, the Dev server tab at first', () => {
-    expect(toggleRightPanel(NONE, 'project-1')).toEqual({
-      'project-1': { isOpen: true, activeKind: 'devServer' }
+describe('openRightPanelBottomTab', () => {
+  it('shows the panel on that bottom tab, expanding a collapsed bottom panel', () => {
+    const before: RightPanelByProject = {
+      'project-1': layout({ fileTab: 'checks', bottomCollapsed: true })
+    }
+    expect(openRightPanelBottomTab(before, 'project-1', 'network')).toEqual({
+      'project-1': layout({ isOpen: true, fileTab: 'checks', bottomTab: 'network' })
     })
   })
 
-  it('closes an open project and leaves the others as they are', () => {
-    const before: RightPanelByProject = {
-      'project-1': { isOpen: true, activeKind: 'devServer' },
-      'project-2': { isOpen: true, activeKind: 'devServer' }
-    }
-    expect(toggleRightPanel(before, 'project-1')).toEqual({
-      'project-1': { isOpen: false, activeKind: 'devServer' },
-      'project-2': { isOpen: true, activeKind: 'devServer' }
+  it('returns the same map when the panel already shows that tab', () => {
+    const before: RightPanelByProject = { 'project-1': layout({ isOpen: true }) }
+    expect(openRightPanelBottomTab(before, 'project-1', 'run')).toBe(before)
+  })
+})
+
+describe('selectRightPanelFileTab', () => {
+  it('switches the file tab only', () => {
+    const before: RightPanelByProject = { 'project-1': layout({ isOpen: true }) }
+    expect(selectRightPanelFileTab(before, 'project-1', 'allFiles')).toEqual({
+      'project-1': layout({ isOpen: true, fileTab: 'allFiles' })
     })
+  })
+})
+
+describe('selectRightPanelBottomTab', () => {
+  it('switches the bottom tab and expands a collapsed bottom panel', () => {
+    const before: RightPanelByProject = {
+      'project-1': layout({ isOpen: true, bottomCollapsed: true })
+    }
+    expect(selectRightPanelBottomTab(before, 'project-1', 'console')).toEqual({
+      'project-1': layout({ isOpen: true, bottomTab: 'console' })
+    })
+  })
+})
+
+describe('toggleRightPanelBottomCollapsed', () => {
+  it('collapses the bottom panel to its tab row, then expands it back', () => {
+    const open: RightPanelByProject = { 'project-1': layout({ isOpen: true }) }
+    const collapsed = toggleRightPanelBottomCollapsed(open, 'project-1')
+    expect(collapsed['project-1']?.bottomCollapsed).toBe(true)
+    expect(toggleRightPanelBottomCollapsed(collapsed, 'project-1')).toEqual(open)
+  })
+})
+
+describe('setRightPanelBottomHeight', () => {
+  it('saves the split as a whole number of pixels', () => {
+    expect(setRightPanelBottomHeight(NONE, 'project-1', 312.6)).toEqual({
+      'project-1': layout({ bottomHeight: 313 })
+    })
+  })
+
+  it('ignores a height that is not a positive number', () => {
+    const before: RightPanelByProject = { 'project-1': layout() }
+    expect(setRightPanelBottomHeight(before, 'project-1', Number.NaN)).toBe(before)
+    expect(setRightPanelBottomHeight(before, 'project-1', -4)).toBe(before)
+  })
+})
+
+describe('clampBottomPanelHeight', () => {
+  it('keeps the bottom panel and the file area at their minimum heights', () => {
+    expect(clampBottomPanelHeight(10, 800)).toBe(MIN_BOTTOM_PANEL_HEIGHT)
+    expect(clampBottomPanelHeight(5_000, 800)).toBe(800 - MIN_FILE_AREA_HEIGHT)
+    expect(clampBottomPanelHeight(300, 800)).toBe(300)
+  })
+
+  it('falls back to the default for a broken height and never goes below the minimum', () => {
+    expect(clampBottomPanelHeight(Number.NaN, 800)).toBe(DEFAULT_BOTTOM_PANEL_HEIGHT)
+    expect(clampBottomPanelHeight(300, 100)).toBe(MIN_BOTTOM_PANEL_HEIGHT)
   })
 })
 
 describe('forgetRightPanelProject', () => {
   it("drops a removed project's state", () => {
     const before: RightPanelByProject = {
-      'project-1': { isOpen: true, activeKind: 'devServer' },
-      'project-2': { isOpen: false, activeKind: 'devServer' }
+      'project-1': layout({ isOpen: true }),
+      'project-2': layout()
     }
-    expect(forgetRightPanelProject(before, 'project-1')).toEqual({
-      'project-2': { isOpen: false, activeKind: 'devServer' }
-    })
+    expect(forgetRightPanelProject(before, 'project-1')).toEqual({ 'project-2': layout() })
   })
 
   it('returns the same map for a project it never held', () => {
@@ -75,50 +165,41 @@ describe('forgetRightPanelProject', () => {
 })
 
 describe('decodePersistedRightPanel', () => {
-  it('keeps well-formed project entries', () => {
-    expect(
-      decodePersistedRightPanel({
-        byProjectId: { 'project-1': { isOpen: true, activeKind: 'devServer' } }
-      })
-    ).toEqual({ 'project-1': { isOpen: true, activeKind: 'devServer' } })
+  it('keeps well-formed project layouts', () => {
+    const stored = layout({
+      isOpen: true,
+      fileTab: 'review',
+      bottomTab: 'network',
+      bottomHeight: 222,
+      bottomCollapsed: true
+    })
+    expect(decodePersistedRightPanel({ byProjectId: { 'project-1': stored } })).toEqual({
+      'project-1': stored
+    })
   })
 
-  it('restores the Console tab a project was left on', () => {
-    expect(
-      decodePersistedRightPanel({
-        byProjectId: { 'project-1': { isOpen: false, activeKind: 'console' } }
-      })
-    ).toEqual({ 'project-1': { isOpen: false, activeKind: 'console' } })
-  })
-
-  it('restores the Network tab a project was left on', () => {
-    expect(
-      decodePersistedRightPanel({
-        byProjectId: { 'project-1': { isOpen: true, activeKind: 'network' } }
-      })
-    ).toEqual({ 'project-1': { isOpen: true, activeKind: 'network' } })
-  })
-
-  it('drops unknown fields and reads a removed kind (Environment included) as the default tab', () => {
+  it('reads unknown tabs, broken sizes and unknown fields as the defaults', () => {
     expect(
       decodePersistedRightPanel({
         byProjectId: {
-          'project-1': { isOpen: true, activeKind: 'environment', width: 300 },
-          'project-2': { isOpen: 'yes', activeKind: 'preview' }
+          'project-1': {
+            isOpen: 'yes',
+            fileTab: 'diff',
+            bottomTab: 'terminal',
+            bottomHeight: 'tall',
+            bottomCollapsed: 1,
+            width: 300
+          }
         },
         extra: true
       })
-    ).toEqual({
-      'project-1': { isOpen: true, activeKind: 'devServer' },
-      'project-2': { isOpen: false, activeKind: 'devServer' }
-    })
+    ).toEqual({ 'project-1': layout() })
   })
 
   it('drops entries that are not objects and payloads of another shape', () => {
     expect(
       decodePersistedRightPanel({ byProjectId: { 'project-1': null, 'project-2': 'open' } })
     ).toEqual({})
-    // The v1 payload: one global panel, no project.
     expect(decodePersistedRightPanel({ isOpen: true, activeKind: 'terminal' })).toEqual({})
     expect(decodePersistedRightPanel({ byProjectId: [] })).toEqual({})
     expect(decodePersistedRightPanel(null)).toEqual({})

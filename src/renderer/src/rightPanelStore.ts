@@ -1,15 +1,17 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * Right-panel visibility and active tab, per project.
+ * Right-panel layout, per project.
  *
  * Upstream keeps an ordered set of surfaces per chat thread. dbrowser keys
- * the panel by project and has one tab per kind (only the dev server's
- * output for now), so each project remembers whether its panel is open and
- * which tab it shows; the pure transitions live in `rightPanelStore.logic.ts`.
- * Pages that are not a project have no panel.
+ * the panel by project and stacks fixed regions, so each project remembers
+ * whether its panel is open, its file tab, its bottom tab, the bottom
+ * panel's height and whether it is collapsed; the pure transitions live in
+ * `rightPanelStore.logic.ts`. Pages that are not a project have no panel.
  *
- * Kept in localStorage. v2 replaced the global v1 panel (placeholder kinds,
- * no project), which is discarded; a removed project's entry is dropped.
+ * Kept in localStorage. v3 replaced the single active tab of v2 (and the
+ * global v1 panel before it) with the layout; older payloads are discarded,
+ * so those projects start from the defaults. A removed project's entry is
+ * dropped.
  */
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
@@ -19,43 +21,59 @@ import {
   closeRightPanel,
   decodePersistedRightPanel,
   forgetRightPanelProject,
-  openRightPanel,
+  openRightPanelBottomTab,
   projectRightPanel,
+  selectRightPanelBottomTab,
+  selectRightPanelFileTab,
+  setRightPanelBottomHeight,
   toggleRightPanel,
+  toggleRightPanelBottomCollapsed,
   type ProjectRightPanel,
+  type RightPanelBottomTab,
   type RightPanelByProject,
-  type RightPanelKind
+  type RightPanelFileTab
 } from './rightPanelStore.logic'
 
 export {
-  DEFAULT_RIGHT_PANEL_KIND,
-  RIGHT_PANEL_KINDS,
+  RIGHT_PANEL_BOTTOM_TABS,
+  RIGHT_PANEL_FILE_TABS,
   type ProjectRightPanel,
-  type RightPanelKind
+  type RightPanelBottomTab,
+  type RightPanelFileTab
 } from './rightPanelStore.logic'
 
-export const RIGHT_PANEL_STORAGE_KEY = 'dbrowser:right-panel-state:v2'
-const RIGHT_PANEL_STORAGE_VERSION = 2
-/** Where the global v1 panel was kept; removed on load. */
-export const LEGACY_RIGHT_PANEL_STORAGE_KEY = 'dbrowser:right-panel-state:v1'
+export const RIGHT_PANEL_STORAGE_KEY = 'dbrowser:right-panel-state:v3'
+const RIGHT_PANEL_STORAGE_VERSION = 3
+/** Where the older panels were kept (the global v1, then one active tab per project); removed on load. */
+export const LEGACY_RIGHT_PANEL_STORAGE_KEYS = [
+  'dbrowser:right-panel-state:v1',
+  'dbrowser:right-panel-state:v2'
+] as const
 
 export interface RightPanelState {
   readonly byProjectId: RightPanelByProject
 }
 
 interface RightPanelStoreState extends RightPanelState {
-  open: (projectId: string, kind: RightPanelKind) => void
-  close: (projectId: string) => void
-  /** Shows the project's panel on its last tab, or hides it. */
+  /** Shows the project's panel on its last layout, or hides it. */
   toggle: (projectId: string) => void
+  close: (projectId: string) => void
+  /** Shows the project's panel on a bottom tab, expanding the bottom panel. */
+  openBottomTab: (projectId: string, tab: RightPanelBottomTab) => void
+  selectFileTab: (projectId: string, tab: RightPanelFileTab) => void
+  selectBottomTab: (projectId: string, tab: RightPanelBottomTab) => void
+  setBottomHeight: (projectId: string, height: number) => void
+  toggleBottomCollapsed: (projectId: string) => void
   /** Drops a removed project's panel. */
   forgetProject: (projectId: string) => void
 }
 
-try {
-  globalThis.localStorage?.removeItem(LEGACY_RIGHT_PANEL_STORAGE_KEY)
-} catch {
-  // Storage may be unavailable (private mode); the stale entry is harmless.
+for (const key of LEGACY_RIGHT_PANEL_STORAGE_KEYS) {
+  try {
+    globalThis.localStorage?.removeItem(key)
+  } catch {
+    // Storage may be unavailable (private mode); the stale entry is harmless.
+  }
 }
 
 export const useRightPanelStore = create<RightPanelStoreState>()(
@@ -66,9 +84,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       }
       return {
         byProjectId: {},
-        open: (projectId, kind) => update(openRightPanel(get().byProjectId, projectId, kind)),
-        close: (projectId) => update(closeRightPanel(get().byProjectId, projectId)),
         toggle: (projectId) => update(toggleRightPanel(get().byProjectId, projectId)),
+        close: (projectId) => update(closeRightPanel(get().byProjectId, projectId)),
+        openBottomTab: (projectId, tab) =>
+          update(openRightPanelBottomTab(get().byProjectId, projectId, tab)),
+        selectFileTab: (projectId, tab) =>
+          update(selectRightPanelFileTab(get().byProjectId, projectId, tab)),
+        selectBottomTab: (projectId, tab) =>
+          update(selectRightPanelBottomTab(get().byProjectId, projectId, tab)),
+        setBottomHeight: (projectId, height) =>
+          update(setRightPanelBottomHeight(get().byProjectId, projectId, height)),
+        toggleBottomCollapsed: (projectId) =>
+          update(toggleRightPanelBottomCollapsed(get().byProjectId, projectId)),
         forgetProject: (projectId) => update(forgetRightPanelProject(get().byProjectId, projectId))
       }
     },

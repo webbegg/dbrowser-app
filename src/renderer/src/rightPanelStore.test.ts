@@ -1,14 +1,14 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 // @vitest-environment jsdom
 // Ported from the upstream right-panel store tests. Upstream scopes the panel
-// per thread and tracks many surfaces; dbrowser scopes it per project with
-// one tab per kind, so the surface ordering tests are dropped.
+// per thread and tracks many surfaces; dbrowser scopes a fixed layout per
+// project, so the surface ordering tests are dropped.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Project } from '@shared/contracts'
 import { useProjectsStore } from './projectsStore'
 import {
-  LEGACY_RIGHT_PANEL_STORAGE_KEY,
+  LEGACY_RIGHT_PANEL_STORAGE_KEYS,
   RIGHT_PANEL_STORAGE_KEY,
   selectProjectRightPanel,
   useRightPanelStore
@@ -23,6 +23,14 @@ function project(id: string): Project {
   return { id } as Project
 }
 
+const DEFAULT_LAYOUT = {
+  isOpen: false,
+  fileTab: 'changes',
+  bottomTab: 'run',
+  bottomHeight: 280,
+  bottomCollapsed: false
+}
+
 describe('rightPanelStore', () => {
   it('remembers each project apart', () => {
     useRightPanelStore.getState().toggle('project-1')
@@ -33,12 +41,12 @@ describe('rightPanelStore', () => {
     expect(selectProjectRightPanel(state, 'project-2').isOpen).toBe(true)
   })
 
-  it('close hides the panel', () => {
-    useRightPanelStore.getState().toggle('project-1')
+  it('close hides the panel and keeps its layout', () => {
+    useRightPanelStore.getState().openBottomTab('project-1', 'console')
     useRightPanelStore.getState().close('project-1')
     expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
-      isOpen: false,
-      activeKind: 'devServer'
+      ...DEFAULT_LAYOUT,
+      bottomTab: 'console'
     })
   })
 
@@ -48,13 +56,28 @@ describe('rightPanelStore', () => {
     expect(useRightPanelStore.getState()).toBe(before)
   })
 
-  it('persists each project under a new dbrowser storage key', () => {
-    useRightPanelStore.getState().toggle('project-1')
-    expect(RIGHT_PANEL_STORAGE_KEY).toBe('dbrowser:right-panel-state:v2')
+  it('persists each project layout under a new storage key', () => {
+    const store = useRightPanelStore.getState()
+    store.toggle('project-1')
+    store.selectFileTab('project-1', 'checks')
+    store.selectBottomTab('project-1', 'network')
+    store.setBottomHeight('project-1', 320)
+    store.toggleBottomCollapsed('project-1')
+    expect(RIGHT_PANEL_STORAGE_KEY).toBe('dbrowser:right-panel-state:v3')
     const stored = JSON.parse(window.localStorage.getItem(RIGHT_PANEL_STORAGE_KEY) ?? 'null')
     expect(stored).toEqual({
-      state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'devServer' } } },
-      version: 2
+      state: {
+        byProjectId: {
+          'project-1': {
+            isOpen: true,
+            fileTab: 'checks',
+            bottomTab: 'network',
+            bottomHeight: 320,
+            bottomCollapsed: true
+          }
+        }
+      },
+      version: 3
     })
   })
 
@@ -74,42 +97,50 @@ describe('rightPanelStore rehydration', () => {
     return import('./rightPanelStore')
   }
 
-  it('reads back the decoded per-project state, a stored Environment tab as the default tab', async () => {
+  it('reads back each project layout', async () => {
+    const stored = {
+      isOpen: true,
+      fileTab: 'review',
+      bottomTab: 'console',
+      bottomHeight: 240,
+      bottomCollapsed: true
+    }
     window.localStorage.setItem(
       RIGHT_PANEL_STORAGE_KEY,
+      JSON.stringify({ state: { byProjectId: { 'project-1': stored } }, version: 3 })
+    )
+    const fresh = await loadFreshStore()
+    expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({ 'project-1': stored })
+  })
+
+  it('discards the payloads of the older panels and their storage entries', async () => {
+    const [v1Key, v2Key] = LEGACY_RIGHT_PANEL_STORAGE_KEYS
+    window.localStorage.setItem(
+      v1Key,
+      JSON.stringify({ state: { isOpen: true, activeKind: 'preview' }, version: 1 })
+    )
+    window.localStorage.setItem(
+      v2Key,
       JSON.stringify({
-        state: {
-          byProjectId: {
-            'project-1': { isOpen: true, activeKind: 'environment', stale: 1 },
-            'project-2': { isOpen: true, activeKind: 'terminal' }
-          }
-        },
+        state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'console' } } },
         version: 2
       })
     )
     const fresh = await loadFreshStore()
-    expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({
-      'project-1': { isOpen: true, activeKind: 'devServer' },
-      'project-2': { isOpen: true, activeKind: 'devServer' }
-    })
-  })
-
-  it('discards the global v1 payload and its storage entry', async () => {
-    window.localStorage.setItem(
-      LEGACY_RIGHT_PANEL_STORAGE_KEY,
-      JSON.stringify({ state: { isOpen: true, activeKind: 'preview' }, version: 1 })
-    )
-    const fresh = await loadFreshStore()
     expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({})
-    expect(window.localStorage.getItem(LEGACY_RIGHT_PANEL_STORAGE_KEY)).toBeNull()
+    expect(fresh.selectProjectRightPanel(fresh.useRightPanelStore.getState(), 'project-1')).toEqual(
+      DEFAULT_LAYOUT
+    )
+    expect(window.localStorage.getItem(v1Key)).toBeNull()
+    expect(window.localStorage.getItem(v2Key)).toBeNull()
   })
 
-  it('discards a payload stored by an older version under the new key', async () => {
+  it('reads an old-shaped entry under the new key as the defaults', async () => {
     window.localStorage.setItem(
       RIGHT_PANEL_STORAGE_KEY,
       JSON.stringify({
-        state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'environment' } } },
-        version: 1
+        state: { byProjectId: { 'project-1': { isOpen: true, activeKind: 'devServer' } } },
+        version: 2
       })
     )
     const fresh = await loadFreshStore()

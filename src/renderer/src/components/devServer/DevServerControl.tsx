@@ -58,7 +58,7 @@ export function DevServerControl({
   const stopDevServer = useDevServerStore((state) => state.stopDevServer)
   const restartDevServer = useDevServerStore((state) => state.restartDevServer)
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
-  const openRightPanel = useRightPanelStore((state) => state.open)
+  const openRightPanel = useRightPanelStore((state) => state.openBottomTab)
   const { run, dialog } = useDevServerRun(projectId, projectTitle)
   const { state, loadError } = entry
   const control = devServerControl(entry)
@@ -111,7 +111,7 @@ export function DevServerControl({
                 size="icon-xs"
                 variant="ghost"
                 aria-label="Show dev server output"
-                onClick={() => openRightPanel(projectId, 'devServer')}
+                onClick={() => openRightPanel(projectId, 'run')}
               />
             }
           >

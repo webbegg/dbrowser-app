@@ -47,7 +47,7 @@ export function BrowserEmptyState({
 }): React.JSX.Element {
   const entry = useDevServerStore((state) => state.projects[projectId]) ?? EMPTY_DEV_SERVER
   const loadDevServer = useDevServerStore((state) => state.loadDevServer)
-  const openRightPanel = useRightPanelStore((state) => state.open)
+  const openRightPanel = useRightPanelStore((state) => state.openBottomTab)
   const { run, dialog } = useDevServerRun(projectId, projectTitle)
   const localServers = useProjectLocalServers(projectId, true)
   const { state, info, loadError } = entry
@@ -69,7 +69,7 @@ export function BrowserEmptyState({
     title = state.status === 'installing' ? 'Installing dependencies' : 'Starting the dev server'
     description = 'The app opens here once the dev server answers.'
     content = (
-      <Button size="sm" variant="outline" onClick={() => openRightPanel(projectId, 'devServer')}>
+      <Button size="sm" variant="outline" onClick={() => openRightPanel(projectId, 'run')}>
         <SquareTerminalIcon />
         Show output
       </Button>

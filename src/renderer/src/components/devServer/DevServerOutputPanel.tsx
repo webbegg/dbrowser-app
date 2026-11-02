@@ -1,8 +1,9 @@
 /**
- * The right panel's Dev server tab: the dev server's status above a terminal
- * view attached to its command session, so keystrokes such as Ctrl+C reach
- * it. The view has no restart or close: the dev server control on the page
- * starts and stops it. Before the first run there is no session to show.
+ * The dev server's output, shown on the right panel's Run tab: its status
+ * above a terminal view attached to its command session, so keystrokes such
+ * as Ctrl+C reach it. The view has no restart or close: the dev server
+ * controls (the page's and the Run tab's play button) start and stop it.
+ * Before the first run there is no session to show.
  *
  * The bottom drawer holds only the user's own terminals.
  */
