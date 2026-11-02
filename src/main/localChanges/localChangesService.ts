@@ -43,7 +43,11 @@ import type {
   LocalChangesInput,
   LocalChangesResponse,
   LocalGitStatus,
-  LocalGitStatusResponse
+  LocalGitStatusResponse,
+  LocalFilePatch,
+  LocalFilePatchError,
+  LocalFilePatchInput,
+  LocalFilePatchResponse
 } from '@shared/contracts/localChanges'
 import {
   CommandTimeoutError,
@@ -58,11 +62,19 @@ import { readProjectFile } from './projectFileReader'
 const GIT_TIMEOUT_MS = 15_000
 /** Listings of a large change can pass the runner's default cap; records past this are dropped. */
 const LISTING_MAX_OUTPUT_CHARS = 32 * 1024 * 1024
+/** One file's patch past this is not shown; the answer says it is too large. */
+const PATCH_MAX_OUTPUT_CHARS = 2 * 1024 * 1024
+/** Git's notice for a binary file in a patch, in place of hunks. */
+const BINARY_PATCH_LINE = /^(?:Binary files .* differ|GIT binary patch)$/m
+/** Plain listings and patches: no external diff driver, colors or text conversion. */
+const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-color', '--no-textconv'] as const
 
 export interface LocalChangesService {
   changes(input: LocalChangesInput): Promise<LocalChangesResponse>
   /** Uncommitted files in the project's folder and unpushed commits on its branch. */
   status(input: LocalChangesInput): Promise<LocalGitStatusResponse>
+  /** One changed file's patch against the same base; only for a path the listing names. */
+  filePatch(input: LocalFilePatchInput): Promise<LocalFilePatchResponse>
   /** The project's files: tracked plus untracked, not ignored, sorted. */
   files(input: ProjectFilesInput): Promise<ProjectFilesResponse>
   /** One file's contents, read only; a path leading outside the project is refused. */
@@ -81,13 +93,19 @@ export interface LocalChangesServiceOptions {
 
 /** A failure that ends a read with a typed error. */
 class LocalChangesFailure extends Error {
-  constructor(readonly error: LocalChangesError) {
+  constructor(readonly error: LocalFilePatchError) {
     super(error.message)
   }
 }
 
-function fail(kind: LocalChangesError['kind'], message: string): never {
+function fail(kind: LocalFilePatchError['kind'], message: string): never {
   throw new LocalChangesFailure({ kind, message })
+}
+
+/** A thrown failure as a typed error: its own when typed, else `failed`. */
+function failureOf(cause: unknown, fallback: string): LocalFilePatchError {
+  if (cause instanceof LocalChangesFailure) return cause.error
+  return { kind: 'failed', message: cause instanceof Error ? cause.message : fallback }
 }
 
 type Git = (
@@ -198,15 +216,7 @@ export function createLocalChangesService(
 
   /** Tracked changes from the base to the working tree, then untracked files as added. */
   const listChanges = async (repo: Repository, base: DiffBase): Promise<LocalChangedFile[]> => {
-    const diffArgs = [
-      'diff',
-      '--no-ext-diff',
-      '--no-color',
-      '--no-textconv',
-      '-M',
-      '--relative',
-      '-z'
-    ]
+    const diffArgs = [...DIFF_ARGS, '-M', '--relative', '-z']
     const [nameStatus, numstat, untracked] = await Promise.all([
       repo.git([...diffArgs, '--name-status', base.mergeBase, '--'], {
         maxOutputChars: LISTING_MAX_OUTPUT_CHARS
@@ -298,6 +308,79 @@ export function createLocalChangesService(
     }
   }
 
+  /**
+   * How the listing shows `path`: a tracked change from the base, else an
+   * untracked file (added). A path the listing does not name is refused, so
+   * only the project's own changed files are ever read.
+   */
+  const findChange = async (
+    repo: Repository,
+    base: DiffBase,
+    path: string
+  ): Promise<{
+    status: LocalFilePatch['status']
+    previousPath: string | null
+    untracked: boolean
+  }> => {
+    const [nameStatus, untracked] = await Promise.all([
+      repo.git([...DIFF_ARGS, '-M', '--relative', '-z', '--name-status', base.mergeBase, '--'], {
+        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
+      }),
+      repo.git(['ls-files', '--others', '--exclude-standard', '-z'], {
+        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
+      })
+    ])
+    for (const output of [nameStatus, untracked]) {
+      if (output.code !== 0)
+        fail('failed', output.stderr.trim() || 'Git could not list the changes.')
+    }
+    const tracked = parseNameStatus(nameStatus.stdout).find((entry) => entry.path === path)
+    if (tracked) return { ...tracked, untracked: false }
+    if (untracked.stdout.split('\0').includes(path)) {
+      return { status: 'added', previousPath: null, untracked: true }
+    }
+    fail('not_changed', 'The file has no changes any more.')
+  }
+
+  const readFilePatch = async (
+    repo: Repository,
+    base: DiffBase,
+    path: string
+  ): Promise<LocalFilePatch> => {
+    const change = await findChange(repo, base, path)
+    // An untracked file is compared with nothing; a tracked one with the
+    // base, naming both paths of a rename so git pairs them. Pathspecs are
+    // literal, so a name with `*` or `:` means only itself.
+    const output = change.untracked
+      ? await repo.git([...DIFF_ARGS, '--no-index', '--', '/dev/null', path], {
+          maxOutputChars: PATCH_MAX_OUTPUT_CHARS
+        })
+      : await repo.git(
+          [
+            '--literal-pathspecs',
+            ...DIFF_ARGS,
+            '-M',
+            '--relative',
+            base.mergeBase,
+            '--',
+            ...(change.previousPath === null ? [] : [change.previousPath]),
+            path
+          ],
+          { maxOutputChars: PATCH_MAX_OUTPUT_CHARS }
+        )
+    // `--no-index` exits 1 when the files differ, which they always do here.
+    const succeeded = output.code === 0 || (change.untracked && output.code === 1)
+    if (!succeeded) fail('failed', output.stderr.trim() || 'Git could not read the file’s changes.')
+    const file = { path, previousPath: change.previousPath, status: change.status }
+    if (output.stdout.length >= PATCH_MAX_OUTPUT_CHARS) {
+      return { ...file, patch: null, binary: false, tooLarge: true }
+    }
+    if (BINARY_PATCH_LINE.test(output.stdout)) {
+      return { ...file, patch: null, binary: true, tooLarge: false }
+    }
+    return { ...file, patch: output.stdout, binary: false, tooLarge: false }
+  }
+
   /** Tracked files still on disk plus untracked ones git does not ignore, once each. */
   const listFiles = async (repo: Repository): Promise<{ files: string[]; truncated: boolean }> => {
     const listing = { maxOutputChars: LISTING_MAX_OUTPUT_CHARS }
@@ -326,11 +409,9 @@ export function createLocalChangesService(
     try {
       return { ok: true, ...(await run()), fetchedAt: now().toISOString() }
     } catch (cause) {
-      if (cause instanceof LocalChangesFailure) return { ok: false, error: cause.error }
-      return {
-        ok: false,
-        error: { kind: 'failed', message: cause instanceof Error ? cause.message : fallback }
-      }
+      const { kind, message } = failureOf(cause, fallback)
+      // Only a single file's patch can find its file unchanged.
+      return { ok: false, error: { kind: kind === 'not_changed' ? 'failed' : kind, message } }
     }
   }
 
@@ -366,6 +447,16 @@ export function createLocalChangesService(
             message: cause instanceof Error ? cause.message : 'Could not read the file.'
           }
         }
+      }
+    },
+    filePatch: async (input) => {
+      try {
+        const repo = await openRepository(input.projectId)
+        const base = await resolveBase(repo)
+        const file = await readFilePatch(repo, base, input.path)
+        return { ok: true, ...file, fetchedAt: now().toISOString() }
+      } catch (cause) {
+        return { ok: false, error: failureOf(cause, 'Could not read the file’s changes.') }
       }
     }
   }

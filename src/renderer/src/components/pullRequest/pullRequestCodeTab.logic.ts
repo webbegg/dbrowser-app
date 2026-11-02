@@ -95,7 +95,12 @@ function noticeWithoutPatch(file: PullRequestDiffFile): CodeTabFileNotice {
   return file.status === 'changed' ? 'mode_changed' : 'no_line_changes'
 }
 
-function toCodeTabFile(file: PullRequestDiffFile, id: string, scope: string): CodeTabFile {
+/**
+ * One file as a viewer item: its patch parsed, or a header with the notice
+ * that says why it has no lines. The right panel's local changes reuse it
+ * for a single file, so both render the same way.
+ */
+export function toCodeTabFile(file: PullRequestDiffFile, id: string, scope: string): CodeTabFile {
   const base = {
     id,
     path: file.path,

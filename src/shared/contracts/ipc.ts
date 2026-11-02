@@ -18,7 +18,9 @@ import type { CurrentPullRequestInput, CurrentPullRequestResponse } from './curr
 import type {
   LocalChangesInput,
   LocalChangesResponse,
-  LocalGitStatusResponse
+  LocalGitStatusResponse,
+  LocalFilePatchInput,
+  LocalFilePatchResponse
 } from './localChanges'
 import type {
   ProjectFileInput,
@@ -172,6 +174,7 @@ export const IPC_CHANNELS = {
   getLocalChanges: 'desktop:get-local-changes',
   // The right panel's Checks tab: uncommitted files and unpushed commits.
   getLocalGitStatus: 'desktop:get-local-git-status',
+  getLocalFilePatch: 'desktop:get-local-file-patch',
   // The right panel's All files tab (`projectFiles.ts`).
   listProjectFiles: 'desktop:list-project-files',
   readProjectFile: 'desktop:read-project-file',
@@ -481,6 +484,12 @@ export interface DesktopBridge {
    * outside the project's folder (`..`, absolute, or through a symbolic link).
    */
   readProjectFile: (input: ProjectFileInput) => Promise<ProjectFileResponse>
+  /**
+   * One changed file's unified diff against the same base, in the pull
+   * request diff's patch shape, read when the panel opens the file. Main
+   * answers only for a path its own listing names.
+   */
+  getLocalFilePatch: (input: LocalFilePatchInput) => Promise<LocalFilePatchResponse>
   /**
    * The project's `.env*` files (root folder only, with whether git ignores
    * them), its app overrides, and its secrets' keys (never their values).

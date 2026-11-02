@@ -29,7 +29,11 @@ import {
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { CurrentPullRequestResponse } from '@shared/contracts/currentPullRequest'
-import type { LocalChangesResponse, LocalGitStatusResponse } from '@shared/contracts/localChanges'
+import type {
+  LocalChangesResponse,
+  LocalFilePatchResponse,
+  LocalGitStatusResponse
+} from '@shared/contracts/localChanges'
 import type { ProjectFileResponse, ProjectFilesResponse } from '@shared/contracts/projectFiles'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
@@ -83,6 +87,17 @@ const LOCAL_GIT_STATUS: LocalGitStatusResponse = {
   upstream: 'origin/feature',
   uncommittedFiles: 2,
   unpushedCommits: 1,
+  fetchedAt: NOW.toISOString()
+}
+
+const LOCAL_FILE_PATCH: LocalFilePatchResponse = {
+  ok: true,
+  path: 'src/app.ts',
+  previousPath: null,
+  status: 'modified',
+  patch: 'diff --git a/src/app.ts b/src/app.ts\n',
+  binary: false,
+  tooLarge: false,
   fetchedAt: NOW.toISOString()
 }
 
@@ -354,7 +369,8 @@ beforeEach(() => {
   }
   localChanges = {
     changes: vi.fn(async () => LOCAL_CHANGES),
-    status: vi.fn(async () => LOCAL_GIT_STATUS)
+    status: vi.fn(async () => LOCAL_GIT_STATUS),
+    filePatch: vi.fn(async () => LOCAL_FILE_PATCH)
   }
   projectFiles = {
     files: vi.fn(async () => PROJECT_FILES),
@@ -1131,6 +1147,26 @@ describe('registerIpcHandlers', () => {
       'Invalid local git status input'
     )
     expect(localChanges.status).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads one changed file’s patch for a decoded project id and path only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getLocalFilePatch, {
+        projectId: PROJECT.id,
+        path: 'src/app.ts',
+        workspaceRoot: '/'
+      })
+    ).resolves.toEqual(LOCAL_FILE_PATCH)
+    expect(localChanges.filePatch).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      path: 'src/app.ts'
+    })
+    for (const input of [{ projectId: PROJECT.id }, { projectId: PROJECT.id, path: '' }]) {
+      await expect(invoke(IPC_CHANNELS.getLocalFilePatch, input)).rejects.toThrow(
+        'Invalid local file patch input'
+      )
+    }
+    expect(localChanges.filePatch).toHaveBeenCalledTimes(1)
   })
 
   it('lists project files for a decoded project id only', async () => {

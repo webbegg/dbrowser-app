@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
   decodeLocalChangesInput,
+  decodeLocalFilePatchInput,
   decodeMcpAgentActionInput,
   decodePreviewConsoleReadInput,
   decodePreviewNavigateInput,
@@ -41,6 +42,7 @@ import {
   type DevServerSnapshot,
   type LocalChangesResponse,
   type LocalGitStatusResponse,
+  type LocalFilePatchResponse,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
@@ -153,7 +155,7 @@ export interface IpcHandlerDependencies {
   readonly openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
   /** Git reads of a project's folder for the right panel (Changes, Checks); main resolves the folder. */
-  readonly localChanges: Pick<LocalChangesService, 'changes' | 'status'>
+  readonly localChanges: Pick<LocalChangesService, 'changes' | 'filePatch' | 'status'>
   /** The All files tab's list and read-only file contents, confined to the project's folder. */
   readonly projectFiles: Pick<LocalChangesService, 'files' | 'readFile'>
   readonly preview: Pick<
@@ -685,6 +687,13 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     (_event, input: unknown): Promise<LocalGitStatusResponse> =>
       deps.localChanges.status(
         requireInput(input, decodeLocalChangesInput, 'local git status input')
+      )
+  )
+  ipc.handle(
+    IPC_CHANNELS.getLocalFilePatch,
+    (_event, input: unknown): Promise<LocalFilePatchResponse> =>
+      deps.localChanges.filePatch(
+        requireInput(input, decodeLocalFilePatchInput, 'local file patch input')
       )
   )
   ipc.handle(

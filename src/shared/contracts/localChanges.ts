@@ -101,3 +101,58 @@ export function decodeLocalChangesInput(value: unknown): LocalChangesInput | nul
   }
   return { projectId }
 }
+
+/**
+ * One changed file's patch, read on demand when the panel opens the file.
+ * `path` is a path the Changes list named; main answers only for a path in
+ * its own current listing, so the renderer cannot ask for any other file.
+ */
+export interface LocalFilePatchInput {
+  readonly projectId: string
+  readonly path: string
+}
+
+export const MAX_LOCAL_FILE_PATH_LENGTH = 4096
+
+export type LocalFilePatchErrorKind = LocalChangesErrorKind | 'not_changed'
+
+export interface LocalFilePatchError {
+  readonly kind: LocalFilePatchErrorKind
+  readonly message: string
+}
+
+export interface LocalFilePatch {
+  readonly path: string
+  readonly previousPath: string | null
+  readonly status: LocalChangeStatus
+  /**
+   * The file's own section of a git unified diff (the `diff --git` header and
+   * its hunks), the same shape as a pull request diff file's `patch`, so the
+   * same parser and code view render it. `null` for a binary file or one too
+   * large to show.
+   */
+  readonly patch: string | null
+  readonly binary: boolean
+  /** The patch passed the size the panel shows. */
+  readonly tooLarge: boolean
+}
+
+export type LocalFilePatchResponse =
+  | ({ readonly ok: true; readonly fetchedAt: string } & LocalFilePatch)
+  | { readonly ok: false; readonly error: LocalFilePatchError }
+
+/** The renderer's input: a project id and one relative path; anything else is dropped. */
+export function decodeLocalFilePatchInput(value: unknown): LocalFilePatchInput | null {
+  const project = decodeLocalChangesInput(value)
+  if (project === null || !isRecord(value)) return null
+  const { path } = value
+  if (
+    typeof path !== 'string' ||
+    path.length === 0 ||
+    path.length > MAX_LOCAL_FILE_PATH_LENGTH ||
+    path.includes('\0')
+  ) {
+    return null
+  }
+  return { projectId: project.projectId, path }
+}
