@@ -71,6 +71,10 @@ import {
   type WorkspaceSwitchPreview,
   type WorkspaceSwitchResult
 } from '@shared/contracts'
+import {
+  decodeCurrentPullRequestInput,
+  type CurrentPullRequestResponse
+} from '@shared/contracts/currentPullRequest'
 import type { ServerProvider } from '@shared/contracts/provider'
 import {
   decodePullRequestReplyToReviewThreadInput,
@@ -95,6 +99,7 @@ import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
 import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
+import type { CurrentPullRequestService } from '../sourceControl/currentPullRequestService'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
@@ -138,6 +143,8 @@ export interface IpcHandlerDependencies {
     | 'setReviewThreadResolved'
     | 'submitReview'
   >
+  /** The right panel header's lookup: the project's current branch and its pull request. */
+  readonly currentPullRequest: Pick<CurrentPullRequestService, 'current'>
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
@@ -570,6 +577,15 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     IPC_CHANNELS.submitPullRequestReview,
     (_event, input: unknown): Promise<PullRequestSubmitReviewResponse> =>
       deps.pullRequests.submitReview(decodePullRequestSubmitReviewInput(input))
+  )
+
+  // The renderer names a project; main reads its branch with git and asks GitHub.
+  ipc.handle(
+    IPC_CHANNELS.getCurrentPullRequest,
+    (_event, input: unknown): Promise<CurrentPullRequestResponse> =>
+      deps.currentPullRequest.current(
+        requireInput(input, decodeCurrentPullRequestInput, 'current pull request input')
+      )
   )
 
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {

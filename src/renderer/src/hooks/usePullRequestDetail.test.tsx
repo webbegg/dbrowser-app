@@ -31,6 +31,7 @@ function detail(ref: PullRequestDetailRef, title = `PR ${ref.number}`): PullRequ
     state: 'open',
     isDraft: false,
     mergeability: 'mergeable',
+    mergeStateStatus: 'clean',
     reviewDecision: null,
     author: null,
     headBranch: 'feature',

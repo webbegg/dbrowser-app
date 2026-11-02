@@ -126,6 +126,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.setPullRequestFilesViewed, input),
   getPullRequestReviewThreads: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.getPullRequestReviewThreads, input),
+  getCurrentPullRequest: (input) => ipcRenderer.invoke(IPC_CHANNELS.getCurrentPullRequest, input),
   replyToPullRequestReviewThread: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.replyToPullRequestReviewThread, input),
   setPullRequestReviewThreadResolved: (input) =>

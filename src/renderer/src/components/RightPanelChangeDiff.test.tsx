@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Opening one changed file's diff from the right panel's Changes tab,
-// rendered whole with a fake desktop bridge that answers `getLocalChanges`
-// and `getLocalFilePatch`. The diff code view is replaced by a stand-in
+// rendered whole with a fake desktop bridge that answers `getLocalChanges`,
+// `getLocalFilePatch` and (with no pull request) `getCurrentPullRequest`. The diff code view is replaced by a stand-in
 // that shows the parsed file it was given: its names, change type, and the
 // old and new sides' lines.
 import { act } from 'react'
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CodeViewItem } from '@pierre/diffs'
 
 import type { Project } from '@shared/contracts'
+import type { CurrentPullRequestResponse } from '@shared/contracts/currentPullRequest'
 import type {
   LocalChangedFile,
   LocalChangesResponse,
@@ -177,6 +178,14 @@ function okPatch(path: string): LocalFilePatchResponse {
   return { ok: true, ...file, fetchedAt: '2026-11-02T00:00:00.000Z' }
 }
 
+const NO_PULL_REQUEST: CurrentPullRequestResponse = {
+  ok: true,
+  branch: 'feature',
+  repository: 'acme/app',
+  pullRequest: null,
+  fetchedAt: '2026-11-02T00:00:00.000Z'
+}
+
 let root: Root
 let container: HTMLDivElement
 let getLocalFilePatch: ReturnType<
@@ -188,7 +197,11 @@ beforeEach(() => {
   window.localStorage.clear()
   getLocalFilePatch = vi.fn(async ({ path }: LocalFilePatchInput) => okPatch(path))
   Object.assign(window, {
-    desktopBridge: { getLocalChanges: vi.fn(async () => okChanges(FILES)), getLocalFilePatch }
+    desktopBridge: {
+      getLocalChanges: vi.fn(async () => okChanges(FILES)),
+      getLocalFilePatch,
+      getCurrentPullRequest: vi.fn(async () => NO_PULL_REQUEST)
+    }
   })
   useProjectsStore.setState({ projects: [{ id: 'project-1', title: 'Project 1' } as Project] })
   useActiveWorkspaceStore.setState({ activeProjectId: 'project-1', loaded: true })

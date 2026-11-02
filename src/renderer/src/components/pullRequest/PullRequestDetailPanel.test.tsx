@@ -48,6 +48,7 @@ function detail(patch: Partial<PullRequestDetail> = {}): PullRequestDetail {
     state: 'open',
     isDraft: false,
     mergeability: 'conflicting',
+    mergeStateStatus: 'dirty',
     reviewDecision: 'changes-requested',
     author: { login: 'octocat', name: 'Octo Cat', avatarUrl: null },
     headBranch: 'feat/detail',

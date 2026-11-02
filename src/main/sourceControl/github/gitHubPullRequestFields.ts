@@ -11,6 +11,7 @@ import type {
   PullRequestChecksState,
   PullRequestLabel,
   PullRequestMergeability,
+  PullRequestMergeStateStatus,
   PullRequestReviewDecision,
   PullRequestState
 } from '@shared/contracts/pullRequest'
@@ -56,6 +57,23 @@ export function toMergeability(value: unknown): PullRequestMergeability {
     default:
       return 'unknown'
   }
+}
+
+const MERGE_STATE_STATUSES: ReadonlyArray<PullRequestMergeStateStatus> = [
+  'clean',
+  'unstable',
+  'has_hooks',
+  'blocked',
+  'behind',
+  'dirty',
+  'draft',
+  'unknown'
+]
+
+/** GitHub's `mergeStateStatus`, lowercased; anything it adds later reads as `unknown`. */
+export function toMergeStateStatus(value: unknown): PullRequestMergeStateStatus {
+  const status = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return MERGE_STATE_STATUSES.find((known) => known === status) ?? 'unknown'
 }
 
 export function toReviewDecision(value: unknown): PullRequestReviewDecision | null {

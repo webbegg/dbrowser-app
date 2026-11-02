@@ -41,6 +41,8 @@ export const PULL_REQUEST_SEARCH_MAX_ROWS = 100
 
 /** What a repository selector may hold before it goes into a search as itself. */
 const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+/** A branch name that goes into `head:` as itself; any other is quoted. */
+const PLAIN_BRANCH = /^[A-Za-z0-9._/-]+$/
 
 /** The reader's words as one quoted phrase, so they cannot add a qualifier of their own. */
 export function searchPhrase(query: string): string {
@@ -99,6 +101,8 @@ export function buildPullRequestSearchQuery(input: {
   readonly viewer: string
   readonly query?: string | undefined
   readonly filters?: PullRequestListFilters | undefined
+  /** Only pull requests whose head is this branch (in any repository: forks share names). */
+  readonly head?: string | undefined
 }): string | null {
   if (input.repositories.length === 0) return null
   const repositories = input.repositories.map((repository) => repository.trim())
@@ -112,6 +116,9 @@ export function buildPullRequestSearchQuery(input: {
     ...(input.state === 'merged' ? ['is:merged'] : []),
     ...(input.involvement === 'authored' ? [`author:${input.viewer}`] : []),
     ...(input.involvement === 'reviewing' ? [`review-requested:${input.viewer}`] : []),
+    ...(input.head === undefined
+      ? []
+      : [`head:${PLAIN_BRANCH.test(input.head) ? input.head : qualifierValue(input.head)}`]),
     ...(query.length === 0 ? [] : [searchPhrase(query)]),
     ...filterQualifiers(input.filters, input.viewer),
     'sort:updated-desc',
@@ -143,6 +150,8 @@ export function pullRequestSearchGraphQlQuery(rows: number): string {
         url
         author { __typename login avatarUrl ... on User { name } }
         headRefName
+        headRefOid
+        headRepository { nameWithOwner }
         baseRefName
         state
         isDraft
@@ -173,6 +182,10 @@ export interface GitHubPullRequestSearchItem {
   readonly url: string
   readonly author: PullRequestActor | null
   readonly headBranch: string
+  /** `owner/name` the head branch lives in (a fork's for a fork); null when GitHub lost it. */
+  readonly headRepository: string | null
+  /** The head commit, lowercase; null when the answer had none. */
+  readonly headSha: string | null
   readonly baseBranch: string
   readonly state: PullRequestState
   readonly isDraft: boolean
@@ -196,6 +209,13 @@ export interface GitHubPullRequestSearchPage {
   /** Rows the search returned, counted before decoding, so a skipped row cannot hide a page. */
   readonly rawCount: number
   readonly hasNextPage: boolean
+}
+
+const SHA = /^[0-9a-f]{40}$/
+
+function toSha(value: unknown): string | null {
+  const sha = trimmed(value)?.toLowerCase() ?? null
+  return sha !== null && SHA.test(sha) ? sha : null
 }
 
 /** Null for a node that is not a pull request, or one whose fields do not decode. */
@@ -226,6 +246,10 @@ function toItem(node: unknown): GitHubPullRequestSearchItem | null {
     url,
     author: toActor(node.author),
     headBranch: trimmed(node.headRefName) ?? '',
+    headRepository: isRecord(node.headRepository)
+      ? trimmed(node.headRepository.nameWithOwner)
+      : null,
+    headSha: toSha(node.headRefOid),
     baseBranch: trimmed(node.baseRefName) ?? '',
     state: toState(node),
     isDraft: node.isDraft === true,

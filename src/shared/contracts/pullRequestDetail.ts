@@ -9,6 +9,7 @@ import type {
   PullRequestChecksState,
   PullRequestLabel,
   PullRequestMergeability,
+  PullRequestMergeStateStatus,
   PullRequestReviewDecision,
   PullRequestState
 } from './pullRequest'
@@ -74,6 +75,8 @@ export interface PullRequestDetail {
   readonly state: PullRequestState
   readonly isDraft: boolean
   readonly mergeability: PullRequestMergeability
+  /** GitHub's merge state status, which tells the header's merge states apart. */
+  readonly mergeStateStatus: PullRequestMergeStateStatus
   readonly reviewDecision: PullRequestReviewDecision | null
   readonly author: PullRequestActor | null
   readonly headBranch: string

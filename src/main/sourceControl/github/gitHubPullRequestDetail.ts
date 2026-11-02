@@ -25,6 +25,7 @@ import {
   toActor,
   toLabels,
   toMergeability,
+  toMergeStateStatus,
   toReviewDecisionWithReviews,
   toChecksState,
   toState,
@@ -40,7 +41,7 @@ export function pullRequestDetailGraphQlQuery(): string {
   repository(owner: $owner, name: $name) {
     viewerPermission
     pullRequest(number: $number) {
-      id number title url body state isDraft mergeable reviewDecision
+      id number title url body state isDraft mergeable mergeStateStatus reviewDecision
       additions deletions changedFiles createdAt updatedAt mergedAt closedAt
       headRefName baseRefName headRefOid baseRefOid viewerDidAuthor
       author { login avatarUrl ... on User { name } }
@@ -260,6 +261,7 @@ export function decodePullRequestDetail(
     state: toState(node),
     isDraft: node.isDraft === true,
     mergeability: toMergeability(node.mergeable),
+    mergeStateStatus: toMergeStateStatus(node.mergeStateStatus),
     reviewDecision: toReviewDecisionWithReviews(node.reviewDecision, node.latestReviews),
     author: toActor(node.author),
     headBranch: trimmed(node.headRefName) ?? '',
