@@ -22,7 +22,7 @@ afterEach(() => {
 })
 
 describe('RightPanelTabs', () => {
-  it('shows a tab per kind (only Dev server) above the content', () => {
+  it('shows a tab per kind (Dev server, Console, then Network) above the content', () => {
     act(() =>
       root.render(
         <RightPanelTabs activeKind="devServer" onSelectKind={vi.fn()}>
@@ -30,10 +30,9 @@ describe('RightPanelTabs', () => {
         </RightPanelTabs>
       )
     )
-    expect(RIGHT_PANEL_KINDS).toEqual(['devServer'])
+    expect(RIGHT_PANEL_KINDS).toEqual(['devServer', 'console', 'network'])
     const tabs = container.querySelectorAll('[role="tab"]')
-    expect(tabs).toHaveLength(1)
-    expect(tabs[0]?.textContent).toBe('Dev server')
+    expect([...tabs].map((tab) => tab.textContent)).toEqual(['Dev server', 'Console', 'Network'])
     expect(container.querySelector('[data-right-panel-tab-list]')).not.toBeNull()
     expect(container.querySelector('[data-right-panel-surface-content]')?.textContent).toBe(
       'content'

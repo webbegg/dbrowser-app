@@ -1,8 +1,8 @@
 /**
  * A project's embedded browser as its page shows it. The controls (back,
- * forward, reload, URL bar, pick element, dev server control) sit in the
- * page's titlebar,
- * with the loading bar along its bottom edge; the surface fills everything
+ * forward, reload, URL bar, pick element, unseen-error badge, dev server
+ * control) sit in the page's titlebar, with the loading bar along its
+ * bottom edge; the surface fills everything
  * below it. The surface is a `BrowserSurfaceSlot`: the browser host places
  * the project's `<webview>` over it while a page shows, and an overlay
  * replaces it otherwise (empty, unreachable, crashed, unavailable; see
@@ -17,6 +17,7 @@ import { isElectron } from '@renderer/lib/env'
 import { useProjectLocalServers } from '@renderer/localServersStore'
 import { BrowserToolbar } from './BrowserToolbar'
 import { togglePreviewPick, usePreviewPicking } from './previewPick'
+import { UnseenErrorBadge } from './UnseenErrorBadge'
 import {
   BrowserCrashed,
   BrowserEmptyState,
@@ -66,7 +67,12 @@ export function ProjectBrowserControls({
           disabled: !state.attached && !picking,
           onToggle: () => void togglePreviewPick(projectId)
         }}
-        trailing={<DevServerControl projectId={projectId} projectTitle={projectTitle} />}
+        trailing={
+          <>
+            <UnseenErrorBadge projectId={projectId} />
+            <DevServerControl projectId={projectId} projectTitle={projectTitle} />
+          </>
+        }
       />
     </div>
   )

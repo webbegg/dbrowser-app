@@ -3,7 +3,9 @@ import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
   decodeMcpAgentActionInput,
+  decodePreviewConsoleReadInput,
   decodePreviewNavigateInput,
+  decodePreviewNetworkReadInput,
   decodePreviewProjectInput,
   decodePreviewRegisterInput,
   decodeGlobalSecretKeyInput,
@@ -43,6 +45,8 @@ import {
   type McpAgentRegistration,
   type McpServerStatus,
   type PickFolderOptions,
+  type PreviewConsoleRead,
+  type PreviewNetworkRead,
   type PreviewScreenshotCopyResult,
   type PreviewState,
   type Project,
@@ -85,6 +89,8 @@ import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
 import type { ElementPicks } from '../preview/elementPick'
+import type { GuestConsoles } from '../preview/guestConsoles'
+import type { GuestNetwork } from '../preview/guestNetwork'
 import type { LocalServerDiscovery } from '../preview/localServerDiscovery'
 import type { PreviewService } from '../preview/previewService'
 import type { ProjectEnvService } from '../projectEnv/projectEnvService'
@@ -148,6 +154,10 @@ export interface IpcHandlerDependencies {
   readonly copyPreviewScreenshot: (projectId: string) => Promise<PreviewScreenshotCopyResult>
   /** Element pick in a project's page (the browser toolbar's toggle). */
   readonly previewPick: Pick<ElementPicks, 'start' | 'cancel'>
+  /** The console log `preview_console` reads, for the Console tab (read only). */
+  readonly previewConsole: Pick<GuestConsoles, 'read'>
+  /** Each project's network log (the Network tab's snapshot). */
+  readonly previewNetwork: Pick<GuestNetwork, 'read'>
   readonly projectEnv: Pick<
     ProjectEnvService,
     | 'get'
@@ -687,11 +697,39 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     )
   )
 
+  // The Console tab: warnings and errors from the log `preview_console`
+  // reads, after the renderer's cursor, and how many of those (not debug or
+  // info) were dropped. Reading never changes the log.
+  ipc.handle(IPC_CHANNELS.previewConsoleRead, (_event, input: unknown): PreviewConsoleRead => {
+    const { projectId, since } = requireInput(
+      input,
+      decodePreviewConsoleReadInput,
+      'preview console input'
+    )
+    const { entries, cursor, dropped } = deps.previewConsole.read(projectId, {
+      since,
+      level: 'warning',
+      droppedAtLevel: true
+    })
+    return { projectId, entries, cursor, dropped }
+  })
+
   for (const [channel, action] of previewActions) {
     ipc.handle(channel, (_event, input: unknown): Promise<PreviewState> =>
       action(requireInput(input, decodePreviewProjectInput, 'preview input'))
     )
   }
+
+  // The network log: the renderer names a project and a cursor; new and
+  // updated entries are pushed on `previewNetworkEntries` from main's wiring.
+  ipc.handle(IPC_CHANNELS.previewNetworkRead, (_event, input: unknown): PreviewNetworkRead => {
+    const { projectId, since } = requireInput(
+      input,
+      decodePreviewNetworkReadInput,
+      'preview network input'
+    )
+    return { projectId, ...deps.previewNetwork.read(projectId, { since }) }
+  })
 
   // Local servers: a window retains discovery while it offers them. Retains
   // are counted per window (no input is read) and forgotten when the window

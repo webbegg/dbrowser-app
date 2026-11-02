@@ -13,18 +13,56 @@
  * the same guest keep the log, so the errors that led to a reload or a
  * redirect stay readable; readers page with `since` or clear explicitly.
  * Messages logged before the renderer registers its guest are not seen.
+ *
+ * With `push`, the app windows follow the log live (the Console tab): new
+ * entries at or above `push.level` go out in one batch per project per
+ * `push.intervalMs`, so a chatty page cannot flood IPC. Each entry is queued
+ * for the next batch when it is logged, so an agent clearing the log
+ * (`preview_console_clear`) before the batch goes out never keeps it from
+ * the windows; the queue holds at most `capacity` entries and the batch
+ * counts the ones it lost. A batch with `reset` says the log started over (a
+ * replaced or closed guest). Pushes never change what `read` returns to
+ * `preview_console`.
  */
 import type { WebContents } from 'electron'
 
 import {
+  consoleLevelRank,
   createConsoleBuffer,
+  DEFAULT_CONSOLE_CAPACITY,
   isConsoleLevel,
   type ConsoleBuffer,
   type ConsoleClearOptions,
+  type ConsoleEntry,
   type ConsoleLevel,
   type ConsoleRead,
   type ConsoleReadOptions
 } from './consoleBuffer'
+import { createThrottledPush } from './throttledPush'
+
+/** How often a project's new entries may be pushed to the windows, at most. */
+export const CONSOLE_PUSH_INTERVAL_MS = 200
+
+/** New entries of one project's log, pushed to the app windows. */
+export interface ConsoleBatch {
+  readonly projectId: string
+  /** The log started over: entries before this batch are gone. */
+  readonly reset: boolean
+  /** The entries since the previous batch (all kept ones after a reset), oldest first. */
+  readonly entries: ConsoleEntry[]
+  /** The newest sequence number the batch accounts for. */
+  readonly cursor: number
+  /** Entries at or above the push level lost for capacity before this batch could carry them. */
+  readonly dropped: number
+}
+
+export interface ConsolePushOptions {
+  /** Only entries at or above this level are pushed. */
+  readonly level: ConsoleLevel
+  /** At most one batch per project per this many milliseconds. */
+  readonly intervalMs: number
+  readonly emit: (batch: ConsoleBatch) => void
+}
 
 export interface GuestConsolesOptions {
   /** The project's live registered guest, or null (`previewService.guestFor`). */
@@ -32,6 +70,8 @@ export interface GuestConsolesOptions {
   /** Milliseconds since the epoch; `Date.now` by default. */
   readonly now?: () => number
   readonly capacity?: number
+  /** Live batches of new entries; none without it. */
+  readonly push?: ConsolePushOptions
 }
 
 export interface GuestConsoles {
@@ -58,6 +98,10 @@ interface ProjectConsole {
   readonly buffer: ConsoleBuffer
   contents: WebContents | null
   detach: () => void
+  /** The entries at or above the push level logged since the last batch, oldest first. */
+  readonly unsent: ConsoleEntry[]
+  /** How many of those the bounded queue lost. */
+  unsentDropped: number
 }
 
 function levelOf(value: unknown): ConsoleLevel {
@@ -69,8 +113,25 @@ const EMPTY_READ: ConsoleRead = { entries: [], cursor: 0, more: false, dropped: 
 export function createGuestConsoles(options: GuestConsolesOptions): GuestConsoles {
   const now = options.now ?? Date.now
   const projects = new Map<string, ProjectConsole>()
+  const push = options.push
+  const capacity = Math.max(1, options.capacity ?? DEFAULT_CONSOLE_CAPACITY)
+  const pushRank = push ? consoleLevelRank(push.level) : 0
 
-  const attach = (project: ProjectConsole, contents: WebContents): void => {
+  const batches = push
+    ? createThrottledPush<ConsoleBatch>({
+        intervalMs: push.intervalMs,
+        take: (projectId, reset) => {
+          const project = projects.get(projectId)
+          const entries = project?.unsent.splice(0) ?? []
+          const dropped = project?.unsentDropped ?? 0
+          if (project) project.unsentDropped = 0
+          return { projectId, reset, entries, cursor: project?.buffer.newestSeq() ?? 0, dropped }
+        },
+        emit: push.emit
+      })
+    : null
+
+  const attach = (projectId: string, project: ProjectConsole, contents: WebContents): void => {
     const onMessage = (details: ConsoleMessageDetails): void => {
       project.buffer.push({
         level: levelOf(details.level),
@@ -79,6 +140,14 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
         line: typeof details.lineNumber === 'number' ? details.lineNumber : 0,
         timestamp: now()
       })
+      const entry = project.buffer.newest()
+      if (!batches || entry === null || consoleLevelRank(entry.level) < pushRank) return
+      project.unsent.push(entry)
+      if (project.unsent.length > capacity) {
+        project.unsent.shift()
+        project.unsentDropped += 1
+      }
+      batches.schedule(projectId)
     }
     contents.on('console-message', onMessage)
     project.contents = contents
@@ -99,13 +168,18 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
         project = {
           buffer: createConsoleBuffer({ capacity: options.capacity }),
           contents: null,
-          detach: () => undefined
+          detach: () => undefined,
+          unsent: [],
+          unsentDropped: 0
         }
         projects.set(projectId, project)
       }
       project.detach()
       project.buffer.clear()
-      if (contents) attach(project, contents)
+      project.unsent.length = 0
+      project.unsentDropped = 0
+      batches?.restart(projectId)
+      if (contents) attach(projectId, project, contents)
     },
 
     read: (projectId, readOptions) =>
@@ -117,6 +191,7 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
 
     dispose: () => {
       for (const project of projects.values()) project.detach()
+      batches?.dispose()
     }
   }
 }

@@ -2,9 +2,10 @@
 /**
  * The project browser's controls, laid out inside the page titlebar: back,
  * forward, reload, the URL bar (taking the remaining width), the "Pick
- * element" toggle (pressed while the page shows the picker) and the dev
- * server control at its trailing end, with a loading bar along the
- * titlebar's bottom edge (the titlebar is its positioned ancestor). The URL
+ * element" toggle (pressed while the page shows the picker) and, at its
+ * trailing end, the unseen-error badge and the dev server control, with a
+ * loading bar along the titlebar's bottom edge (the titlebar is its
+ * positioned ancestor). The URL
  * bar shows the page's URL until focused; Enter opens what was typed (see
  * `resolveAddressBarInput`), Escape restores it. While focused it offers the
  * local servers listening on the machine (`suggestions`, filtered by what is

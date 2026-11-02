@@ -5,6 +5,7 @@
  * view model can be tested without rendering.
  */
 import {
+  ArrowDownUpIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
@@ -17,6 +18,7 @@ import {
   MoonIcon,
   PaletteIcon,
   PanelRightIcon,
+  ScrollTextIcon,
   SettingsIcon,
   SunIcon,
   SunMoonIcon,
@@ -205,6 +207,10 @@ export interface RootActionHandlers {
   readonly goToPullRequests: () => void | Promise<void>
   readonly openSettings: () => void | Promise<void>
   readonly toggleRightPanel: () => void
+  /** Opens the right panel on the Console tab. */
+  readonly openConsole: () => void
+  /** Opens the right panel on the Network tab. */
+  readonly openNetwork: () => void
   readonly appearanceMode: ThemePreferenceMode
   readonly setAppearanceMode: (mode: ThemePreferenceMode) => void
   /** Present only in development builds. */
@@ -263,6 +269,26 @@ export function buildRootActionItems(
       shortcutCommand: 'rightPanel.toggle',
       run: async () => {
         handlers.toggleRightPanel()
+      }
+    },
+    {
+      kind: 'action',
+      value: 'action:open-console',
+      searchTerms: ['Show console', 'errors', 'warnings', 'logs', 'browser'],
+      title: 'Show console',
+      icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        handlers.openConsole()
+      }
+    },
+    {
+      kind: 'action',
+      value: 'action:open-network',
+      searchTerms: ['Show network', 'requests', 'fetch', 'xhr', 'browser'],
+      title: 'Show network',
+      icon: <ArrowDownUpIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        handlers.openNetwork()
       }
     },
     {

@@ -4,6 +4,10 @@ import {
   decodeActiveWorkspaceSnapshot,
   decodeWorkspaceReviewClosed,
   decodeMcpDrivingSnapshot,
+  decodePreviewConsoleBatch,
+  decodePreviewConsoleRead,
+  decodePreviewNetworkBatch,
+  decodePreviewNetworkRead,
   type DesktopBridge,
   type DevServerEvent,
   type LocalServersSnapshot,
@@ -210,6 +214,43 @@ const bridge: DesktopBridge = {
     ipcRenderer.on(IPC_CHANNELS.previewShortcut, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.previewShortcut, handler)
+    }
+  },
+  // The Console tab: both directions decoded here, malformed payloads dropped.
+  readPreviewConsole: async (input) => {
+    const read = decodePreviewConsoleRead(
+      await ipcRenderer.invoke(IPC_CHANNELS.previewConsoleRead, input)
+    )
+    if (!read) throw new Error('The console log answered a malformed read.')
+    return read
+  },
+  onPreviewConsole: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const batch = decodePreviewConsoleBatch(payload)
+      if (batch) listener(batch)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewConsoleEntries, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewConsoleEntries, handler)
+    }
+  },
+  // The network log: the read and every pushed batch are decoded here, so
+  // the renderer only ever sees well-formed, bounded entries.
+  readPreviewNetwork: async (input) => {
+    const read = decodePreviewNetworkRead(
+      await ipcRenderer.invoke(IPC_CHANNELS.previewNetworkRead, input)
+    )
+    if (!read) throw new TypeError('Invalid preview network read')
+    return read
+  },
+  onPreviewNetwork: (listener) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+      const batch = decodePreviewNetworkBatch(payload)
+      if (batch) listener(batch)
+    }
+    ipcRenderer.on(IPC_CHANNELS.previewNetworkEntries, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.previewNetworkEntries, handler)
     }
   },
   retainLocalServers: () => ipcRenderer.invoke(IPC_CHANNELS.localServersRetain),

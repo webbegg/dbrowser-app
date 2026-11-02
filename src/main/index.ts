@@ -45,7 +45,8 @@ import { createProjectStore } from './projects/projectStore'
 import { createProjectEnvService } from './projectEnv/projectEnvService'
 import { createGlobalSecretsStore, createProjectEnvStore } from './projectEnv/projectEnvStore'
 import { createElementPicks } from './preview/elementPick'
-import { createGuestConsoles } from './preview/guestConsoles'
+import { CONSOLE_PUSH_INTERVAL_MS, createGuestConsoles } from './preview/guestConsoles'
+import { createGuestNetwork } from './preview/guestNetwork'
 import { createScreenshotCopier } from './preview/guestScreenshot'
 import { watchHostWindowShortcuts } from './preview/hostWindowShortcuts'
 import { resolveGuestPreload } from './preview/guestPreload'
@@ -144,6 +145,14 @@ const webviewSecurity = createWebviewSecurity({
   sessionFor: (partition) => session.fromPartition(partition)
 })
 
+/** Sends a push to every app window still open, like every other push from main. */
+function sendToEveryWindow(channel: string, payload: unknown): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue
+    window.webContents.send(channel, payload)
+  }
+}
+
 // The browsers' guests, registered by the renderer and driven from main. The
 // state goes to every window like the other pushes; a shortcut pressed in a
 // guest goes to the window hosting it.
@@ -152,10 +161,7 @@ const previewService = createPreviewService({
   sessionFor: (partition) => session.fromPartition(partition),
   isKnownProject: (projectId) => previewPartitions.has(previewPartitionFor(projectId)),
   emit: (state) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (window.isDestroyed()) continue
-      window.webContents.send(IPC_CHANNELS.previewStateChange, state)
-    }
+    sendToEveryWindow(IPC_CHANNELS.previewStateChange, state)
   },
   emitShortcut: (event, host) => {
     if (!host.isDestroyed()) host.send(IPC_CHANNELS.previewShortcut, event)
@@ -175,11 +181,32 @@ previewService.onGuestChange((projectId) => cdpEndpoint.guestChanged(projectId))
 
 // Each project's console log, for `preview_console`: read from the guest's
 // `console-message` events (never the debugger) and cleared when the guest
-// is replaced.
+// is replaced. The Console tab reads the same log; its new warnings and
+// errors go to every window in throttled batches.
 const guestConsoles = createGuestConsoles({
-  guestFor: (projectId) => previewService.guestFor(projectId)
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  push: {
+    level: 'warning',
+    intervalMs: CONSOLE_PUSH_INTERVAL_MS,
+    emit: (batch) => {
+      sendToEveryWindow(IPC_CHANNELS.previewConsoleEntries, batch)
+    }
+  }
 })
 previewService.onGuestChange((projectId) => guestConsoles.guestChanged(projectId))
+
+// Each project's network log, for the Network tab: read from the preview
+// partition's `session.webRequest` (observe-only, never the debugger; this
+// module owns those events), cleared when the guest is replaced. New and
+// updated entries go to every window in throttled batches.
+const guestNetwork = createGuestNetwork({
+  guestFor: (projectId) => previewService.guestFor(projectId),
+  sessionFor: (projectId) => session.fromPartition(previewPartitionFor(projectId)),
+  emit: (batch) => {
+    sendToEveryWindow(IPC_CHANNELS.previewNetworkEntries, batch)
+  }
+})
+previewService.onGuestChange((projectId) => guestNetwork.guestChanged(projectId))
 
 // The browser menu's "Copy screenshot": `capturePage`, not the debugger, so
 // it works while DevTools are open and never starts a lease.
@@ -198,10 +225,7 @@ const elementPicks = createElementPicks({
   available: guestPreload !== null,
   copyText: (text) => clipboard.writeText(text),
   emit: (event) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (window.isDestroyed()) continue
-      window.webContents.send(IPC_CHANNELS.previewPickEvent, event)
-    }
+    sendToEveryWindow(IPC_CHANNELS.previewPickEvent, event)
   },
   newActivationId: () => randomBytes(16).toString('hex')
 })
@@ -218,10 +242,7 @@ const automationSessions = createAutomationSessions({
     actionTimeoutMs: DEFAULT_ACTION_TIMEOUT_MS
   }),
   onDrivingChange: (projectIds) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (window.isDestroyed()) continue
-      window.webContents.send(IPC_CHANNELS.mcpDrivingChanged, { projectIds })
-    }
+    sendToEveryWindow(IPC_CHANNELS.mcpDrivingChanged, { projectIds })
   }
 })
 
@@ -369,10 +390,7 @@ const terminalService = createTerminalService({
   agentEnv: (projectId) => dbrowserAgentEnv(mcpServer.connection(), projectId),
   // Every window follows every terminal, like the other pushes.
   emit: (event) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (window.isDestroyed()) continue
-      window.webContents.send(IPC_CHANNELS.terminalEvent, event)
-    }
+    sendToEveryWindow(IPC_CHANNELS.terminalEvent, event)
   }
 })
 
@@ -386,10 +404,7 @@ const devServerService = createDevServerService({
   trustStore: createTrustStore(join(app.getPath('userData'), TRUST_FILE_NAME), nodeTrustFs),
   probe: (url) => httpProbe(url),
   emit: (event) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (window.isDestroyed()) continue
-      window.webContents.send(IPC_CHANNELS.devServerEvent, event)
-    }
+    sendToEveryWindow(IPC_CHANNELS.devServerEvent, event)
   }
 })
 
@@ -580,6 +595,8 @@ app.whenReady().then(async () => {
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,
+    previewConsole: guestConsoles,
+    previewNetwork: guestNetwork,
     projectEnv: projectEnvService,
     localServers: localServerDiscovery,
     mcp: {
@@ -621,6 +638,7 @@ app.on('will-quit', () => {
   projectCloneTracker.dispose()
   localServerDiscovery.dispose()
   guestConsoles.dispose()
+  guestNetwork.dispose()
   void automationSessions.closeAll().finally(() => cdpEndpoint.close())
   void mcpServer.close()
 })

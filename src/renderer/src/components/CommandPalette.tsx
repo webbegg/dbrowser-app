@@ -228,6 +228,7 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate()
   const { appearanceMode, setAppearanceMode } = useTheme()
   const toggleProjectRightPanel = useRightPanelStore((store) => store.toggle)
+  const openProjectRightPanel = useRightPanelStore((store) => store.open)
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
   const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
   const addProjectToList = useProjectsStore((state) => state.addProject)
@@ -245,6 +246,12 @@ function OpenCommandPaletteDialog(props: {
   const toggleRightPanel = useCallback(() => {
     if (panelProjectId !== null) toggleProjectRightPanel(panelProjectId)
   }, [panelProjectId, toggleProjectRightPanel])
+  const openConsole = useCallback(() => {
+    if (panelProjectId !== null) openProjectRightPanel(panelProjectId, 'console')
+  }, [openProjectRightPanel, panelProjectId])
+  const openNetwork = useCallback(() => {
+    if (panelProjectId !== null) openProjectRightPanel(panelProjectId, 'network')
+  }, [openProjectRightPanel, panelProjectId])
   const platform = navigator.platform
   const useMetaForMod = isMacPlatform(platform)
 
@@ -375,6 +382,8 @@ function OpenCommandPaletteDialog(props: {
       goToPullRequests: () => navigate({ to: '/pull-requests' }),
       openSettings: () => navigate({ to: '/settings' }),
       toggleRightPanel,
+      openConsole,
+      openNetwork,
       appearanceMode,
       setAppearanceMode: (mode) => {
         setAppearanceMode(mode)
@@ -390,7 +399,9 @@ function OpenCommandPaletteDialog(props: {
       startAddProjectBrowse,
       startGitUrl,
       startNewProject,
-      toggleRightPanel
+      toggleRightPanel,
+      openConsole,
+      openNetwork
     ]
   )
   const rootActionItems = useMemo(() => buildRootActionItems(handlers), [handlers])

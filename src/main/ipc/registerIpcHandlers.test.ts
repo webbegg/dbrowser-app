@@ -98,6 +98,21 @@ let previewPick: {
   start: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['start']>>
   cancel: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewPick']['cancel']>>
 }
+// The Console tab's read.
+let previewConsole: {
+  read: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewConsole']['read']>>
+}
+const CONSOLE_ERROR = {
+  seq: 4,
+  level: 'error' as const,
+  text: 'Uncaught Error: boom',
+  source: 'http://127.0.0.1:5173/app.js',
+  line: 3,
+  timestamp: 1_700_000_000_000
+}
+let previewNetwork: {
+  read: ReturnType<typeof vi.fn<IpcHandlerDependencies['previewNetwork']['read']>>
+}
 
 const PROJECT_ENV: ProjectEnvSnapshot = {
   projectId: 'project-1',
@@ -351,6 +366,12 @@ beforeEach(() => {
   workspaceReviews = createWorkspaceReviews()
   copyPreviewScreenshot = vi.fn(async () => ({ ok: true as const, width: 800, height: 600 }))
   previewPick = { start: vi.fn(async () => undefined), cancel: vi.fn(() => true) }
+  previewConsole = {
+    read: vi.fn(() => ({ entries: [CONSOLE_ERROR], cursor: 7, more: false, dropped: 1 }))
+  }
+  previewNetwork = {
+    read: vi.fn(() => ({ entries: [], cursor: 3, more: false, dropped: 0 }))
+  }
   // The sender check is `trustedIpc`'s (tested there); these tests call the handlers directly.
   const ipc: IpcHandlerDependencies['ipc'] = {
     handle: (channel, handler) => {
@@ -369,6 +390,8 @@ beforeEach(() => {
     workspaceReviews,
     copyPreviewScreenshot,
     previewPick,
+    previewConsole,
+    previewNetwork,
     mcp,
     localServers,
     terminals,
@@ -1110,6 +1133,38 @@ describe('registerIpcHandlers', () => {
     }
     expect(previewPick.start).toHaveBeenCalledTimes(1)
     expect(previewPick.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads a project's console warnings and errors after a decoded cursor only", async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewConsoleRead, { projectId: PROJECT.id, since: 3, level: 'debug' })
+    ).resolves.toEqual({ projectId: PROJECT.id, entries: [CONSOLE_ERROR], cursor: 7, dropped: 1 })
+    expect(previewConsole.read).toHaveBeenCalledWith(PROJECT.id, {
+      since: 3,
+      level: 'warning',
+      droppedAtLevel: true
+    })
+    await expect(
+      invoke(IPC_CHANNELS.previewConsoleRead, { projectId: PROJECT.id, since: -1 })
+    ).rejects.toThrow('Invalid preview console input')
+    expect(previewConsole.read).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a project network log from a decoded project id and cursor only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.previewNetworkRead, { projectId: PROJECT.id, since: 2, limit: 1 })
+    ).resolves.toEqual({ projectId: PROJECT.id, entries: [], cursor: 3, more: false, dropped: 0 })
+    expect(previewNetwork.read).toHaveBeenCalledWith(PROJECT.id, { since: 2 })
+    await expect(
+      invoke(IPC_CHANNELS.previewNetworkRead, { projectId: PROJECT.id })
+    ).resolves.toEqual({ projectId: PROJECT.id, entries: [], cursor: 3, more: false, dropped: 0 })
+    expect(previewNetwork.read).toHaveBeenLastCalledWith(PROJECT.id, { since: 0 })
+    for (const input of [{ projectId: '' }, { projectId: PROJECT.id, since: -1 }, null]) {
+      await expect(invoke(IPC_CHANNELS.previewNetworkRead, input)).rejects.toThrow(
+        'Invalid preview network input'
+      )
+    }
+    expect(previewNetwork.read).toHaveBeenCalledTimes(2)
   })
 
   it('runs project env actions on decoded input only, never a path', async () => {
