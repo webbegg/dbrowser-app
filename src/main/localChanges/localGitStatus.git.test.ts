@@ -14,6 +14,7 @@ import type { Project } from '@shared/contracts'
 import type { LocalGitStatusResponse } from '@shared/contracts/localChanges'
 import { runCommand } from '../providers/runCommand'
 import { createLocalChangesService } from './localChangesService'
+import { REAL_GIT_TIMEOUT_MS } from '../git/realGit.testing'
 
 const IDENTITY_KEYS = [
   'GIT_AUTHOR_NAME',
@@ -103,11 +104,6 @@ async function status(dir: string): Promise<LocalGitStatusResponse> {
     getProject: async (id) => (id === 'project-1' ? ({ id, workspaceRoot: dir } as Project) : null)
   }).status({ projectId: 'project-1' })
 }
-
-// Every case spawns 10 to 20 real git processes; at about 90ms a spawn on
-// macOS one case takes 2 to 3s alone, so the 5s default times out under the
-// full suite's parallel load.
-const REAL_GIT_TIMEOUT_MS = 30_000
 
 describe.runIf(hasGit())('local git status with git', { timeout: REAL_GIT_TIMEOUT_MS }, () => {
   it('reports a clean branch level with its upstream', async () => {
