@@ -28,6 +28,7 @@ import {
   type WorkspaceSwitchPreview
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { CurrentPullRequestResponse } from '@shared/contracts/currentPullRequest'
 import type { LocalChangesResponse } from '@shared/contracts/localChanges'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
@@ -75,6 +76,14 @@ const LOCAL_CHANGES: LocalChangesResponse = {
   fetchedAt: NOW.toISOString()
 }
 
+const CURRENT_PULL_REQUEST: CurrentPullRequestResponse = {
+  ok: true,
+  branch: 'feature',
+  repository: 'acme/app',
+  pullRequest: null,
+  fetchedAt: NOW.toISOString()
+}
+
 const PROJECT: Project = {
   id: 'project-1',
   title: 'app',
@@ -92,6 +101,7 @@ let projectCloneTracker: ProjectCloneTracker
 let deps: IpcHandlerDependencies
 let gitHubAuth: IpcHandlerDependencies['gitHubAuth']
 let pullRequests: IpcHandlerDependencies['pullRequests']
+let currentPullRequest: IpcHandlerDependencies['currentPullRequest']
 let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
 let devServers: IpcHandlerDependencies['devServers']
@@ -307,6 +317,7 @@ beforeEach(() => {
     setReviewThreadResolved: vi.fn(async () => ({ ok: true }) as const),
     submitReview: vi.fn(async () => ({ ok: true, state: 'APPROVED' }) as const)
   }
+  currentPullRequest = { current: vi.fn(async () => CURRENT_PULL_REQUEST) }
   openExternal = vi.fn(async () => undefined)
   terminals = {
     open: vi.fn(async () => TERMINAL),
@@ -419,6 +430,7 @@ beforeEach(() => {
     settingsStore,
     gitHubAuth,
     pullRequests,
+    currentPullRequest,
     openExternal,
     providerRegistry: registry,
     projectService,
@@ -751,6 +763,30 @@ describe('registerIpcHandlers', () => {
       'Invalid pull request state'
     )
     await expect(invoke(IPC_CHANNELS.refreshPullRequests, null)).rejects.toThrow(TypeError)
+  })
+
+  it("reads the current branch's pull request for a decoded project id only", async () => {
+    expect(IPC_CHANNELS.getCurrentPullRequest).toBe('desktop:get-current-pull-request')
+    await expect(
+      invoke(IPC_CHANNELS.getCurrentPullRequest, {
+        projectId: PROJECT.id,
+        refresh: true,
+        workspaceRoot: '/'
+      })
+    ).resolves.toEqual(CURRENT_PULL_REQUEST)
+    expect(currentPullRequest.current).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      refresh: true
+    })
+    await invoke(IPC_CHANNELS.getCurrentPullRequest, { projectId: PROJECT.id })
+    expect(currentPullRequest.current).toHaveBeenLastCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.getCurrentPullRequest, { projectId: 7 })).rejects.toThrow(
+      'Invalid current pull request input'
+    )
+    await expect(
+      invoke(IPC_CHANNELS.getCurrentPullRequest, { projectId: PROJECT.id, refresh: 'yes' })
+    ).rejects.toThrow(TypeError)
+    expect(currentPullRequest.current).toHaveBeenCalledTimes(2)
   })
 
   it('reads a pull request detail from a checked input only', async () => {

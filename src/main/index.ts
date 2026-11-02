@@ -84,6 +84,8 @@ import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
 import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
 import { createGitHubRestClient } from './sourceControl/github/gitHubRestClient'
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
+import { createCurrentPullRequestService } from './sourceControl/currentPullRequestService'
+import { createGitBranchReader } from './sourceControl/gitBranchReader'
 import { createPullRequestService } from './sourceControl/pullRequestService'
 import { createQuitGuard } from './terminal/quitGuard'
 import { dbrowserAgentEnv } from './terminal/terminalEnv'
@@ -358,6 +360,17 @@ const pullRequestService = createPullRequestService({
   viewer: gitHubViewer
 })
 
+// The right panel's header: the project's checked-out branch, then its pull request.
+const currentPullRequestService = createCurrentPullRequestService({
+  getProject: (projectId) => projectService.getProject(projectId),
+  branches: createGitBranchReader({
+    runCommand,
+    env: () => process.env,
+    ready: shellEnvironmentReady
+  }),
+  pullRequests: pullRequestService
+})
+
 // Env vars: the projects' `.env*` files (viewed and edited, never injected),
 // the app overrides and safeStorage-encrypted secrets kept in userData, and
 // the global secrets every project inherits (also encrypted, in userData).
@@ -581,6 +594,7 @@ app.whenReady().then(async () => {
     openPath: (path) => shell.openPath(path),
     gitHubAuth,
     pullRequests: pullRequestService,
+    currentPullRequest: currentPullRequestService,
     openExternal: (url) => shell.openExternal(url),
     terminals: terminalService,
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),

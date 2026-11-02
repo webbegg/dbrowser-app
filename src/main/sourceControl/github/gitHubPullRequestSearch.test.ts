@@ -38,6 +38,15 @@ describe('buildPullRequestSearchQuery', () => {
     )
   })
 
+  it('narrows to one head branch, quoting a name that is not plain', () => {
+    expect(buildPullRequestSearchQuery({ ...base, state: 'all', head: 'feat/crp-05' })).toBe(
+      'is:pr head:feat/crp-05 sort:updated-desc repo:acme/web'
+    )
+    expect(buildPullRequestSearchQuery({ ...base, state: 'all', head: 'fix"ä repo:evil/x' })).toBe(
+      'is:pr head:"fixä repo:evil/x" sort:updated-desc repo:acme/web'
+    )
+  })
+
   it('carries the words and every repository in one search', () => {
     expect(
       buildPullRequestSearchQuery({
@@ -128,6 +137,8 @@ describe('pullRequestSearchGraphQlQuery', () => {
     expect(pullRequestSearchGraphQlQuery(0)).toContain('first: 1)')
     for (const field of [
       'number',
+      'headRepository { nameWithOwner }',
+      'headRefOid',
       'title',
       'url',
       'isDraft',
@@ -190,6 +201,8 @@ describe('decodePullRequestSearch', () => {
           url: 'https://github.com/acme/web/pull/7',
           author: { login: 'octocat', name: 'Mona', avatarUrl: 'https://a/u' },
           headBranch: 'feat/list',
+          headRepository: null,
+          headSha: null,
           baseBranch: 'main',
           state: 'open',
           isDraft: false,
@@ -205,6 +218,22 @@ describe('decodePullRequestSearch', () => {
         }
       ]
     })
+  })
+
+  it("reads the head's repository and commit, in lowercase", () => {
+    const decoded = decodePullRequestSearch(
+      page([
+        node({
+          headRepository: { nameWithOwner: 'fork/web' },
+          headRefOid: 'A'.repeat(40)
+        }),
+        node({ number: 8, headRepository: null, headRefOid: 'not-a-sha' })
+      ])
+    )
+    expect(decoded?.items.map((item) => [item.headRepository, item.headSha])).toEqual([
+      ['fork/web', 'a'.repeat(40)],
+      [null, null]
+    ])
   })
 
   it('reads merged from mergedAt, closed and conflicting from their enums', () => {

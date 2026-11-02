@@ -14,6 +14,7 @@ import type {
 } from './activeWorkspace'
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type { CurrentPullRequestInput, CurrentPullRequestResponse } from './currentPullRequest'
 import type { LocalChangesInput, LocalChangesResponse } from './localChanges'
 import type { LocalServersSnapshot } from './localServers'
 import type {
@@ -139,6 +140,8 @@ export const IPC_CHANNELS = {
   getPullRequestViewedFiles: 'desktop:get-pull-request-viewed-files',
   setPullRequestFilesViewed: 'desktop:set-pull-request-files-viewed',
   getPullRequestReviewThreads: 'desktop:get-pull-request-review-threads',
+  // The right panel's pull request header (`currentPullRequest.ts`).
+  getCurrentPullRequest: 'desktop:get-current-pull-request',
   replyToPullRequestReviewThread: 'desktop:reply-to-pull-request-review-thread',
   setPullRequestReviewThreadResolved: 'desktop:set-pull-request-review-thread-resolved',
   submitPullRequestReview: 'desktop:submit-pull-request-review',
@@ -360,6 +363,13 @@ export interface DesktopBridge {
   getPullRequestReviewThreads: (
     input: PullRequestReviewThreadsInput
   ) => Promise<PullRequestReviewThreadsResponse>
+  /**
+   * The project's checked-out branch and the pull request whose head it is,
+   * read in full, or a typed error (not a repository, no GitHub remote, not
+   * signed in). Main resolves the project's folder; the renderer never sends
+   * a path. `refresh` skips the short caches.
+   */
+  getCurrentPullRequest: (input: CurrentPullRequestInput) => Promise<CurrentPullRequestResponse>
   /**
    * Replies to one conversation of the pull request; a token that may not
    * write answers `forbidden`.
