@@ -5,7 +5,7 @@
  * controls (the page's and the Run tab's play button) start and stop it.
  * Before the first run there is no session to show.
  *
- * The bottom drawer holds only the user's own terminals.
+ * The Terminal tab holds only the user's own terminals.
  */
 import { SquareTerminalIcon } from 'lucide-react'
 

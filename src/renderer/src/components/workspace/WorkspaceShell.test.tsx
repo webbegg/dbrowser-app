@@ -8,6 +8,11 @@ import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { onOpenCommandPalette } from '@renderer/commandPaletteBus'
 import { useProjectsStore } from '@renderer/projectsStore'
+import {
+  selectProjectRightPanel,
+  useRightPanelStore,
+  type ProjectRightPanel
+} from '@renderer/rightPanelStore'
 import { useTerminalStore } from '@renderer/terminalStore'
 import { WorkspaceShell } from './WorkspaceShell'
 
@@ -54,6 +59,10 @@ let root: Root
 let container: HTMLDivElement
 let bridge: WorkspaceBridge
 const initialTerminalState = useTerminalStore.getState()
+
+function terminalPanel(): ProjectRightPanel {
+  return selectProjectRightPanel(useRightPanelStore.getState(), 'web')
+}
 const initialAgentPanelState = useAgentPanelStore.getState()
 
 function renderShell(activeProjectId: string | null, pathname: string): void {
@@ -157,6 +166,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   useProjectsStore.setState({ projects: null })
   useTerminalStore.setState(initialTerminalState, true)
+  useRightPanelStore.setState({ byProjectId: {} })
   useAgentPanelStore.setState(initialAgentPanelState, true)
   useActiveWorkspaceStore.setState({ activeProjectId: null, loaded: false, pending: null })
 })
@@ -264,20 +274,27 @@ describe('WorkspaceShell', () => {
     })
   })
 
-  it('toggles the terminal drawer from the rail on the workspace browser', () => {
-    const toggleDrawer = vi.fn()
-    useTerminalStore.setState({ toggleDrawer })
+  it("toggles the workspace's terminals in its right panel from the rail on its browser", () => {
+    const ensureTerminal = vi.fn()
+    useTerminalStore.setState({ ensureTerminal })
     renderShell('web', '/projects/web')
 
     act(() => button('Terminal').click())
 
-    expect(toggleDrawer).toHaveBeenCalledExactlyOnceWith('web')
+    expect(terminalPanel()).toMatchObject({ isOpen: true, bottomTab: 'terminal' })
+    expect(ensureTerminal).toHaveBeenCalledExactlyOnceWith('web')
+    expect(button('Terminal').getAttribute('aria-pressed')).toBe('true')
+
+    act(() => button('Terminal').click())
+
+    expect(terminalPanel().isOpen).toBe(false)
+    expect(button('Terminal').getAttribute('aria-pressed')).toBe('false')
     expect(routerMocks.navigate).not.toHaveBeenCalled()
   })
 
-  it('opens the workspace browser with its terminal drawer from any other page', () => {
-    const setDrawerOpen = vi.fn()
-    useTerminalStore.setState({ setDrawerOpen })
+  it('opens the workspace browser on its terminals from any other page', () => {
+    const ensureTerminal = vi.fn()
+    useTerminalStore.setState({ ensureTerminal })
     renderShell('web', '/pull-requests')
 
     act(() => button('Terminal').click())
@@ -286,16 +303,15 @@ describe('WorkspaceShell', () => {
       to: '/projects/$projectId',
       params: { projectId: 'web' }
     })
-    expect(setDrawerOpen).toHaveBeenCalledExactlyOnceWith('web', true)
+    expect(terminalPanel()).toMatchObject({ isOpen: true, bottomTab: 'terminal' })
+    expect(ensureTerminal).toHaveBeenCalledExactlyOnceWith('web')
   })
 
-  it('marks the Terminal button pressed while the workspace drawer is open', () => {
-    useTerminalStore.setState({
-      projects: { web: { tabs: [], activeTerminalId: null, drawerOpen: true, loaded: true } }
-    })
+  it('leaves the Terminal button unpressed while the panel shows another tab', () => {
+    useRightPanelStore.getState().openBottomTab('web', 'run')
     renderShell('web', '/projects/web')
 
-    expect(button('Terminal').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Terminal').getAttribute('aria-pressed')).toBe('false')
   })
 
   it('lists workspaces by recency and filters them by title or folder', async () => {

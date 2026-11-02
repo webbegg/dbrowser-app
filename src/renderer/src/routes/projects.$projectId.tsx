@@ -7,7 +7,6 @@ import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { WorkspacePage } from '@renderer/components/WorkspacePage'
 import { BrowserMenuItems } from '@renderer/components/browser/BrowserMenuItems'
 import { ProjectBrowser, ProjectBrowserControls } from '@renderer/components/browser/ProjectBrowser'
-import { TerminalDrawer } from '@renderer/components/terminal/TerminalDrawer'
 import {
   AlertDialog,
   AlertDialogClose,
@@ -42,8 +41,9 @@ export const Route = createFileRoute('/projects/$projectId')({
 /**
  * A project's home: the embedded browser fills the page, its controls (back,
  * forward, reload, URL bar, dev server control) in the titlebar instead of
- * the project title, with the terminal drawer of the user's shells at the
- * bottom and the dev server output in the right panel. The titlebar's menu
+ * the project title, with the user's shells and the dev server output in
+ * the right panel. The page loads the project's terminal sessions so the
+ * panel's Terminal tab shows them. The titlebar's menu
  * reveals the folder, zooms the page and opens its DevTools, and removes the
  * project; its environment is a page of its own, reached from the rail. It renders only for the active
  * workspace: reaching another project's page switches to it first (see
@@ -170,7 +170,6 @@ function ProjectHomeRoute(): React.JSX.Element {
           </MenuPopup>
         </Menu>
       }
-      footer={<TerminalDrawer projectId={project.id} />}
     >
       <ProjectBrowser projectId={project.id} projectTitle={project.title} />
       <AlertDialog open={removal !== null} onOpenChange={(open) => !open && setRemoval(null)}>

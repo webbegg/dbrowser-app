@@ -13,7 +13,7 @@
 export const RIGHT_PANEL_FILE_TABS = ['allFiles', 'changes', 'checks', 'review'] as const
 export type RightPanelFileTab = (typeof RIGHT_PANEL_FILE_TABS)[number]
 
-export const RIGHT_PANEL_BOTTOM_TABS = ['run', 'console', 'network'] as const
+export const RIGHT_PANEL_BOTTOM_TABS = ['run', 'terminal', 'console', 'network'] as const
 export type RightPanelBottomTab = (typeof RIGHT_PANEL_BOTTOM_TABS)[number]
 
 export const DEFAULT_RIGHT_PANEL_FILE_TAB: RightPanelFileTab = 'changes'
@@ -120,6 +120,14 @@ export function openRightPanelBottomTab(
     bottomTab: tab,
     bottomCollapsed: false
   })
+}
+
+/** Whether the panel is open with `tab` showing in its expanded bottom panel. */
+export function isRightPanelBottomTabShown(
+  layout: ProjectRightPanel,
+  tab: RightPanelBottomTab
+): boolean {
+  return layout.isOpen && layout.bottomTab === tab && !layout.bottomCollapsed
 }
 
 export function selectRightPanelFileTab(

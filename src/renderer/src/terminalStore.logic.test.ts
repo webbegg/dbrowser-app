@@ -4,9 +4,6 @@ import type { TerminalSnapshot, TerminalSummary } from '@shared/contracts/termin
 import {
   applyTerminalEvent,
   applyTerminalSnapshot,
-  clampDrawerHeight,
-  DEFAULT_DRAWER_HEIGHT,
-  MIN_DRAWER_HEIGHT,
   mergeListedTerminals,
   nextActiveAfterClose,
   nextTerminalTitle,
@@ -204,24 +201,6 @@ describe('applyTerminalEvent', () => {
     })
 
     expect(next.error).toBe('The pty host exited unexpectedly (code 9).')
-  })
-})
-
-describe('clampDrawerHeight', () => {
-  it('keeps a height inside the bounds', () => {
-    expect(clampDrawerHeight(300, 1_000)).toBe(300)
-  })
-
-  it('stays at least the minimum height', () => {
-    expect(clampDrawerHeight(20, 1_000)).toBe(MIN_DRAWER_HEIGHT)
-  })
-
-  it('leaves room for the page above', () => {
-    expect(clampDrawerHeight(900, 1_000)).toBe(750)
-  })
-
-  it('falls back to the default for a non-number', () => {
-    expect(clampDrawerHeight(Number.NaN, 1_000)).toBe(DEFAULT_DRAWER_HEIGHT)
   })
 })
 

@@ -1,5 +1,5 @@
 /**
- * One drawer terminal: its xterm pane (`XtermPane`) attached through the
+ * One terminal tab: its xterm pane (`XtermPane`) attached through the
  * terminal store, plus the starting and exited states. Mounting opens the
  * session (or re-attaches to it) and replays its history; unmounting
  * disposes xterm only: the shell keeps running in the main process, and the
