@@ -29,6 +29,7 @@ import {
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { LocalChangesResponse } from '@shared/contracts/localChanges'
+import type { ProjectFileResponse, ProjectFilesResponse } from '@shared/contracts/projectFiles'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
 import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
@@ -75,6 +76,21 @@ const LOCAL_CHANGES: LocalChangesResponse = {
   fetchedAt: NOW.toISOString()
 }
 
+const PROJECT_FILES: ProjectFilesResponse = {
+  ok: true,
+  files: ['src/app.ts'],
+  truncated: false,
+  fetchedAt: NOW.toISOString()
+}
+
+const PROJECT_FILE: ProjectFileResponse = {
+  ok: true,
+  path: 'src/app.ts',
+  size: 4,
+  content: { kind: 'text', text: 'app\n' },
+  fetchedAt: NOW.toISOString()
+}
+
 const PROJECT: Project = {
   id: 'project-1',
   title: 'app',
@@ -96,6 +112,7 @@ let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
 let devServers: IpcHandlerDependencies['devServers']
 let localChanges: IpcHandlerDependencies['localChanges']
+let projectFiles: IpcHandlerDependencies['projectFiles']
 let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
@@ -318,6 +335,10 @@ beforeEach(() => {
   localChanges = {
     changes: vi.fn(async () => LOCAL_CHANGES)
   }
+  projectFiles = {
+    files: vi.fn(async () => PROJECT_FILES),
+    readFile: vi.fn(async () => PROJECT_FILE)
+  }
   devServers = {
     get: vi.fn(async () => DEV_SERVER),
     trust: vi.fn(async () => DEV_SERVER),
@@ -414,6 +435,7 @@ beforeEach(() => {
     openAgentTerminal,
     devServers,
     localChanges,
+    projectFiles,
     preview,
     projectEnv,
     settingsStore,
@@ -1052,6 +1074,42 @@ describe('registerIpcHandlers', () => {
       'Invalid local changes input'
     )
     expect(localChanges.changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists project files for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.listProjectFiles, { projectId: PROJECT.id, workspaceRoot: '/' })
+    ).resolves.toEqual(PROJECT_FILES)
+    expect(projectFiles.files).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.listProjectFiles, { projectId: 7 })).rejects.toThrow(
+      'Invalid project files input'
+    )
+    expect(projectFiles.files).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a project file for a decoded project id and path only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.readProjectFile, {
+        projectId: PROJECT.id,
+        path: 'src/app.ts',
+        workspaceRoot: '/'
+      })
+    ).resolves.toEqual(PROJECT_FILE)
+    expect(projectFiles.readFile).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      path: 'src/app.ts'
+    })
+    for (const input of [
+      { projectId: PROJECT.id },
+      { projectId: PROJECT.id, path: '' },
+      { projectId: PROJECT.id, path: 'a\0b' },
+      { projectId: 7, path: 'src/app.ts' }
+    ]) {
+      await expect(invoke(IPC_CHANNELS.readProjectFile, input)).rejects.toThrow(
+        'Invalid project file input'
+      )
+    }
+    expect(projectFiles.readFile).toHaveBeenCalledTimes(1)
   })
 
   it('starts a dev server in the active workspace only', async () => {

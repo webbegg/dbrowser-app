@@ -80,6 +80,12 @@ import {
   decodePullRequestSubmitReviewInput,
   type PullRequestSubmitReviewResponse
 } from '@shared/contracts/pullRequestReview'
+import {
+  decodeProjectFileInput,
+  decodeProjectFilesInput,
+  type ProjectFileResponse,
+  type ProjectFilesResponse
+} from '@shared/contracts/projectFiles'
 
 import type { AgentRegistrations } from '../mcp/agentRegistration'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
@@ -140,6 +146,8 @@ export interface IpcHandlerDependencies {
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
   /** Git reads of a project's folder for the right panel (Changes); main resolves the folder. */
   readonly localChanges: Pick<LocalChangesService, 'changes'>
+  /** The All files tab's list and read-only file contents, confined to the project's folder. */
+  readonly projectFiles: Pick<LocalChangesService, 'files' | 'readFile'>
   readonly preview: Pick<
     PreviewService,
     | 'register'
@@ -654,6 +662,15 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
     IPC_CHANNELS.getLocalChanges,
     (_event, input: unknown): Promise<LocalChangesResponse> =>
       deps.localChanges.changes(requireInput(input, decodeLocalChangesInput, 'local changes input'))
+  )
+  ipc.handle(
+    IPC_CHANNELS.listProjectFiles,
+    (_event, input: unknown): Promise<ProjectFilesResponse> =>
+      deps.projectFiles.files(requireInput(input, decodeProjectFilesInput, 'project files input'))
+  )
+  // The path is the renderer's; the service refuses one that leads outside the project's folder.
+  ipc.handle(IPC_CHANNELS.readProjectFile, (_event, input: unknown): Promise<ProjectFileResponse> =>
+    deps.projectFiles.readFile(requireInput(input, decodeProjectFileInput, 'project file input'))
   )
 
   // The embedded browser: the renderer names a project, its guest's
