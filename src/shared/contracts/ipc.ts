@@ -14,7 +14,12 @@ import type {
 } from './activeWorkspace'
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
-import type { LocalChangesInput, LocalChangesResponse } from './localChanges'
+import type {
+  LocalChangesInput,
+  LocalChangesResponse,
+  LocalFilePatchInput,
+  LocalFilePatchResponse
+} from './localChanges'
 import type { LocalServersSnapshot } from './localServers'
 import type {
   McpAgentActionInput,
@@ -157,6 +162,7 @@ export const IPC_CHANNELS = {
   devServerEvent: 'desktop:dev-server-event',
   // The right panel's Changes tab (`localChanges.ts`).
   getLocalChanges: 'desktop:get-local-changes',
+  getLocalFilePatch: 'desktop:get-local-file-patch',
   projectEnvGet: 'desktop:project-env-get',
   projectEnvSetFileValue: 'desktop:project-env-set-file-value',
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
@@ -444,6 +450,12 @@ export interface DesktopBridge {
    * Main resolves the project's folder; the renderer never sends a path.
    */
   getLocalChanges: (input: LocalChangesInput) => Promise<LocalChangesResponse>
+  /**
+   * One changed file's unified diff against the same base, in the pull
+   * request diff's patch shape, read when the panel opens the file. Main
+   * answers only for a path its own listing names.
+   */
+  getLocalFilePatch: (input: LocalFilePatchInput) => Promise<LocalFilePatchResponse>
   /**
    * The project's `.env*` files (root folder only, with whether git ignores
    * them), its app overrides, and its secrets' keys (never their values).

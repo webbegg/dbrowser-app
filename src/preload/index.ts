@@ -163,6 +163,7 @@ const bridge: DesktopBridge = {
     }
   },
   getLocalChanges: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalChanges, input),
+  getLocalFilePatch: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalFilePatch, input),
   getProjectEnv: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvGet, input),
   setProjectEnvFileValue: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetFileValue, input),
   setProjectEnvOverrides: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetOverrides, input),
