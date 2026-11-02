@@ -17,7 +17,11 @@ export const PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS = 10_000
 
 /**
  * Where a pull request stands on its way to merge. `checking` is GitHub
- * still computing mergeability (a fresh push), which is none of the others yet.
+ * still computing mergeability (a fresh push: it answers UNKNOWN, and `null`
+ * over REST, until it has tried the merge), which is none of the others yet.
+ * It is kept beyond the spec's eight states because without it that window
+ * would read "Ready to merge", tinted green, before GitHub knows whether the
+ * branch conflicts.
  */
 export type PullRequestMergeStatus =
   | 'ready'
