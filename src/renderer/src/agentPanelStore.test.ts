@@ -10,6 +10,7 @@ import {
   AGENT_PANEL_WIDTH_STORAGE_KEY,
   DEFAULT_AGENT_PANEL_WIDTH,
   MIN_AGENT_PANEL_WIDTH,
+  agentPromptInput,
   createAgentPanelStore,
   type AgentPanelBridge
 } from './agentPanelStore'
@@ -203,6 +204,123 @@ describe('agentPanelStore', () => {
     store.getState().toggle('project-1')
 
     expect(store.getState().session).toMatchObject({ status: 'starting', generation: 2 })
+  })
+
+  it('shows the panel without ever hiding it, keeping the running session', () => {
+    const store = createAgentPanelStore(() => bridge)
+    store.getState().show('project-1')
+    store.getState().show('project-1')
+
+    expect(store.getState().openFor).toBe('project-1')
+    expect(store.getState().session).toMatchObject({ projectId: 'project-1', generation: 1 })
+  })
+
+  it('opens the panel for a prompt and types it, submitted, only once the session attached', async () => {
+    const store = createAgentPanelStore(() => bridge)
+
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    expect(store.getState().openFor).toBe('project-1')
+    expect(store.getState().session?.attached).toBe(false)
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    expect(bridge.writes).toEqual([])
+
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input))
+    await Promise.resolve()
+
+    expect(store.getState().session?.attached).toBe(true)
+    expect(bridge.writes).toEqual([[AGENT, 'Review my changes\r']])
+  })
+
+  it('never sends a duplicate or partial prompt when asked twice before the session attaches', async () => {
+    const store = createAgentPanelStore(() => bridge)
+
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input))
+    await Promise.resolve()
+
+    expect(store.getState().openFor).toBe('project-1')
+    expect(bridge.writes).toEqual([[AGENT, 'Review my changes\r']])
+  })
+
+  it('submits a prompt on one line, since a line break would submit only its first part', () => {
+    expect(agentPromptInput('Review\n\nmy changes \r\n against main\n')).toBe(
+      'Review my changes against main\r'
+    )
+  })
+
+  it('sends at once to a session that is already attached', async () => {
+    const store = createAgentPanelStore(() => bridge)
+    store.getState().show('project-1')
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input))
+    await Promise.resolve()
+
+    store.getState().sendPrompt('project-1', 'Create a pull request')
+
+    expect(bridge.writes).toEqual([[AGENT, 'Create a pull request\r']])
+  })
+
+  it('waits again for a hidden panel to re-attach before sending', async () => {
+    const store = createAgentPanelStore(() => bridge)
+    store.getState().show('project-1')
+    const detach = store
+      .getState()
+      .attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input))
+    await Promise.resolve()
+    store.getState().hide()
+    detach()
+    expect(store.getState().session?.attached).toBe(false)
+
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    expect(bridge.writes).toEqual([])
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[1]?.resolve(snapshotFor(bridge.opens[1].input))
+    await Promise.resolve()
+
+    expect(bridge.writes).toEqual([[AGENT, 'Review my changes\r']])
+  })
+
+  it('drops a waiting prompt when the panel is hidden or the agent cannot start', async () => {
+    const store = createAgentPanelStore(() => bridge)
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    store.getState().hide()
+    store.getState().show('project-1')
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input))
+    await Promise.resolve()
+    expect(bridge.writes).toEqual([])
+
+    store.getState().hide()
+    store.getState().restart()
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[1]?.reject(new Error('The agent runs in the active workspace only.'))
+    await Promise.resolve()
+    await Promise.resolve()
+    store.getState().restart()
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[2]?.resolve(snapshotFor(bridge.opens[2].input))
+    await Promise.resolve()
+
+    expect(bridge.writes).toEqual([])
+  })
+
+  it('starts a fresh agent for a prompt when the shown one has exited', async () => {
+    const store = createAgentPanelStore(() => bridge)
+    store.getState().show('project-1')
+    bridge.emit({ type: 'exited', terminalId: AGENT, exitCode: 0, signal: null })
+    expect(store.getState().session?.status).toBe('exited')
+
+    store.getState().sendPrompt('project-1', 'Review my changes')
+    expect(store.getState().session).toMatchObject({ status: 'starting', generation: 2 })
+    store.getState().attach({ projectId: 'project-1', cols: 80, rows: 24 }, fakeView())
+    bridge.opens[0]?.resolve(snapshotFor(bridge.opens[0].input))
+    await Promise.resolve()
+
+    expect(bridge.writes).toEqual([[AGENT, 'Review my changes\r']])
   })
 
   it('remembers its width across launches, within bounds, but never that it was shown', () => {
