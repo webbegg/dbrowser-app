@@ -8,7 +8,7 @@
  * The list is read when the tab is shown and when the window regains focus.
  */
 import { ArrowLeftIcon, FileIcon, FolderTreeIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -28,6 +28,7 @@ import {
 } from '@renderer/projectFilesStore'
 import { allFilesView, fileContentView } from './allFilesTab.logic'
 import { FileTree } from './FileTree'
+import { useLiveProjectRead } from './useLiveProjectRead'
 
 function Notice({
   icon,
@@ -117,14 +118,8 @@ export function AllFilesTab({ projectId }: { projectId: string }): React.JSX.Ele
     [list.response]
   )
 
-  useEffect(() => {
-    const read = (): void => {
-      void refresh(projectId)
-    }
-    read()
-    window.addEventListener('focus', read)
-    return () => window.removeEventListener('focus', read)
-  }, [projectId, refresh])
+  // A workspace's listing is long; it is read when shown and on focus, not on an interval.
+  useLiveProjectRead(refresh, projectId)
 
   if (opened !== null) return <FileView file={opened} onBack={() => closeFile(projectId)} />
 

@@ -14,7 +14,7 @@
  * its back control returns to the list where it was scrolled to.
  */
 import { FileDiffIcon } from 'lucide-react'
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
 
 import type { LocalChangedFile } from '@shared/contracts/localChanges'
 import { DiffPanelLoadingState } from '@renderer/components/diffs/DiffPanelLoadingState'
@@ -31,30 +31,11 @@ import type { RightPanelChangesView } from '@renderer/rightPanelStore'
 import { ChangedFilePath, ChangeStatusBadge } from './ChangedFileParts'
 import { CHANGES_REFRESH_INTERVAL_MS, changesView } from './changesTab.logic'
 import { FileTree } from './FileTree'
+import { useLiveProjectRead } from './useLiveProjectRead'
 
 // The diff viewer and its worker load when a file is first opened, as the
 // pull request Code tab does, not with the panel.
 const ChangeDiff = lazy(() => import('./ChangeDiff'))
-
-/** Reads now, on window focus, and on an interval while the window is visible. */
-function useLiveLocalChanges(projectId: string): void {
-  const refresh = useLocalChangesStore((state) => state.refresh)
-  useEffect(() => {
-    const read = (): void => {
-      void refresh(projectId)
-    }
-    const onInterval = (): void => {
-      if (document.visibilityState === 'visible') read()
-    }
-    read()
-    const timer = setInterval(onInterval, CHANGES_REFRESH_INTERVAL_MS)
-    window.addEventListener('focus', read)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', read)
-    }
-  }, [projectId, refresh])
-}
 
 function changeTitle(file: LocalChangedFile): string {
   return file.previousPath === null ? file.path : `${file.previousPath} → ${file.path}`
@@ -143,7 +124,8 @@ export function ChangesTab({
   /** The list/tree toggle's choice. */
   view?: RightPanelChangesView
 }): React.JSX.Element {
-  useLiveLocalChanges(projectId)
+  const refresh = useLocalChangesStore((state) => state.refresh)
+  useLiveProjectRead(refresh, projectId, { intervalMs: CHANGES_REFRESH_INTERVAL_MS })
   const entry = useLocalChangesStore((state) => selectProjectLocalChanges(state, projectId))
   const view = changesView(entry)
   const [openFile, setOpenFile] = useState<LocalChangedFile | null>(null)

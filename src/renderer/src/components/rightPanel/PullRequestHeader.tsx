@@ -28,8 +28,6 @@ import {
   TriangleAlertIcon,
   type LucideIcon
 } from 'lucide-react'
-import { useEffect } from 'react'
-
 import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { usePullRequestLinkOpener } from '@renderer/components/pullRequest/usePullRequestLinkOpener'
 import { Button } from '@renderer/components/ui/button'
@@ -50,6 +48,7 @@ import {
   type PullRequestHeaderView,
   type PullRequestMergeStatus
 } from './pullRequestHeader.logic'
+import { useLiveProjectRead } from './useLiveProjectRead'
 
 const MERGE_STATUS_PRESENTATION: Readonly<
   Record<PullRequestMergeStatus, { readonly Icon: LucideIcon; readonly className: string }>
@@ -70,26 +69,6 @@ const NOTICE_ICON: Readonly<Record<PullRequestHeaderNoticeReason, LucideIcon>> =
   no_github_remote: GitPullRequestArrowIcon,
   signed_out: GitPullRequestArrowIcon,
   error: TriangleAlertIcon
-}
-
-/** Reads now, past the cache on window focus, and on an interval while the window is visible. */
-function useLiveCurrentPullRequest(projectId: string): void {
-  const refresh = useCurrentPullRequestStore((state) => state.refresh)
-  useEffect(() => {
-    const onFocus = (): void => {
-      void refresh(projectId, { force: true })
-    }
-    const onInterval = (): void => {
-      if (document.visibilityState === 'visible') void refresh(projectId)
-    }
-    void refresh(projectId)
-    const timer = setInterval(onInterval, PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS)
-    window.addEventListener('focus', onFocus)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', onFocus)
-    }
-  }, [projectId, refresh])
 }
 
 function openPullRequestOnGitHub(url: string): Promise<void> {
@@ -229,7 +208,11 @@ function HeaderContent({
 }
 
 export function PullRequestHeader({ projectId }: { projectId: string }): React.JSX.Element {
-  useLiveCurrentPullRequest(projectId)
+  const refresh = useCurrentPullRequestStore((state) => state.refresh)
+  useLiveProjectRead(refresh, projectId, {
+    intervalMs: PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS,
+    forceOnFocus: true
+  })
   const entry = useCurrentPullRequestStore((state) =>
     selectProjectCurrentPullRequest(state, projectId)
   )

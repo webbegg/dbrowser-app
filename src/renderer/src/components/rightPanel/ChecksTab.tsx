@@ -52,6 +52,7 @@ import {
   type GitStatusTone
 } from './checksTab.logic'
 import { pullRequestHeaderView } from './pullRequestHeader.logic'
+import { useLiveProjectRead } from './useLiveProjectRead'
 
 type OpenLink = ReturnType<typeof usePullRequestLinkOpener>
 
@@ -69,26 +70,6 @@ const GIT_STATUS_TONE: Readonly<Record<GitStatusTone, string>> = {
 function openPullRequestOnGitHub(url: string): Promise<void> {
   const open = window.desktopBridge?.openPullRequestUrl
   return open ? open(url) : Promise.reject(new Error('Open the desktop app to follow links.'))
-}
-
-/** Reads now, on window focus, and on an interval while the window is visible. */
-function useLiveLocalGitStatus(projectId: string): void {
-  const refresh = useLocalGitStatusStore((state) => state.refresh)
-  useEffect(() => {
-    const read = (): void => {
-      void refresh(projectId)
-    }
-    const onInterval = (): void => {
-      if (document.visibilityState === 'visible') read()
-    }
-    read()
-    const timer = setInterval(onInterval, CHECKS_REFRESH_INTERVAL_MS)
-    window.addEventListener('focus', read)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', read)
-    }
-  }, [projectId, refresh])
 }
 
 /** Follows a GitHub link without leaving the panel's own navigation. */
@@ -137,7 +118,8 @@ function Quiet({ children }: { children: ReactNode }): React.JSX.Element {
 }
 
 function GitStatusSection({ projectId }: { projectId: string }): React.JSX.Element {
-  useLiveLocalGitStatus(projectId)
+  const refresh = useLocalGitStatusStore((state) => state.refresh)
+  useLiveProjectRead(refresh, projectId, { intervalMs: CHECKS_REFRESH_INTERVAL_MS })
   const entry = useLocalGitStatusStore((state) => selectProjectLocalGitStatus(state, projectId))
   const view = gitStatusView(entry)
   return (
