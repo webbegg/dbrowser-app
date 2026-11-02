@@ -1,7 +1,9 @@
 /**
  * The pieces a changed file is shown with, in the Changes list and above an
  * opened file's diff: its directory dimmed and truncated in the middle with
- * the file name emphasized, and its small square status badge.
+ * the file name emphasized, and its small square status badge. In a narrow
+ * panel the directory gives way first; a name still too long is truncated at
+ * its end.
  */
 import type { LocalChangedFile } from '@shared/contracts/localChanges'
 import { MiddleTruncate } from '@renderer/components/ui/middle-truncate'
@@ -19,7 +21,10 @@ export function ChangedFilePath({ path }: { path: string }): React.JSX.Element {
           data-change-directory=""
         />
       ) : null}
-      <span className="min-w-0 shrink-0 truncate font-medium text-foreground" data-change-name="">
+      <span
+        className="min-w-0 shrink-[0.001] truncate font-medium text-foreground"
+        data-change-name=""
+      >
         {name}
       </span>
     </span>
