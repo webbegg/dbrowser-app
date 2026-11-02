@@ -3,7 +3,9 @@
  * Checks and Review, with a list/tree toggle at its trailing edge) above
  * the active tab's content. Changes lists the project's local changes and
  * carries their count on its label (read once when the panel opens, so the
- * count shows from any tab); All files browses the project's files. The
+ * count shows from any tab); All files browses the project's files; Checks
+ * gathers the branch's merge readiness (CI checks, unresolved review threads
+ * and local git status). The
  * list/tree toggle lays Changes out as a flat list or a folder tree, and is
  * remembered per project with the rest of the panel's layout.
  */
@@ -23,6 +25,7 @@ import {
 } from '@renderer/rightPanelStore'
 import { AllFilesTab } from './AllFilesTab'
 import { ChangesTab } from './ChangesTab'
+import { ChecksTab } from './ChecksTab'
 import { changesCount } from './changesTab.logic'
 
 const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
@@ -111,6 +114,7 @@ export function RightPanelFileTabs({
         {activeTab === 'changes' ? (
           <ChangesTab key={projectId} projectId={projectId} view={view} />
         ) : null}
+        {activeTab === 'checks' ? <ChecksTab key={projectId} projectId={projectId} /> : null}
       </Tabs.Panel>
     </Tabs.Root>
   )
