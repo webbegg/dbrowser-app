@@ -18,6 +18,7 @@ import {
   selectRightPanelBottomTab,
   selectRightPanelFileTab,
   setRightPanelBottomHeight,
+  setRightPanelChangesView,
   toggleRightPanel,
   toggleRightPanelBottomCollapsed,
   type ProjectRightPanel,
@@ -39,7 +40,8 @@ describe('projectRightPanel', () => {
       fileTab: 'changes',
       bottomTab: 'run',
       bottomHeight: DEFAULT_BOTTOM_PANEL_HEIGHT,
-      bottomCollapsed: false
+      bottomCollapsed: false,
+      changesView: 'list'
     })
   })
 })
@@ -114,6 +116,22 @@ describe('selectRightPanelFileTab', () => {
   })
 })
 
+describe('setRightPanelChangesView', () => {
+  it("switches the project's Changes between the list and the tree only", () => {
+    const before: RightPanelByProject = {
+      'project-1': layout({ isOpen: true }),
+      'project-2': layout()
+    }
+    const tree = setRightPanelChangesView(before, 'project-1', 'tree')
+    expect(tree).toEqual({
+      'project-1': layout({ isOpen: true, changesView: 'tree' }),
+      'project-2': layout()
+    })
+    expect(setRightPanelChangesView(tree, 'project-1', 'tree')).toBe(tree)
+    expect(setRightPanelChangesView(tree, 'project-1', 'list')).toEqual(before)
+  })
+})
+
 describe('selectRightPanelBottomTab', () => {
   it('switches the bottom tab and expands a collapsed bottom panel', () => {
     const before: RightPanelByProject = {
@@ -182,7 +200,8 @@ describe('decodePersistedRightPanel', () => {
       fileTab: 'review',
       bottomTab: 'network',
       bottomHeight: 222,
-      bottomCollapsed: true
+      bottomCollapsed: true,
+      changesView: 'tree'
     })
     expect(decodePersistedRightPanel({ byProjectId: { 'project-1': stored } })).toEqual({
       'project-1': stored
@@ -199,6 +218,7 @@ describe('decodePersistedRightPanel', () => {
             bottomTab: 'shell',
             bottomHeight: 'tall',
             bottomCollapsed: 1,
+            changesView: 'grid',
             width: 300
           }
         },

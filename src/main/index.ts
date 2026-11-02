@@ -576,6 +576,15 @@ app.whenReady().then(async () => {
   const settings = await settingsStore.load()
   nativeTheme.themeSource = settings.appearanceMode
 
+  // Git reads of a project's folder for the right panel: Changes, and All files.
+  const localChangesService = createLocalChangesService({
+    runCommand,
+    env: () => process.env,
+    getProject: (projectId) => projectService.getProject(projectId),
+    // Git is found through the login-shell PATH.
+    ready: shellEnvironmentReady
+  })
+
   registerIpcHandlers({
     ipc: trustedIpc,
     workspace: activeWorkspace,
@@ -607,13 +616,8 @@ app.whenReady().then(async () => {
         input
       ),
     devServers: devServerService,
-    localChanges: createLocalChangesService({
-      runCommand,
-      env: () => process.env,
-      getProject: (projectId) => projectService.getProject(projectId),
-      // Git is found through the login-shell PATH.
-      ready: shellEnvironmentReady
-    }),
+    localChanges: localChangesService,
+    projectFiles: localChangesService,
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,

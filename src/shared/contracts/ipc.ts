@@ -16,6 +16,12 @@ import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from '.
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { CurrentPullRequestInput, CurrentPullRequestResponse } from './currentPullRequest'
 import type { LocalChangesInput, LocalChangesResponse } from './localChanges'
+import type {
+  ProjectFileInput,
+  ProjectFileResponse,
+  ProjectFilesInput,
+  ProjectFilesResponse
+} from './projectFiles'
 import type { LocalServersSnapshot } from './localServers'
 import type {
   McpAgentActionInput,
@@ -160,6 +166,9 @@ export const IPC_CHANNELS = {
   devServerEvent: 'desktop:dev-server-event',
   // The right panel's Changes tab (`localChanges.ts`).
   getLocalChanges: 'desktop:get-local-changes',
+  // The right panel's All files tab (`projectFiles.ts`).
+  listProjectFiles: 'desktop:list-project-files',
+  readProjectFile: 'desktop:read-project-file',
   projectEnvGet: 'desktop:project-env-get',
   projectEnvSetFileValue: 'desktop:project-env-set-file-value',
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
@@ -454,6 +463,13 @@ export interface DesktopBridge {
    * Main resolves the project's folder; the renderer never sends a path.
    */
   getLocalChanges: (input: LocalChangesInput) => Promise<LocalChangesResponse>
+  /** The project's files (tracked plus untracked, not ignored), or a typed error. */
+  listProjectFiles: (input: ProjectFilesInput) => Promise<ProjectFilesResponse>
+  /**
+   * One project file's contents, read only. Main refuses a path that leads
+   * outside the project's folder (`..`, absolute, or through a symbolic link).
+   */
+  readProjectFile: (input: ProjectFileInput) => Promise<ProjectFileResponse>
   /**
    * The project's `.env*` files (root folder only, with whether git ignores
    * them), its app overrides, and its secrets' keys (never their values).
