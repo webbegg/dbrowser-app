@@ -104,7 +104,12 @@ async function status(dir: string): Promise<LocalGitStatusResponse> {
   }).status({ projectId: 'project-1' })
 }
 
-describe.runIf(hasGit())('local git status with git', () => {
+// Every case spawns 10 to 20 real git processes; at about 90ms a spawn on
+// macOS one case takes 2 to 3s alone, so the 5s default times out under the
+// full suite's parallel load.
+const REAL_GIT_TIMEOUT_MS = 30_000
+
+describe.runIf(hasGit())('local git status with git', { timeout: REAL_GIT_TIMEOUT_MS }, () => {
   it('reports a clean branch level with its upstream', async () => {
     const dir = await cloneRepo({ 'README.md': 'hello\n' })
 
