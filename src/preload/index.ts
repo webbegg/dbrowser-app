@@ -133,6 +133,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, input),
   submitPullRequestReview: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.submitPullRequestReview, input),
+  mergePullRequest: (input) => ipcRenderer.invoke(IPC_CHANNELS.mergePullRequest, input),
   openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
   openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
   openAgentTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenAgent, input),

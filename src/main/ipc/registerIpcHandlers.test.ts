@@ -332,7 +332,8 @@ beforeEach(() => {
     reviewThreads: vi.fn(async () => THREADS_RESPONSE),
     replyToReviewThread: vi.fn(async () => ({ ok: true }) as const),
     setReviewThreadResolved: vi.fn(async () => ({ ok: true }) as const),
-    submitReview: vi.fn(async () => ({ ok: true, state: 'APPROVED' }) as const)
+    submitReview: vi.fn(async () => ({ ok: true, state: 'APPROVED' }) as const),
+    merge: vi.fn(async () => ({ ok: true, sha: 'd'.repeat(40) }) as const)
   }
   currentPullRequest = { current: vi.fn(async () => CURRENT_PULL_REQUEST) }
   openExternal = vi.fn(async () => undefined)
@@ -1554,6 +1555,57 @@ describe('review submit channel', () => {
       await expect(invoke(IPC_CHANNELS.submitPullRequestReview, bad)).rejects.toThrow(TypeError)
     }
     expect(pullRequests.submitReview).toHaveBeenCalledTimes(1)
+  })
+})
+
+const MERGE_INPUT = {
+  projectId: PROJECT.id,
+  repository: 'acme/web',
+  number: 7,
+  headSha: 'a'.repeat(40)
+}
+
+describe('merge channel', () => {
+  it('merges from a checked input only: no method, no token, no other field', async () => {
+    expect(IPC_CHANNELS.mergePullRequest).toBe('desktop:merge-pull-request')
+    await expect(
+      invoke(IPC_CHANNELS.mergePullRequest, {
+        ...MERGE_INPUT,
+        token: 'ghp_x',
+        mergeMethod: 'rebase'
+      })
+    ).resolves.toEqual({ ok: true, sha: 'd'.repeat(40) })
+    expect(pullRequests.merge).toHaveBeenCalledWith(MERGE_INPUT)
+    for (const bad of [
+      { ...MERGE_INPUT, headSha: 'main' },
+      { ...MERGE_INPUT, repository: 'acme' },
+      { ...MERGE_INPUT, number: 0 },
+      { ...MERGE_INPUT, projectId: '' },
+      null
+    ]) {
+      await expect(invoke(IPC_CHANNELS.mergePullRequest, bad)).rejects.toThrow(TypeError)
+    }
+    expect(pullRequests.merge).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects the merge channel from a non-app sender without reaching the service', async () => {
+    electron.handlers.clear()
+    electron.listeners.clear()
+    const trusted = createTrustedIpc({
+      ipcMain: {
+        handle: ((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+          electron.handlers.set(channel, handler)
+        }) as never,
+        on: ((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+          electron.listeners.set(channel, listener)
+        }) as never
+      },
+      isTrusted: () => false,
+      warn: () => undefined
+    })
+    registerIpcHandlers({ ...deps, ipc: trusted })
+    await expect(invoke(IPC_CHANNELS.mergePullRequest, MERGE_INPUT)).rejects.toThrow()
+    expect(pullRequests.merge).not.toHaveBeenCalled()
   })
 })
 
