@@ -32,17 +32,22 @@ describe('createCurrentPullRequestStore', () => {
     expect(selectProjectCurrentPullRequest(store.getState(), 'other').response).toBeNull()
   })
 
-  it('folds a read asked for while one is in flight into it', async () => {
-    let resolve: (value: CurrentPullRequestResponse) => void = () => undefined
-    const getCurrentPullRequest = vi.fn(
-      () => new Promise<CurrentPullRequestResponse>((done) => (resolve = done))
-    )
+  it('asks past the cache again when the window regains focus during a read', async () => {
+    const resolvers: ((value: CurrentPullRequestResponse) => void)[] = []
+    const getCurrentPullRequest = vi.fn<
+      (input: { projectId: string; refresh?: boolean }) => Promise<CurrentPullRequestResponse>
+    >(() => new Promise((done) => resolvers.push(done)))
     const store = createCurrentPullRequestStore(() => ({ getCurrentPullRequest }))
-    const first = store.getState().refresh('web')
-    const second = store.getState().refresh('web')
-    resolve(ANSWER)
-    await Promise.all([first, second])
-    expect(getCurrentPullRequest).toHaveBeenCalledTimes(1)
+    void store.getState().refresh('web')
+    const forced = store.getState().refresh('web', { force: true })
+    resolvers[0]?.(ANSWER)
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2))
+    resolvers[1]?.(ANSWER)
+    await forced
+    expect(getCurrentPullRequest.mock.calls).toEqual([
+      [{ projectId: 'web' }],
+      [{ projectId: 'web', refresh: true }]
+    ])
   })
 
   it('keeps a rejected call, or a missing bridge, as loadError', async () => {

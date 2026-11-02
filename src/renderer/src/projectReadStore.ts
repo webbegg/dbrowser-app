@@ -5,9 +5,13 @@
  *
  * A read keeps the previous answer on screen until the next one arrives, so
  * a refresh never flashes the view away, and reads of one project never
- * overlap: a refresh asked for while one is in flight is folded into it.
- * `force` is handed to the read (the pull request store uses it to skip
- * main's short GitHub cache).
+ * overlap. A refresh is always answered by a read that starts after it was
+ * asked for: one asked for while a read is in flight waits for it and then
+ * reads again, so a refresh after a change (an agent edit, a merge) never
+ * settles with an answer from before it. Every refresh asked for during one
+ * read shares that single next read, forced if any of them was. `force` is
+ * handed to the read (the pull request store uses it to skip main's short
+ * GitHub cache).
  *
  * Main's typed errors are kept as the answer; a read that rejects (or no
  * desktop bridge at all) is kept as `loadError`. A forgotten project's
@@ -49,10 +53,16 @@ export type ProjectReader<Response> = (
 
 export type ProjectReadStore<Response> = UseBoundStore<StoreApi<ProjectReadStoreState<Response>>>
 
+/** One project's reads: the one in flight, and the one asked for after it started. */
+interface ReadLane {
+  readonly running: Promise<void>
+  queued: { force: boolean; readonly settled: Promise<void> } | null
+}
+
 export function createProjectReadStore<Response>(
   read: ProjectReader<Response>
 ): ProjectReadStore<Response> {
-  const inFlight = new Map<string, Promise<void>>()
+  const lanes = new Map<string, ReadLane>()
 
   return create<ProjectReadStoreState<Response>>()((set, get) => {
     const update = (projectId: string, change: Partial<ProjectRead<Response>>): void =>
@@ -75,16 +85,32 @@ export function createProjectReadStore<Response>(
       }
     }
 
+    // `readAndStore` never rejects, so a lane always moves on.
+    const start = (projectId: string, force: boolean): Promise<void> => {
+      const lane: ReadLane = { running: readAndStore(projectId, force), queued: null }
+      lanes.set(projectId, lane)
+      void lane.running.then(() => {
+        if (lanes.get(projectId) === lane && lane.queued === null) lanes.delete(projectId)
+      })
+      return lane.running
+    }
+
     return {
       byProjectId: {},
       refresh: (projectId, options) => {
-        const pending = inFlight.get(projectId)
-        if (pending) return pending
-        const next = readAndStore(projectId, options?.force === true).finally(() =>
-          inFlight.delete(projectId)
-        )
-        inFlight.set(projectId, next)
-        return next
+        const force = options?.force === true
+        const lane = lanes.get(projectId)
+        if (!lane) return start(projectId, force)
+        if (lane.queued) {
+          lane.queued.force ||= force
+          return lane.queued.settled
+        }
+        const queued: { force: boolean; settled: Promise<void> } = {
+          force,
+          settled: lane.running.then(() => start(projectId, queued.force))
+        }
+        lane.queued = queued
+        return queued.settled
       },
       forgetProject: (projectId) =>
         set((state) => {
