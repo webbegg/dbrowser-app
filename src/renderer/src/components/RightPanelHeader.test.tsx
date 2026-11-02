@@ -113,12 +113,17 @@ describe('RightPanel pull request header', () => {
     expect(getCurrentPullRequest).toHaveBeenCalledWith({ projectId: 'project-1' })
   })
 
-  it('shows the number as a chip that opens the pull request on GitHub', async () => {
+  it('shows the number as a chip, with an open-on-GitHub button beside it', async () => {
     await renderPanel()
-    const chip = header().querySelector<HTMLButtonElement>('[data-pull-request-chip]')
+    const chip = header().querySelector('[data-pull-request-chip]')
     expect(chip?.textContent).toBe('#42')
-    expect(chip?.getAttribute('aria-label')).toBe('Open pull request #42 on GitHub')
-    act(() => chip?.click())
+    expect(chip?.tagName).not.toBe('BUTTON')
+    const open = header().querySelector<HTMLButtonElement>(
+      'button[aria-label="Open pull request #42 on GitHub"]'
+    )
+    expect(open).not.toBeNull()
+    expect(chip?.contains(open ?? null)).toBe(false)
+    act(() => open?.click())
     expect(openPullRequestUrl).toHaveBeenCalledWith('https://github.com/acme/web/pull/42')
   })
 

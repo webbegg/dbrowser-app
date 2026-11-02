@@ -1,7 +1,7 @@
 /**
  * The right panel's header, at titlebar height: the pull request whose head
- * is the project's checked-out branch, as a `#number` chip that opens it on
- * GitHub, and its merge status as an icon and text. The header is tinted
+ * is the project's checked-out branch, as a `#number` chip with an
+ * open-on-GitHub button beside it, and its merge status as an icon and text. The header is tinted
  * green when the pull request is ready to merge, as Conductor's is. Without
  * a pull request it shows the branch name; when there cannot be one it says
  * why (not a git repository, no GitHub remote, signed out). A named branch
@@ -92,17 +92,23 @@ function MergeStatus({ status }: { status: PullRequestMergeStatus }): React.JSX.
 function PullRequestChip({ number, url }: { number: number; url: string }): React.JSX.Element {
   const openLink = usePullRequestLinkOpener(openPullRequestOnGitHub)
   return (
-    <button
-      type="button"
-      className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background/60 px-1.5 font-medium text-foreground text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]"
-      aria-label={`Open pull request #${number} on GitHub`}
-      title="Open on GitHub"
-      onClick={() => openLink({ kind: 'github', url })}
-      data-pull-request-chip=""
-    >
-      <GitPullRequestArrowIcon aria-hidden className="size-3.5 text-muted-foreground" />#{number}
-      <ArrowUpRightIcon aria-hidden className="size-3 text-muted-foreground" />
-    </button>
+    <span className="flex shrink-0 items-center gap-0.5">
+      <span
+        className="flex h-6 items-center gap-1 rounded-md border border-border bg-background/60 px-1.5 font-medium text-foreground text-xs"
+        data-pull-request-chip=""
+      >
+        <GitPullRequestArrowIcon aria-hidden className="size-3.5 text-muted-foreground" />#{number}
+      </span>
+      <button
+        type="button"
+        className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]"
+        aria-label={`Open pull request #${number} on GitHub`}
+        title="Open on GitHub"
+        onClick={() => openLink({ kind: 'github', url })}
+      >
+        <ArrowUpRightIcon aria-hidden className="size-3.5" />
+      </button>
+    </span>
   )
 }
 
