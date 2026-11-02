@@ -5,7 +5,8 @@
  * carries their count on its label (read once when the panel opens, so the
  * count shows from any tab); All files browses the project's files. The
  * list/tree toggle lays Changes out as a flat list or a folder tree, and is
- * remembered per project with the rest of the panel's layout.
+ * remembered per project with the rest of the panel's layout. Review asks
+ * the agent to review the changes.
  */
 import { Tabs } from '@base-ui/react/tabs'
 import { EyeIcon, FolderTreeIcon, ListIcon } from 'lucide-react'
@@ -24,6 +25,7 @@ import {
 import { AllFilesTab } from './AllFilesTab'
 import { ChangesTab } from './ChangesTab'
 import { changesCount } from './changesTab.logic'
+import { ReviewTab } from './ReviewTab'
 
 const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
   allFiles: 'All files',
@@ -111,6 +113,7 @@ export function RightPanelFileTabs({
         {activeTab === 'changes' ? (
           <ChangesTab key={projectId} projectId={projectId} view={view} />
         ) : null}
+        {activeTab === 'review' ? <ReviewTab key={projectId} projectId={projectId} /> : null}
       </Tabs.Panel>
     </Tabs.Root>
   )
