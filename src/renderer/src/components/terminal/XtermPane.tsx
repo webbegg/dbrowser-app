@@ -1,5 +1,5 @@
 /**
- * The xterm surface of one terminal session, shared by the drawer's tabs and
+ * The xterm surface of one terminal session, shared by the Terminal tab and
  * onboarding's setup terminals. Mounting attaches to the session through
  * `source` at the fitted size, replays its snapshot, then streams live
  * output; keystrokes and size changes go back through `source`. Unmounting
@@ -23,7 +23,7 @@ const FALLBACK_SIZE = { cols: 80, rows: 24 }
 /** Links the terminal may open (in the system browser, via the window open handler). */
 const OPENABLE_LINK = /^https?:\/\//i
 
-/** Where a pane's session lives: a drawer tab or a setup terminal. */
+/** Where a pane's session lives: a terminal tab or a setup terminal. */
 export interface XtermSessionSource {
   /** Opens (or re-attaches to) the session at this size; returns the detach function. */
   attach(
@@ -91,7 +91,7 @@ export function XtermPane({
     terminal.loadAddon(new WebLinksAddon(openLink))
     terminal.loadAddon(new Unicode11Addon())
     terminal.unicode.activeVersion = '11'
-    // Let the drawer toggle reach the window listener instead of the shell.
+    // Let the terminal toggle reach the window listener instead of the shell.
     terminal.attachCustomKeyEventHandler(
       (event) =>
         resolveShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS, {

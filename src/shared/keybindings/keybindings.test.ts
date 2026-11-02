@@ -388,7 +388,7 @@ describe('resolveShortcutCommand', () => {
     )
   })
 
-  it('toggles the terminal drawer with mod+j, from inside the terminal only on macOS', () => {
+  it('toggles the terminals with mod+j, from inside the terminal only on macOS', () => {
     const cmdJ = event({ key: 'j', code: 'KeyJ', metaKey: true })
     const ctrlJ = event({ key: 'j', code: 'KeyJ', ctrlKey: true })
     assert.strictEqual(

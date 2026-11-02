@@ -1,36 +1,77 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
- * Pure state of the right panel, per project: whether it is open and which
- * tab it shows. Upstream keeps an ordered set of surfaces per chat thread;
- * dbrowser keys by project and has one fixed tab per kind, so a project only
- * remembers its visibility and active kind.
+ * Pure state of the right panel, per project: its layout. Upstream keeps an
+ * ordered set of surfaces per chat thread; dbrowser keys by project and
+ * stacks fixed regions (a header, the file tabs, then a bottom panel with
+ * its own tabs), so a project remembers whether the panel is open, which
+ * file tab and which bottom tab it shows, the bottom panel's height,
+ * whether it is collapsed to its tab row, and whether Changes shows a flat
+ * list or a folder tree.
  *
- * Kinds are listed in tab order: the dev server's output, then the browser's
- * console and its network calls (the environment became a page of its own);
- * later phases add theirs here.
+ * Tabs are listed in tab order.
  */
 
-export const RIGHT_PANEL_KINDS = ['devServer', 'console', 'network'] as const
-export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number]
+export const RIGHT_PANEL_FILE_TABS = ['allFiles', 'changes', 'checks', 'review'] as const
+export type RightPanelFileTab = (typeof RIGHT_PANEL_FILE_TABS)[number]
 
-/** The tab a project's panel opens on the first time. */
-export const DEFAULT_RIGHT_PANEL_KIND: RightPanelKind = RIGHT_PANEL_KINDS[0]
+export const RIGHT_PANEL_BOTTOM_TABS = ['run', 'terminal', 'console', 'network'] as const
+export type RightPanelBottomTab = (typeof RIGHT_PANEL_BOTTOM_TABS)[number]
+
+/** How the Changes tab lays out its files: a flat list, or a folder tree. */
+export const RIGHT_PANEL_CHANGES_VIEWS = ['list', 'tree'] as const
+export type RightPanelChangesView = (typeof RIGHT_PANEL_CHANGES_VIEWS)[number]
+
+export const DEFAULT_RIGHT_PANEL_FILE_TAB: RightPanelFileTab = 'changes'
+export const DEFAULT_RIGHT_PANEL_BOTTOM_TAB: RightPanelBottomTab = 'run'
+
+/** The bottom panel's height, in pixels, before the user drags the split. */
+export const DEFAULT_BOTTOM_PANEL_HEIGHT = 280
+export const MIN_BOTTOM_PANEL_HEIGHT = 120
+/** What the split always leaves to the file area above it. */
+export const MIN_FILE_AREA_HEIGHT = 160
 
 export interface ProjectRightPanel {
   readonly isOpen: boolean
-  /** The tab the panel shows, kept while it is hidden so reopening restores it. */
-  readonly activeKind: RightPanelKind
+  /** Kept while the panel is hidden so reopening restores it. */
+  readonly fileTab: RightPanelFileTab
+  readonly bottomTab: RightPanelBottomTab
+  /** The bottom panel's height in pixels while expanded. */
+  readonly bottomHeight: number
+  /** Whether the bottom panel shows only its tab row. */
+  readonly bottomCollapsed: boolean
+  /** The list/tree toggle on the file tab row. */
+  readonly changesView: RightPanelChangesView
 }
 
 export type RightPanelByProject = Readonly<Record<string, ProjectRightPanel>>
 
 export const CLOSED_RIGHT_PANEL: ProjectRightPanel = {
   isOpen: false,
-  activeKind: DEFAULT_RIGHT_PANEL_KIND
+  fileTab: DEFAULT_RIGHT_PANEL_FILE_TAB,
+  bottomTab: DEFAULT_RIGHT_PANEL_BOTTOM_TAB,
+  bottomHeight: DEFAULT_BOTTOM_PANEL_HEIGHT,
+  bottomCollapsed: false,
+  changesView: 'list'
 }
 
-export function isRightPanelKind(value: unknown): value is RightPanelKind {
-  return typeof value === 'string' && (RIGHT_PANEL_KINDS as readonly string[]).includes(value)
+function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && (values as readonly string[]).includes(value)
+}
+
+export function isRightPanelFileTab(value: unknown): value is RightPanelFileTab {
+  return isOneOf(RIGHT_PANEL_FILE_TABS, value)
+}
+
+export function isRightPanelBottomTab(value: unknown): value is RightPanelBottomTab {
+  return isOneOf(RIGHT_PANEL_BOTTOM_TABS, value)
+}
+
+export function isRightPanelChangesView(value: unknown): value is RightPanelChangesView {
+  return isOneOf(RIGHT_PANEL_CHANGES_VIEWS, value)
+}
+
+function isHeight(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
 export function projectRightPanel(
@@ -40,44 +81,120 @@ export function projectRightPanel(
   return byProjectId[projectId] ?? CLOSED_RIGHT_PANEL
 }
 
-function withProject(
+function sameLayout(a: ProjectRightPanel, b: ProjectRightPanel): boolean {
+  return (
+    a.isOpen === b.isOpen &&
+    a.fileTab === b.fileTab &&
+    a.bottomTab === b.bottomTab &&
+    a.bottomHeight === b.bottomHeight &&
+    a.bottomCollapsed === b.bottomCollapsed &&
+    a.changesView === b.changesView
+  )
+}
+
+/** Applies `change` to the project's layout; an unchanged layout returns the same map. */
+function updateProject(
   byProjectId: RightPanelByProject,
   projectId: string,
-  next: ProjectRightPanel
+  change: Partial<ProjectRightPanel>
 ): RightPanelByProject {
   const current = byProjectId[projectId]
-  if (current && current.isOpen === next.isOpen && current.activeKind === next.activeKind) {
-    return byProjectId
-  }
+  const next = { ...(current ?? CLOSED_RIGHT_PANEL), ...change }
+  if (current && sameLayout(current, next)) return byProjectId
   return { ...byProjectId, [projectId]: next }
 }
 
-/** Shows the project's panel on `kind`. */
-export function openRightPanel(
-  byProjectId: RightPanelByProject,
-  projectId: string,
-  kind: RightPanelKind
-): RightPanelByProject {
-  return withProject(byProjectId, projectId, { isOpen: true, activeKind: kind })
-}
-
-/** Hides the project's panel, keeping its tab. */
-export function closeRightPanel(
-  byProjectId: RightPanelByProject,
-  projectId: string
-): RightPanelByProject {
-  const current = byProjectId[projectId]
-  if (!current?.isOpen) return byProjectId
-  return withProject(byProjectId, projectId, { ...current, isOpen: false })
-}
-
-/** Shows the project's panel on its last tab, or hides it. */
+/** Shows the project's panel on its last layout, or hides it. */
 export function toggleRightPanel(
   byProjectId: RightPanelByProject,
   projectId: string
 ): RightPanelByProject {
   const current = projectRightPanel(byProjectId, projectId)
-  return withProject(byProjectId, projectId, { ...current, isOpen: !current.isOpen })
+  return updateProject(byProjectId, projectId, { isOpen: !current.isOpen })
+}
+
+/** Hides the project's panel, keeping its layout. */
+export function closeRightPanel(
+  byProjectId: RightPanelByProject,
+  projectId: string
+): RightPanelByProject {
+  if (!byProjectId[projectId]?.isOpen) return byProjectId
+  return updateProject(byProjectId, projectId, { isOpen: false })
+}
+
+/** Shows the project's panel on `tab` of the bottom panel, expanded so the tab is visible. */
+export function openRightPanelBottomTab(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  tab: RightPanelBottomTab
+): RightPanelByProject {
+  return updateProject(byProjectId, projectId, {
+    isOpen: true,
+    bottomTab: tab,
+    bottomCollapsed: false
+  })
+}
+
+/** Whether the panel is open with `tab` showing in its expanded bottom panel. */
+export function isRightPanelBottomTabShown(
+  layout: ProjectRightPanel,
+  tab: RightPanelBottomTab
+): boolean {
+  return layout.isOpen && layout.bottomTab === tab && !layout.bottomCollapsed
+}
+
+export function selectRightPanelFileTab(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  tab: RightPanelFileTab
+): RightPanelByProject {
+  return updateProject(byProjectId, projectId, { fileTab: tab })
+}
+
+export function setRightPanelChangesView(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  view: RightPanelChangesView
+): RightPanelByProject {
+  return updateProject(byProjectId, projectId, { changesView: view })
+}
+
+/** Picking a bottom tab shows it, so a collapsed bottom panel expands. */
+export function selectRightPanelBottomTab(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  tab: RightPanelBottomTab
+): RightPanelByProject {
+  return updateProject(byProjectId, projectId, { bottomTab: tab, bottomCollapsed: false })
+}
+
+export function toggleRightPanelBottomCollapsed(
+  byProjectId: RightPanelByProject,
+  projectId: string
+): RightPanelByProject {
+  const current = projectRightPanel(byProjectId, projectId)
+  return updateProject(byProjectId, projectId, { bottomCollapsed: !current.bottomCollapsed })
+}
+
+/** Saves the split; the height is clamped where it renders, against the panel's own height. */
+export function setRightPanelBottomHeight(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  height: number
+): RightPanelByProject {
+  if (!isHeight(height)) return byProjectId
+  return updateProject(byProjectId, projectId, { bottomHeight: Math.round(height) })
+}
+
+/**
+ * The bottom panel's rendered height inside a panel `panelHeight` pixels
+ * tall: at least its minimum, and never so tall that the file area above it
+ * drops below its own minimum.
+ */
+export function clampBottomPanelHeight(height: number, panelHeight: number): number {
+  const safe = Number.isFinite(height) ? Math.round(height) : DEFAULT_BOTTOM_PANEL_HEIGHT
+  const max = Math.max(MIN_BOTTOM_PANEL_HEIGHT, Math.floor(panelHeight - MIN_FILE_AREA_HEIGHT))
+  return Math.min(Math.max(safe, MIN_BOTTOM_PANEL_HEIGHT), max)
 }
 
 export function forgetRightPanelProject(
@@ -96,9 +213,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Reads the persisted `{ byProjectId }` payload back, keeping only the known
- * fields of well-formed entries; an unknown kind (one since removed, like
- * the old Environment tab) falls back to the default tab. Anything else
- * (the global v1 payload included) reads as nothing.
+ * fields of well-formed entries; a field that is missing, of the wrong type
+ * or an unknown tab falls back to its default. Anything else reads as
+ * nothing.
  */
 export function decodePersistedRightPanel(value: unknown): RightPanelByProject {
   if (!isRecord(value) || !isRecord(value.byProjectId)) return {}
@@ -107,7 +224,16 @@ export function decodePersistedRightPanel(value: unknown): RightPanelByProject {
     if (!isRecord(entry)) continue
     decoded[projectId] = {
       isOpen: entry.isOpen === true,
-      activeKind: isRightPanelKind(entry.activeKind) ? entry.activeKind : DEFAULT_RIGHT_PANEL_KIND
+      fileTab: isRightPanelFileTab(entry.fileTab) ? entry.fileTab : DEFAULT_RIGHT_PANEL_FILE_TAB,
+      bottomTab: isRightPanelBottomTab(entry.bottomTab)
+        ? entry.bottomTab
+        : DEFAULT_RIGHT_PANEL_BOTTOM_TAB,
+      bottomHeight: isHeight(entry.bottomHeight)
+        ? Math.round(entry.bottomHeight)
+        : DEFAULT_BOTTOM_PANEL_HEIGHT,
+      bottomCollapsed: entry.bottomCollapsed === true,
+      // Layouts saved before the toggle existed have no view, and read as the list.
+      changesView: isRightPanelChangesView(entry.changesView) ? entry.changesView : 'list'
     }
   }
   return decoded

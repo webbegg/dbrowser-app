@@ -228,7 +228,7 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate()
   const { appearanceMode, setAppearanceMode } = useTheme()
   const toggleProjectRightPanel = useRightPanelStore((store) => store.toggle)
-  const openProjectRightPanel = useRightPanelStore((store) => store.open)
+  const openProjectRightPanel = useRightPanelStore((store) => store.openBottomTab)
   const projects = useProjectsStore((state) => state.projects) ?? NO_PROJECTS
   const activeProjectId = useActiveWorkspaceStore((state) => state.activeProjectId)
   const addProjectToList = useProjectsStore((state) => state.addProject)

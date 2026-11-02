@@ -10,6 +10,8 @@ export interface RunCommandOptions {
   readonly timeoutMs: number
   readonly env?: NodeJS.ProcessEnv
   readonly cwd?: string
+  /** Characters kept per stream; defaults to 256 KiB. Output past it is dropped. */
+  readonly maxOutputChars?: number
 }
 
 export interface CommandOutput {
@@ -52,6 +54,7 @@ export const runCommand: RunCommand = (command, args, options) =>
     let stdout = ''
     let stderr = ''
     let settled = false
+    const maxOutputChars = options.maxOutputChars ?? MAX_OUTPUT_CHARS
 
     const child = spawn(command, [...args], {
       env: options.env ?? process.env,
@@ -74,10 +77,10 @@ export const runCommand: RunCommand = (command, args, options) =>
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
-      if (stdout.length < MAX_OUTPUT_CHARS) stdout += chunk
+      if (stdout.length < maxOutputChars) stdout += chunk
     })
     child.stderr.on('data', (chunk: string) => {
-      if (stderr.length < MAX_OUTPUT_CHARS) stderr += chunk
+      if (stderr.length < maxOutputChars) stderr += chunk
     })
     child.on('error', (error) => {
       if (settled) return

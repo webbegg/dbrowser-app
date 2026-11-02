@@ -6,11 +6,7 @@ import type {
   TerminalSnapshot,
   TerminalSummary
 } from '@shared/contracts/terminal'
-import {
-  createTerminalStore,
-  TERMINAL_DRAWER_STORAGE_KEY,
-  type TerminalBridge
-} from './terminalStore'
+import { createTerminalStore, type TerminalBridge } from './terminalStore'
 
 function snapshotFor(input: TerminalOpenInput, history = ''): TerminalSnapshot {
   return {
@@ -93,14 +89,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** A localStorage holding a drawer left open on `projectIds` by the last launch. */
-function persistOpenDrawers(projectIds: string[]): void {
-  const items = new Map<string, string>([
-    [
-      TERMINAL_DRAWER_STORAGE_KEY,
-      JSON.stringify({ state: { drawerHeight: 280, openProjectIds: projectIds }, version: 1 })
-    ]
-  ])
+/** A localStorage holding `items`, standing in for the last launch's. */
+function stubLocalStorage(items: Map<string, string>): void {
   vi.stubGlobal('localStorage', {
     getItem: (name: string) => items.get(name) ?? null,
     setItem: (name: string, value: string) => items.set(name, value),
@@ -109,60 +99,41 @@ function persistOpenDrawers(projectIds: string[]): void {
 }
 
 describe('terminalStore', () => {
-  it('opens the drawer with a first terminal once the sessions are loaded', async () => {
+  it('starts the first terminal when the user asks for the terminals, once loaded', async () => {
     const store = setup()
 
-    store.getState().toggleDrawer('project-1')
+    store.getState().ensureTerminal('project-1')
     await vi.waitFor(() => expect(store.getState().projects['project-1']?.tabs).toHaveLength(1))
 
     expect(store.getState().projects['project-1']).toMatchObject({
-      drawerOpen: true,
+      loaded: true,
       activeTerminalId: 'term-1',
       tabs: [{ terminalId: 'term-1', title: 'Terminal 1', status: 'starting' }]
     })
   })
 
-  it('starts no shell on relaunch for a drawer left open, and closes it when nothing runs', async () => {
-    persistOpenDrawers(['project-1'])
+  it('starts no shell when the project page loads its sessions', async () => {
     const store = setup()
-    expect(store.getState().projects['project-1']?.drawerOpen).toBe(true)
 
     await store.getState().loadTerminals('project-1')
 
     expect(store.getState().projects['project-1']).toMatchObject({
-      drawerOpen: false,
+      loaded: true,
       tabs: [],
       activeTerminalId: null
     })
     expect(bridge.openTerminal).not.toHaveBeenCalled()
   })
 
-  it("keeps a drawer left open on relaunch when main still runs the project's shells", async () => {
-    persistOpenDrawers(['project-1'])
-    bridge.listed = [listed('kept-1')]
-    const store = setup()
-
-    await store.getState().loadTerminals('project-1')
-
-    expect(store.getState().projects['project-1']).toMatchObject({
-      drawerOpen: true,
-      activeTerminalId: 'kept-1'
-    })
-    expect(store.getState().projects['project-1']?.tabs).toHaveLength(1)
-  })
-
-  it('starts the first shell when the user opens the drawer while the page loads', async () => {
+  it('starts the first shell when the user asks for the terminals while the page loads', async () => {
     const store = setup()
 
     const pageLoad = store.getState().loadTerminals('project-1')
-    store.getState().setDrawerOpen('project-1', true)
+    store.getState().ensureTerminal('project-1')
     await pageLoad
     await vi.waitFor(() => expect(store.getState().projects['project-1']?.tabs).toHaveLength(1))
 
-    expect(store.getState().projects['project-1']).toMatchObject({
-      drawerOpen: true,
-      activeTerminalId: 'term-1'
-    })
+    expect(store.getState().projects['project-1']?.activeTerminalId).toBe('term-1')
   })
 
   it("restores main's sessions as tabs instead of starting a new one", async () => {
@@ -170,11 +141,38 @@ describe('terminalStore', () => {
     bridge.listed = [listed('kept-1'), listed('kept-2')]
 
     await store.getState().loadTerminals('project-1')
-    store.getState().toggleDrawer('project-1')
+    store.getState().ensureTerminal('project-1')
 
     const project = store.getState().projects['project-1']
     expect(project?.tabs.map((entry) => entry.terminalId)).toEqual(['kept-1', 'kept-2'])
     expect(project?.activeTerminalId).toBe('kept-1')
+  })
+
+  it("keeps main's sessions when the user asks for the terminals before they load", async () => {
+    const store = setup()
+    bridge.listed = [listed('kept-1')]
+
+    store.getState().ensureTerminal('project-1')
+    await vi.waitFor(() => expect(store.getState().projects['project-1']?.loaded).toBe(true))
+
+    expect(store.getState().projects['project-1']?.tabs.map((entry) => entry.terminalId)).toEqual([
+      'kept-1'
+    ])
+  })
+
+  it('removes the drawer layout an earlier version saved', () => {
+    const items = new Map([
+      [
+        'dbrowser:terminal-drawer:v1',
+        JSON.stringify({ state: { drawerHeight: 280, openProjectIds: ['project-1'] }, version: 1 })
+      ]
+    ])
+    stubLocalStorage(items)
+
+    const store = setup()
+
+    expect(items.has('dbrowser:terminal-drawer:v1')).toBe(false)
+    expect(store.getState().projects).toEqual({})
   })
 
   it("drops a terminal's events while its open is in flight, then streams to the view", async () => {
@@ -259,17 +257,6 @@ describe('terminalStore', () => {
       activeTerminalId: 'c',
       tabs: [{ terminalId: 'a' }, { terminalId: 'c' }]
     })
-  })
-
-  it('closes the drawer with its last tab', async () => {
-    const store = setup()
-    bridge.listed = [listed('a')]
-    await store.getState().loadTerminals('project-1')
-    store.getState().toggleDrawer('project-1')
-
-    await store.getState().closeTerminal('project-1', 'a')
-
-    expect(store.getState().projects['project-1']?.drawerOpen).toBe(false)
   })
 
   it('restarts an exited tab as a fresh session under the same id', async () => {
@@ -370,10 +357,10 @@ describe('terminalStore', () => {
     expect(bridge.onTerminalEvent).toHaveBeenCalledTimes(1)
   })
 
-  it("forgets a removed project's tabs and drawer, and ignores its late events", async () => {
+  it("forgets a removed project's tabs, and ignores its late events", async () => {
     const store = setup()
-    store.getState().toggleDrawer('project-1')
-    store.getState().toggleDrawer('project-2')
+    store.getState().ensureTerminal('project-1')
+    store.getState().ensureTerminal('project-2')
     await vi.waitFor(() => expect(store.getState().projects['project-2']?.tabs).toHaveLength(1))
 
     store.getState().forgetProject('project-1')

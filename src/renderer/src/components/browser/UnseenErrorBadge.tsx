@@ -3,7 +3,7 @@
  * failed requests the project's embedded browser had since the user last
  * looked at the Console and Network tabs (warnings are not counted). It
  * reads the project's logs itself, so it counts while the panel is closed.
- * Clicking it opens the right panel on the tab with the newest of those
+ * Clicking it opens the right panel's bottom panel on the tab with the newest of those
  * errors: a console error dates from when it was logged, a failed request
  * from when it failed.
  */
@@ -16,7 +16,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/t
 import { useConsoleLogStore } from '@renderer/consoleLogStore'
 import { EMPTY_PROJECT_LOG, unseenLogEntries } from '@renderer/logStore.logic'
 import { useNetworkLogStore } from '@renderer/networkLogStore'
-import { useRightPanelStore, type RightPanelKind } from '@renderer/rightPanelStore'
+import { useRightPanelStore, type RightPanelBottomTab } from '@renderer/rightPanelStore'
 
 function isConsoleError(entry: PreviewConsoleEntry): boolean {
   return entry.level === 'error'
@@ -31,7 +31,7 @@ function newest(times: readonly number[]): number {
 function unseenErrors(
   consoleErrors: readonly PreviewConsoleEntry[],
   failedRequests: readonly PreviewNetworkEntry[]
-): { count: number; newestKind: RightPanelKind } {
+): { count: number; newestKind: RightPanelBottomTab } {
   const newestConsole = newest(consoleErrors.map((entry) => entry.timestamp))
   const newestNetwork = newest(failedRequests.map((entry) => entry.endTime ?? entry.startTime))
   return {
@@ -45,7 +45,7 @@ export function UnseenErrorBadge({ projectId }: { projectId: string }): React.JS
   const networkLog = useNetworkLogStore((state) => state.projects[projectId]) ?? EMPTY_PROJECT_LOG
   const loadConsole = useConsoleLogStore((state) => state.load)
   const loadNetwork = useNetworkLogStore((state) => state.load)
-  const openPanel = useRightPanelStore((state) => state.open)
+  const openPanel = useRightPanelStore((state) => state.openBottomTab)
 
   useEffect(() => {
     void loadConsole(projectId)

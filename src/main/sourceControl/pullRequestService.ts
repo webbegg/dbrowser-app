@@ -26,9 +26,17 @@
  * request, only at the head the reader saw. Every write for a pull request
  * goes after the writes sent before it for the same pull request.
  *
+ * `merge` squash-merges a pull request at the head the reader saw, with one
+ * REST request, and names GitHub's reason when it refuses.
+ *
+ * `pullRequestForBranch` finds the pull request whose head is a branch of the
+ * project (the right panel's header: its current branch) with one search, and
+ * reads it in full like `detail`.
+ *
  * Background reads (window focus, the interval) may use the cache and do not
  * spend the quota's reserve; everything else is a read the reader asked for.
  */
+import type { PullRequestForBranchResponse } from '@shared/contracts/currentPullRequest'
 import type { Project } from '@shared/contracts/project'
 import type {
   PullRequestDetailInput,
@@ -40,6 +48,10 @@ import type {
   PullRequestDiffResponse
 } from '@shared/contracts/pullRequestDiff'
 import type { PullRequestListEntry } from '@shared/contracts/pullRequest'
+import type {
+  PullRequestMergeInput,
+  PullRequestMergeResponse
+} from '@shared/contracts/pullRequestMerge'
 import {
   pullRequestSubmitReviewRefusal,
   type PullRequestSubmitReviewInput,
@@ -147,10 +159,28 @@ const VIEWED_WRITE_BATCH = 50
 const REVIEW_THREADS_MAX_PAGES = 10
 /** GitHub's answer to a review: the review itself, with its comments' URLs. */
 const REVIEW_ANSWER_MAX_BYTES = 1024 * 1024
+/** GitHub's answer to a merge: the commit it made and a line of text. */
+const MERGE_ANSWER_MAX_BYTES = 64 * 1024
 /** Diffs are large, so only the latest few are kept, and only while their patches fit the budget. */
 const DIFF_CACHE_ENTRIES = 4
 /** Characters of patches and paths held across cached diffs; an answer larger than this is not kept. */
 const DIFF_CACHE_MAX_BYTES = 48 * 1024 * 1024
+/** Pull requests one branch's search reads: the newest few, past which an old one is not worth showing. */
+const BRANCH_SEARCH_ROWS = 20
+
+/** Which branch's pull request to find, in the project's GitHub repository. */
+export interface PullRequestForBranchInput {
+  readonly projectId: string
+  /** The branch's short name, for example `feat/header`. */
+  readonly branch: string
+  /**
+   * The branch's commit locally. A merged or closed pull request is only the
+   * branch's when its head is this commit (branch names get reused).
+   */
+  readonly headSha?: string | null
+  /** Skip the short caches and ask GitHub again. */
+  readonly refresh?: boolean
+}
 
 export interface PullRequestService {
   list(
@@ -184,6 +214,19 @@ export interface PullRequestService {
    * `stale`; a token that may not write answers `forbidden`.
    */
   submitReview(input: PullRequestSubmitReviewInput): Promise<PullRequestSubmitReviewResponse>
+  /**
+   * Squash-merges the pull request, only while its head is the one the reader
+   * saw. A refusal (branch protection, conflicts, a head that moved) answers
+   * `refused` with GitHub's reason; a token that may not write answers `forbidden`.
+   */
+  merge(input: PullRequestMergeInput): Promise<PullRequestMergeResponse>
+  /**
+   * The pull request whose head is `branch` in the project's own repository
+   * (not a fork's branch of the same name), read in full: the most recently
+   * updated open one, else a merged or closed one whose head is the local
+   * commit, else none. Answers `no_github_remote` before reading a token.
+   */
+  pullRequestForBranch(input: PullRequestForBranchInput): Promise<PullRequestForBranchResponse>
 }
 
 /** The active workspace's project and the GitHub repository its remote names. */
@@ -221,7 +264,13 @@ const REVIEW_PLACEMENT_REFUSAL =
 const REVIEW_UNPLACED_MESSAGE =
   'GitHub could not place this review on the lines shown. The pull request may have changed: refresh it and try again.'
 const REPLY_BODY_MESSAGE = `Write a reply of up to ${PULL_REQUEST_REVIEW_REPLY_MAX_LENGTH.toLocaleString('en-US')} characters.`
+const MERGE_AUTH_REQUIRED_MESSAGE =
+  'Connect GitHub to merge pull requests: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`.'
 const NOT_IN_PROJECT_MESSAGE = 'This pull request does not belong to the project.'
+const BRANCH_AUTH_REQUIRED_MESSAGE =
+  "Connect GitHub to see this branch's pull request: save a token in Settings → Source control, set GH_TOKEN, or run `gh auth login`."
+const NO_GITHUB_REMOTE_MESSAGE = 'This project has no GitHub remote.'
+const PROJECT_GONE_MESSAGE = 'The project no longer exists.'
 const TOO_LARGE_MESSAGE = "This pull request's changes are too large to show here."
 const LIST_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. The list reads again once it resets.'
 const READ_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached. Try again once it resets.'
@@ -379,6 +428,62 @@ function isForbidden(cause: unknown): boolean {
     (cause.status === 403 ||
       cause.types.includes('FORBIDDEN') ||
       /resource not accessible/iu.test(cause.message))
+  )
+}
+
+/** GitHub's answer to a merge; a body it did not send as JSON reads as merged with no commit named. */
+function decodeMergeAnswer(body: string): {
+  readonly merged: boolean | null
+  readonly sha: string | null
+  readonly message: string | null
+} {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return { merged: null, sha: null, message: null }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { merged: null, sha: null, message: null }
+  }
+  const { merged, sha, message } = parsed as Record<string, unknown>
+  return {
+    merged: typeof merged === 'boolean' ? merged : null,
+    sha: typeof sha === 'string' && /^[0-9a-f]{40,64}$/u.test(sha) ? sha : null,
+    // One line of GitHub's words, short enough for the header's error.
+    message:
+      typeof message === 'string'
+        ? message
+            // eslint-disable-next-line no-control-regex
+            .replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, ' ')
+            .trim()
+            .slice(0, 300)
+        : null
+  }
+}
+
+/**
+ * The search row that is `branch`'s pull request in `repository`: rows are
+ * newest updated first, the head must be the branch exactly and live in the
+ * repository itself; an open one wins, else a merged or closed one at
+ * `headSha`.
+ */
+function branchPullRequest(
+  items: ReadonlyArray<GitHubPullRequestSearchItem>,
+  repository: string,
+  branch: string,
+  headSha: string | null
+): GitHubPullRequestSearchItem | null {
+  const own = items.filter(
+    (item) =>
+      item.headBranch === branch &&
+      item.repository.toLowerCase() === repository.toLowerCase() &&
+      item.headRepository?.toLowerCase() === repository.toLowerCase()
+  )
+  return (
+    own.find((item) => item.state === 'open') ??
+    (headSha === null ? undefined : own.find((item) => item.headSha === headSha)) ??
+    null
   )
 }
 
@@ -1296,7 +1401,160 @@ export function createPullRequestService(options: {
     return queueWrite(input, () => writeReview(input))
   }
 
+  const writeMerge = async (input: PullRequestMergeInput): Promise<PullRequestMergeResponse> => {
+    const target: PullRequestDetailInput = {
+      projectId: input.projectId,
+      repository: input.repository,
+      number: input.number
+    }
+    const remote = await projectRemote(target)
+    if (remote === null) {
+      return { ok: false, error: { kind: 'not_found', message: NOT_IN_PROJECT_MESSAGE } }
+    }
+    const credential = await options.credentials.get()
+    if (credential === null) {
+      return { ok: false, error: { kind: 'auth_required', message: MERGE_AUTH_REQUIRED_MESSAGE } }
+    }
+    const refusedFor = (reason: string | undefined): PullRequestMergeResponse => {
+      const trimmed = reason?.replace(/[.\s]+$/u, '')
+      return {
+        ok: false,
+        error: {
+          kind: 'refused',
+          message:
+            trimmed === undefined || trimmed.length === 0
+              ? 'GitHub refused the merge.'
+              : `GitHub refused the merge: ${trimmed}.`
+        }
+      }
+    }
+    try {
+      const answer = await options.rest.put(
+        credential,
+        `repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.name)}/pulls/${input.number}/merge`,
+        {
+          // `sha` makes GitHub refuse (409) a head that moved since the reader saw it.
+          body: { merge_method: 'squash', sha: input.headSha },
+          maxBytes: MERGE_ANSWER_MAX_BYTES
+        }
+      )
+      const merged = decodeMergeAnswer(answer.body)
+      if (merged.merged === false) return refusedFor(merged.message ?? undefined)
+      return { ok: true, sha: merged.sha }
+    } catch (cause) {
+      if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
+        options.credentials.invalidate()
+      }
+      if (isForbidden(cause)) {
+        return {
+          ok: false,
+          error: {
+            kind: 'forbidden',
+            message: `GitHub did not let this token merge pull requests in ${remote.repository}. Merging needs a token that can write to the repository.`
+          }
+        }
+      }
+      if (cause instanceof GitHubApiError && cause.kind === 'not_found') {
+        return notFoundIn(remote, input.number)
+      }
+      // 405 (not mergeable, branch protection), 409 (the head moved), 422 and the like.
+      if (cause instanceof GitHubApiError && cause.kind === 'failed') {
+        return refusedFor(cause.detail)
+      }
+      return errorResponse(
+        cause,
+        'Could not merge the pull request.',
+        'Pull request merge failed.',
+        READ_RATE_LIMITED_MESSAGE
+      )
+    } finally {
+      // A merge that failed may still have landed; either way the next read asks GitHub.
+      cachedDetail.forget(readKey(credential, target, remote))
+    }
+  }
+
+  const merge = (input: PullRequestMergeInput): Promise<PullRequestMergeResponse> =>
+    queueWrite(input, () => writeMerge(input))
+
+  const cachedForBranch = createReadCache<PullRequestForBranchResponse>({ now, ttlMs })
+
+  const pullRequestForBranch = async (
+    input: PullRequestForBranchInput
+  ): Promise<PullRequestForBranchResponse> => {
+    const refresh = input.refresh === true
+    const project = (await options.listProjects()).find((entry) => entry.id === input.projectId)
+    if (project === undefined) {
+      return { ok: false, error: { kind: 'project_not_found', message: PROJECT_GONE_MESSAGE } }
+    }
+    const remote = await options.resolver.resolve(project.workspaceRoot, { refresh })
+    if (remote === null) {
+      return { ok: false, error: { kind: 'no_github_remote', message: NO_GITHUB_REMOTE_MESSAGE } }
+    }
+    const credential = await options.credentials.get()
+    if (credential === null) {
+      return { ok: false, error: { kind: 'auth_required', message: BRANCH_AUTH_REQUIRED_MESSAGE } }
+    }
+    const headSha = input.headSha?.toLowerCase() ?? null
+    const key = JSON.stringify([
+      credential.fingerprint,
+      project.id,
+      remote.repository.toLowerCase(),
+      input.branch,
+      headSha
+    ])
+    return cachedForBranch(key, refresh, async () => {
+      const none: PullRequestForBranchResponse = {
+        ok: true,
+        repository: remote.repository,
+        pullRequest: null,
+        fetchedAt: new Date(now()).toISOString()
+      }
+      const query = buildPullRequestSearchQuery({
+        repositories: [remote.repository],
+        state: 'all',
+        involvement: 'all',
+        viewer: '@me',
+        head: input.branch
+      })
+      if (query === null) return none
+      try {
+        const body = await options.client.query(
+          credential,
+          pullRequestSearchGraphQlQuery(BRANCH_SEARCH_ROWS),
+          { q: query },
+          { interactive: true }
+        )
+        const page = decodePullRequestSearch(body)
+        if (page === null) throw new GitHubApiError('failed', 'GitHub answered with no search.')
+        const match = branchPullRequest(page.items, remote.repository, input.branch, headSha)
+        if (match === null) return none
+        const read = await detail({
+          projectId: project.id,
+          repository: remote.repository,
+          number: match.number,
+          refresh
+        })
+        if (!read.ok) {
+          // Gone between the search and the read: as good as none.
+          return read.error.kind === 'not_found' ? none : { ok: false, error: read.error }
+        }
+        return { ...none, pullRequest: read.detail, fetchedAt: read.fetchedAt }
+      } catch (cause) {
+        if (cause instanceof GitHubApiError && cause.kind === 'auth_invalid') {
+          options.credentials.invalidate()
+        }
+        return errorResponse(
+          cause,
+          "Could not find this branch's pull request.",
+          'Pull request for branch failed.',
+          READ_RATE_LIMITED_MESSAGE
+        )
+      }
+    })
+  }
+
   return {
+    pullRequestForBranch,
     list,
     detail,
     diff,
@@ -1305,6 +1563,7 @@ export function createPullRequestService(options: {
     reviewThreads,
     replyToReviewThread,
     setReviewThreadResolved,
-    submitReview
+    submitReview,
+    merge
   }
 }

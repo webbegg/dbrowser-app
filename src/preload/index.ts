@@ -126,12 +126,14 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.setPullRequestFilesViewed, input),
   getPullRequestReviewThreads: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.getPullRequestReviewThreads, input),
+  getCurrentPullRequest: (input) => ipcRenderer.invoke(IPC_CHANNELS.getCurrentPullRequest, input),
   replyToPullRequestReviewThread: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.replyToPullRequestReviewThread, input),
   setPullRequestReviewThreadResolved: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.setPullRequestReviewThreadResolved, input),
   submitPullRequestReview: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.submitPullRequestReview, input),
+  mergePullRequest: (input) => ipcRenderer.invoke(IPC_CHANNELS.mergePullRequest, input),
   openTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, input),
   openSetupTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenSetup, input),
   openAgentTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpenAgent, input),
@@ -162,6 +164,11 @@ const bridge: DesktopBridge = {
       ipcRenderer.removeListener(IPC_CHANNELS.devServerEvent, handler)
     }
   },
+  getLocalChanges: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalChanges, input),
+  getLocalGitStatus: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalGitStatus, input),
+  getLocalFilePatch: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalFilePatch, input),
+  listProjectFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.listProjectFiles, input),
+  readProjectFile: (input) => ipcRenderer.invoke(IPC_CHANNELS.readProjectFile, input),
   getProjectEnv: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvGet, input),
   setProjectEnvFileValue: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetFileValue, input),
   setProjectEnvOverrides: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvSetOverrides, input),

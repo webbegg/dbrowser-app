@@ -1,7 +1,7 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
 /**
  * App-wide shortcuts that are not owned by a mounted surface: settings, on a
- * project page its right panel and terminal drawer, and the browser's own
+ * project page its right panel and the panel's Terminal tab, and the browser's own
  * commands (`preview.*`) while its URL bar, navigation buttons or page has
  * focus (`previewFocus`). The palette and history navigation handle
  * their own keys.
@@ -29,22 +29,29 @@ import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
-import { useTerminalStore } from '@renderer/terminalStore'
+import { toggleTerminals } from '@renderer/rightPanelTerminals'
 import { isPreviewCommand, previewFocusProjectId } from './GlobalShortcuts.logic'
 
 /**
- * Toggles the viewed project's right panel; `false` off the active
+ * Runs `action` on the viewed project's right panel; `false` off the active
  * workspace's page (or on a project not in the list), where there is no panel.
  */
-function toggleRightPanel(routeProjectId: string | null): boolean {
+function withRightPanel(
+  routeProjectId: string | null,
+  action: (projectId: string) => void
+): boolean {
   const projectId = rightPanelProjectId(
     routeProjectId,
     useProjectsStore.getState().projects,
     useActiveWorkspaceStore.getState().activeProjectId
   )
   if (projectId === null) return false
-  useRightPanelStore.getState().toggle(projectId)
+  action(projectId)
   return true
+}
+
+function toggleRightPanel(projectId: string): void {
+  useRightPanelStore.getState().toggle(projectId)
 }
 
 export function GlobalShortcuts(): null {
@@ -68,12 +75,10 @@ export function GlobalShortcuts(): null {
         event.stopPropagation()
         if (!event.repeat) runPreviewCommand(previewProjectId, command)
       } else if (command === 'terminal.toggle') {
-        // The drawer belongs to the project page; elsewhere the chord does nothing.
-        if (projectId === null) return
-        event.preventDefault()
-        useTerminalStore.getState().toggleDrawer(projectId)
+        // The terminals live in the project's right panel; elsewhere the chord does nothing.
+        if (withRightPanel(projectId, toggleTerminals)) event.preventDefault()
       } else if (command === 'rightPanel.toggle') {
-        if (toggleRightPanel(projectId)) event.preventDefault()
+        if (withRightPanel(projectId, toggleRightPanel)) event.preventDefault()
       } else if (command === 'settings.open') {
         event.preventDefault()
         void navigate({ to: '/settings' })
@@ -97,10 +102,10 @@ export function GlobalShortcuts(): null {
             openCommandPalette()
             return
           case 'rightPanel.toggle':
-            toggleRightPanel(projectId)
+            withRightPanel(projectId, toggleRightPanel)
             return
           case 'terminal.toggle':
-            if (projectId !== null) useTerminalStore.getState().toggleDrawer(projectId)
+            withRightPanel(projectId, toggleTerminals)
             return
           case 'settings.open':
             void navigate({ to: '/settings' })

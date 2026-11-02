@@ -70,6 +70,8 @@ import { createProviderRegistry } from './providers/providerRegistry'
 import { openAgentTerminal } from './providers/agentTerminal'
 import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
+import { createLocalChangesService } from './localChanges/localChangesService'
+import { createProjectFilesService } from './localChanges/projectFilesService'
 import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
@@ -83,6 +85,8 @@ import { createGitHubRateLimit } from './sourceControl/github/gitHubRateLimit'
 import { createGitHubRepositoryResolver } from './sourceControl/github/gitHubRepositoryResolver'
 import { createGitHubRestClient } from './sourceControl/github/gitHubRestClient'
 import { createGitHubTokenStore } from './sourceControl/github/gitHubTokenStore'
+import { createCurrentPullRequestService } from './sourceControl/currentPullRequestService'
+import { createGitBranchReader } from './sourceControl/gitBranchReader'
 import { createPullRequestService } from './sourceControl/pullRequestService'
 import { createQuitGuard } from './terminal/quitGuard'
 import { dbrowserAgentEnv } from './terminal/terminalEnv'
@@ -357,6 +361,17 @@ const pullRequestService = createPullRequestService({
   viewer: gitHubViewer
 })
 
+// The right panel's header: the project's checked-out branch, then its pull request.
+const currentPullRequestService = createCurrentPullRequestService({
+  getProject: (projectId) => projectService.getProject(projectId),
+  branches: createGitBranchReader({
+    runCommand,
+    env: () => process.env,
+    ready: shellEnvironmentReady
+  }),
+  pullRequests: pullRequestService
+})
+
 // Env vars: the projects' `.env*` files (viewed and edited, never injected),
 // the app overrides and safeStorage-encrypted secrets kept in userData, and
 // the global secrets every project inherits (also encrypted, in userData).
@@ -562,6 +577,17 @@ app.whenReady().then(async () => {
   const settings = await settingsStore.load()
   nativeTheme.themeSource = settings.appearanceMode
 
+  // Reads of a project's folder for the right panel: Changes and Checks, and All files.
+  // Git is found through the login-shell PATH.
+  const projectFolderReads = {
+    runCommand,
+    env: () => process.env,
+    getProject: (projectId: string) => projectService.getProject(projectId),
+    ready: shellEnvironmentReady
+  }
+  const localChangesService = createLocalChangesService(projectFolderReads)
+  const projectFilesService = createProjectFilesService(projectFolderReads)
+
   registerIpcHandlers({
     ipc: trustedIpc,
     workspace: activeWorkspace,
@@ -580,6 +606,7 @@ app.whenReady().then(async () => {
     openPath: (path) => shell.openPath(path),
     gitHubAuth,
     pullRequests: pullRequestService,
+    currentPullRequest: currentPullRequestService,
     openExternal: (url) => shell.openExternal(url),
     terminals: terminalService,
     openSetupTerminal: (input) => openProviderSetupTerminal(terminalService, input),
@@ -592,6 +619,8 @@ app.whenReady().then(async () => {
         input
       ),
     devServers: devServerService,
+    localChanges: localChangesService,
+    projectFiles: projectFilesService,
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,

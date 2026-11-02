@@ -28,6 +28,13 @@ import {
   type WorkspaceSwitchPreview
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { CurrentPullRequestResponse } from '@shared/contracts/currentPullRequest'
+import type {
+  LocalChangesResponse,
+  LocalFilePatchResponse,
+  LocalGitStatusResponse
+} from '@shared/contracts/localChanges'
+import type { ProjectFileResponse, ProjectFilesResponse } from '@shared/contracts/projectFiles'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
 import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
@@ -64,6 +71,59 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   return Promise.resolve().then(() => handler({}, ...args))
 }
 
+const LOCAL_CHANGES: LocalChangesResponse = {
+  ok: true,
+  branch: 'feature',
+  defaultBranch: 'main',
+  defaultBranchRef: 'origin/main',
+  mergeBase: 'abc123',
+  files: [],
+  fetchedAt: NOW.toISOString()
+}
+
+const LOCAL_GIT_STATUS: LocalGitStatusResponse = {
+  ok: true,
+  branch: 'feature',
+  upstream: 'origin/feature',
+  uncommittedFiles: 2,
+  unpushedCommits: 1,
+  fetchedAt: NOW.toISOString()
+}
+
+const LOCAL_FILE_PATCH: LocalFilePatchResponse = {
+  ok: true,
+  path: 'src/app.ts',
+  previousPath: null,
+  status: 'modified',
+  patch: 'diff --git a/src/app.ts b/src/app.ts\n',
+  binary: false,
+  tooLarge: false,
+  fetchedAt: NOW.toISOString()
+}
+
+const CURRENT_PULL_REQUEST: CurrentPullRequestResponse = {
+  ok: true,
+  branch: 'feature',
+  repository: 'acme/app',
+  pullRequest: null,
+  fetchedAt: NOW.toISOString()
+}
+
+const PROJECT_FILES: ProjectFilesResponse = {
+  ok: true,
+  files: ['src/app.ts'],
+  truncated: false,
+  fetchedAt: NOW.toISOString()
+}
+
+const PROJECT_FILE: ProjectFileResponse = {
+  ok: true,
+  path: 'src/app.ts',
+  size: 4,
+  content: { kind: 'text', text: 'app\n' },
+  fetchedAt: NOW.toISOString()
+}
+
 const PROJECT: Project = {
   id: 'project-1',
   title: 'app',
@@ -81,9 +141,12 @@ let projectCloneTracker: ProjectCloneTracker
 let deps: IpcHandlerDependencies
 let gitHubAuth: IpcHandlerDependencies['gitHubAuth']
 let pullRequests: IpcHandlerDependencies['pullRequests']
+let currentPullRequest: IpcHandlerDependencies['currentPullRequest']
 let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
 let devServers: IpcHandlerDependencies['devServers']
+let localChanges: IpcHandlerDependencies['localChanges']
+let projectFiles: IpcHandlerDependencies['projectFiles']
 let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
@@ -293,8 +356,10 @@ beforeEach(() => {
     reviewThreads: vi.fn(async () => THREADS_RESPONSE),
     replyToReviewThread: vi.fn(async () => ({ ok: true }) as const),
     setReviewThreadResolved: vi.fn(async () => ({ ok: true }) as const),
-    submitReview: vi.fn(async () => ({ ok: true, state: 'APPROVED' }) as const)
+    submitReview: vi.fn(async () => ({ ok: true, state: 'APPROVED' }) as const),
+    merge: vi.fn(async () => ({ ok: true, sha: 'd'.repeat(40) }) as const)
   }
+  currentPullRequest = { current: vi.fn(async () => CURRENT_PULL_REQUEST) }
   openExternal = vi.fn(async () => undefined)
   terminals = {
     open: vi.fn(async () => TERMINAL),
@@ -302,6 +367,15 @@ beforeEach(() => {
     resize: vi.fn(() => true),
     close: vi.fn(async () => true),
     list: vi.fn(() => [])
+  }
+  localChanges = {
+    changes: vi.fn(async () => LOCAL_CHANGES),
+    status: vi.fn(async () => LOCAL_GIT_STATUS),
+    filePatch: vi.fn(async () => LOCAL_FILE_PATCH)
+  }
+  projectFiles = {
+    files: vi.fn(async () => PROJECT_FILES),
+    readFile: vi.fn(async () => PROJECT_FILE)
   }
   devServers = {
     get: vi.fn(async () => DEV_SERVER),
@@ -398,11 +472,14 @@ beforeEach(() => {
     openSetupTerminal,
     openAgentTerminal,
     devServers,
+    localChanges,
+    projectFiles,
     preview,
     projectEnv,
     settingsStore,
     gitHubAuth,
     pullRequests,
+    currentPullRequest,
     openExternal,
     providerRegistry: registry,
     projectService,
@@ -737,6 +814,30 @@ describe('registerIpcHandlers', () => {
     await expect(invoke(IPC_CHANNELS.refreshPullRequests, null)).rejects.toThrow(TypeError)
   })
 
+  it("reads the current branch's pull request for a decoded project id only", async () => {
+    expect(IPC_CHANNELS.getCurrentPullRequest).toBe('desktop:get-current-pull-request')
+    await expect(
+      invoke(IPC_CHANNELS.getCurrentPullRequest, {
+        projectId: PROJECT.id,
+        refresh: true,
+        workspaceRoot: '/'
+      })
+    ).resolves.toEqual(CURRENT_PULL_REQUEST)
+    expect(currentPullRequest.current).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      refresh: true
+    })
+    await invoke(IPC_CHANNELS.getCurrentPullRequest, { projectId: PROJECT.id })
+    expect(currentPullRequest.current).toHaveBeenLastCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.getCurrentPullRequest, { projectId: 7 })).rejects.toThrow(
+      'Invalid current pull request input'
+    )
+    await expect(
+      invoke(IPC_CHANNELS.getCurrentPullRequest, { projectId: PROJECT.id, refresh: 'yes' })
+    ).rejects.toThrow(TypeError)
+    expect(currentPullRequest.current).toHaveBeenCalledTimes(2)
+  })
+
   it('reads a pull request detail from a checked input only', async () => {
     await expect(
       invoke(IPC_CHANNELS.getPullRequestDetail, {
@@ -1025,6 +1126,84 @@ describe('registerIpcHandlers', () => {
       await expect(invoke(channel, { projectId: 7 })).rejects.toThrow('Invalid dev server input')
       expect(action).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('reads local changes for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getLocalChanges, { projectId: PROJECT.id, workspaceRoot: '/' })
+    ).resolves.toEqual(LOCAL_CHANGES)
+    expect(localChanges.changes).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.getLocalChanges, { projectId: 7 })).rejects.toThrow(
+      'Invalid local changes input'
+    )
+    expect(localChanges.changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the local git status for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getLocalGitStatus, { projectId: PROJECT.id, workspaceRoot: '/' })
+    ).resolves.toEqual(LOCAL_GIT_STATUS)
+    expect(localChanges.status).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.getLocalGitStatus, { projectId: 7 })).rejects.toThrow(
+      'Invalid local git status input'
+    )
+    expect(localChanges.status).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads one changed file’s patch for a decoded project id and path only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getLocalFilePatch, {
+        projectId: PROJECT.id,
+        path: 'src/app.ts',
+        workspaceRoot: '/'
+      })
+    ).resolves.toEqual(LOCAL_FILE_PATCH)
+    expect(localChanges.filePatch).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      path: 'src/app.ts'
+    })
+    for (const input of [{ projectId: PROJECT.id }, { projectId: PROJECT.id, path: '' }]) {
+      await expect(invoke(IPC_CHANNELS.getLocalFilePatch, input)).rejects.toThrow(
+        'Invalid local file patch input'
+      )
+    }
+    expect(localChanges.filePatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists project files for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.listProjectFiles, { projectId: PROJECT.id, workspaceRoot: '/' })
+    ).resolves.toEqual(PROJECT_FILES)
+    expect(projectFiles.files).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.listProjectFiles, { projectId: 7 })).rejects.toThrow(
+      'Invalid project files input'
+    )
+    expect(projectFiles.files).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a project file for a decoded project id and path only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.readProjectFile, {
+        projectId: PROJECT.id,
+        path: 'src/app.ts',
+        workspaceRoot: '/'
+      })
+    ).resolves.toEqual(PROJECT_FILE)
+    expect(projectFiles.readFile).toHaveBeenCalledWith({
+      projectId: PROJECT.id,
+      path: 'src/app.ts'
+    })
+    for (const input of [
+      { projectId: PROJECT.id },
+      { projectId: PROJECT.id, path: '' },
+      { projectId: PROJECT.id, path: 'a\0b' },
+      { projectId: 7, path: 'src/app.ts' }
+    ]) {
+      await expect(invoke(IPC_CHANNELS.readProjectFile, input)).rejects.toThrow(
+        'Invalid project file input'
+      )
+    }
+    expect(projectFiles.readFile).toHaveBeenCalledTimes(1)
   })
 
   it('starts a dev server in the active workspace only', async () => {
@@ -1433,6 +1612,57 @@ describe('review submit channel', () => {
       await expect(invoke(IPC_CHANNELS.submitPullRequestReview, bad)).rejects.toThrow(TypeError)
     }
     expect(pullRequests.submitReview).toHaveBeenCalledTimes(1)
+  })
+})
+
+const MERGE_INPUT = {
+  projectId: PROJECT.id,
+  repository: 'acme/web',
+  number: 7,
+  headSha: 'a'.repeat(40)
+}
+
+describe('merge channel', () => {
+  it('merges from a checked input only: no method, no token, no other field', async () => {
+    expect(IPC_CHANNELS.mergePullRequest).toBe('desktop:merge-pull-request')
+    await expect(
+      invoke(IPC_CHANNELS.mergePullRequest, {
+        ...MERGE_INPUT,
+        token: 'ghp_x',
+        mergeMethod: 'rebase'
+      })
+    ).resolves.toEqual({ ok: true, sha: 'd'.repeat(40) })
+    expect(pullRequests.merge).toHaveBeenCalledWith(MERGE_INPUT)
+    for (const bad of [
+      { ...MERGE_INPUT, headSha: 'main' },
+      { ...MERGE_INPUT, repository: 'acme' },
+      { ...MERGE_INPUT, number: 0 },
+      { ...MERGE_INPUT, projectId: '' },
+      null
+    ]) {
+      await expect(invoke(IPC_CHANNELS.mergePullRequest, bad)).rejects.toThrow(TypeError)
+    }
+    expect(pullRequests.merge).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects the merge channel from a non-app sender without reaching the service', async () => {
+    electron.handlers.clear()
+    electron.listeners.clear()
+    const trusted = createTrustedIpc({
+      ipcMain: {
+        handle: ((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+          electron.handlers.set(channel, handler)
+        }) as never,
+        on: ((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+          electron.listeners.set(channel, listener)
+        }) as never
+      },
+      isTrusted: () => false,
+      warn: () => undefined
+    })
+    registerIpcHandlers({ ...deps, ipc: trusted })
+    await expect(invoke(IPC_CHANNELS.mergePullRequest, MERGE_INPUT)).rejects.toThrow()
+    expect(pullRequests.merge).not.toHaveBeenCalled()
   })
 })
 

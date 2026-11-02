@@ -4,8 +4,9 @@
  * optional actions and the right-panel toggle (tied to the page's project;
  * disabled on pages without one), a scrolling
  * content column (or, with `fill`, a full-bleed area that does not scroll,
- * for the project browser), and an optional footer (the project terminal
- * drawer) that takes its height out of that column instead of covering it.
+ * for the project browser).
+ *
+ * The project's terminals live in the right panel; the page has no footer.
  */
 import type { ReactNode } from 'react'
 
@@ -24,14 +25,13 @@ export function WorkspacePage({
   fill = false,
   titlebar,
   headerActions,
-  footer,
   rightPanelProjectId = null,
   children
 }: {
   title: string
   width?: WorkspacePageWidth
   contentClassName?: string
-  /** The children fill the area between titlebar and footer, edge to edge, without scrolling. */
+  /** The children fill the area below the titlebar, edge to edge, without scrolling. */
   fill?: boolean
   /**
    * Replaces the title in the titlebar (the title stays as a hidden heading).
@@ -41,8 +41,6 @@ export function WorkspacePage({
   titlebar?: ReactNode
   /** Rendered in the titlebar, before the right-panel toggle. */
   headerActions?: ReactNode
-  /** Rendered below the scrolling content, at full width. */
-  footer?: ReactNode
   /** The project whose right panel the titlebar toggle opens; none disables it. */
   rightPanelProjectId?: string | null
   children: ReactNode
@@ -86,7 +84,6 @@ export function WorkspacePage({
             </WorkspacePageContainer>
           </div>
         )}
-        {footer}
       </div>
     </SidebarInset>
   )

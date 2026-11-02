@@ -134,7 +134,7 @@ export interface GitHubTransportOptions {
 export interface GitHubRequest {
   readonly credential: GitHubCredential
   readonly url: string
-  readonly method: 'GET' | 'POST'
+  readonly method: 'GET' | 'POST' | 'PUT'
   readonly accept: string
   readonly body?: string
   /** GraphQL answers carry their errors in a 200 body, so they are read for them. */

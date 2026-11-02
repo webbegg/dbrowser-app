@@ -349,6 +349,49 @@ describe('createGitHubRestClient post', () => {
   })
 })
 
+describe('createGitHubRestClient put', () => {
+  it('puts a JSON body to a path, with the token, version, user agent and JSON types', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response('{"merged":true}', { status: 200 })
+    )
+    const { client: instance } = client(fetch)
+
+    await expect(
+      instance.put(CREDENTIAL, 'repos/acme/web/pulls/7/merge', {
+        body: { merge_method: 'squash' },
+        maxBytes: 1024
+      })
+    ).resolves.toEqual({ body: '{"merged":true}', truncated: false })
+
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe('https://api.github.com/repos/acme/web/pulls/7/merge')
+    expect(init?.method).toBe('PUT')
+    expect(init?.body).toBe('{"merge_method":"squash"}')
+    expect(init?.headers).toMatchObject({
+      Authorization: 'bearer ghp_secret',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'dbrowser',
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    })
+  })
+
+  it('keeps the status and GitHub’s reason of a refused write, 405 and 409 alike', async () => {
+    for (const status of [405, 409]) {
+      const { client: instance } = client(
+        async () =>
+          new Response(JSON.stringify({ message: 'Pull Request is not mergeable' }), { status })
+      )
+      const error = await failure(
+        instance.put(CREDENTIAL, 'repos/acme/web/pulls/7/merge', { body: {}, maxBytes: 1024 })
+      )
+      expect(error.kind).toBe('failed')
+      expect(error.status).toBe(status)
+      expect(error.detail).toBe('Pull Request is not mergeable')
+    }
+  })
+})
+
 describe('createGitHubRestClient refusal details', () => {
   const refuse = async (status: number, body: string): Promise<GitHubApiError> => {
     const { client: instance } = client(async () => new Response(body, { status }))

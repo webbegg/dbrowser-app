@@ -14,6 +14,20 @@ import type {
 } from './activeWorkspace'
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type { CurrentPullRequestInput, CurrentPullRequestResponse } from './currentPullRequest'
+import type {
+  LocalChangesInput,
+  LocalChangesResponse,
+  LocalGitStatusResponse,
+  LocalFilePatchInput,
+  LocalFilePatchResponse
+} from './localChanges'
+import type {
+  ProjectFileInput,
+  ProjectFileResponse,
+  ProjectFilesInput,
+  ProjectFilesResponse
+} from './projectFiles'
 import type { LocalServersSnapshot } from './localServers'
 import type {
   McpAgentActionInput,
@@ -63,6 +77,7 @@ import type { ProviderRefreshInput, ServerProvider } from './provider'
 import type { PullRequestDetailInput, PullRequestDetailResponse } from './pullRequestDetail'
 import type { PullRequestDiffInput, PullRequestDiffResponse } from './pullRequestDiff'
 import type { PullRequestListInput, PullRequestListResponse } from './pullRequestList'
+import type { PullRequestMergeInput, PullRequestMergeResponse } from './pullRequestMerge'
 import type {
   PullRequestSubmitReviewInput,
   PullRequestSubmitReviewResponse
@@ -138,9 +153,13 @@ export const IPC_CHANNELS = {
   getPullRequestViewedFiles: 'desktop:get-pull-request-viewed-files',
   setPullRequestFilesViewed: 'desktop:set-pull-request-files-viewed',
   getPullRequestReviewThreads: 'desktop:get-pull-request-review-threads',
+  // The right panel's pull request header (`currentPullRequest.ts`).
+  getCurrentPullRequest: 'desktop:get-current-pull-request',
   replyToPullRequestReviewThread: 'desktop:reply-to-pull-request-review-thread',
   setPullRequestReviewThreadResolved: 'desktop:set-pull-request-review-thread-resolved',
   submitPullRequestReview: 'desktop:submit-pull-request-review',
+  // The right panel header's Merge button (`pullRequestMerge.ts`).
+  mergePullRequest: 'desktop:merge-pull-request',
   terminalOpen: 'desktop:terminal-open',
   terminalOpenSetup: 'desktop:terminal-open-setup',
   terminalOpenAgent: 'desktop:terminal-open-agent',
@@ -154,6 +173,14 @@ export const IPC_CHANNELS = {
   devServerStart: 'desktop:dev-server-start',
   devServerStop: 'desktop:dev-server-stop',
   devServerEvent: 'desktop:dev-server-event',
+  // The right panel's Changes tab (`localChanges.ts`).
+  getLocalChanges: 'desktop:get-local-changes',
+  // The right panel's Checks tab: uncommitted files and unpushed commits.
+  getLocalGitStatus: 'desktop:get-local-git-status',
+  getLocalFilePatch: 'desktop:get-local-file-patch',
+  // The right panel's All files tab (`projectFiles.ts`).
+  listProjectFiles: 'desktop:list-project-files',
+  readProjectFile: 'desktop:read-project-file',
   projectEnvGet: 'desktop:project-env-get',
   projectEnvSetFileValue: 'desktop:project-env-set-file-value',
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
@@ -358,6 +385,13 @@ export interface DesktopBridge {
     input: PullRequestReviewThreadsInput
   ) => Promise<PullRequestReviewThreadsResponse>
   /**
+   * The project's checked-out branch and the pull request whose head it is,
+   * read in full, or a typed error (not a repository, no GitHub remote, not
+   * signed in). Main resolves the project's folder; the renderer never sends
+   * a path. `refresh` skips the short caches.
+   */
+  getCurrentPullRequest: (input: CurrentPullRequestInput) => Promise<CurrentPullRequestResponse>
+  /**
    * Replies to one conversation of the pull request; a token that may not
    * write answers `forbidden`.
    */
@@ -376,6 +410,12 @@ export interface DesktopBridge {
   submitPullRequestReview: (
     input: PullRequestSubmitReviewInput
   ) => Promise<PullRequestSubmitReviewResponse>
+  /**
+   * Squash-merges the pull request at the head the reader saw. A refusal
+   * (branch protection, conflicts, a head that moved) answers `refused` with
+   * GitHub's reason; a token that may not write answers `forbidden`.
+   */
+  mergePullRequest: (input: PullRequestMergeInput) => Promise<PullRequestMergeResponse>
   /**
    * Opens a shell in the project's folder, or re-attaches to `terminalId`
    * when that session exists (no new shell; it is resized to `cols`/`rows`
@@ -435,6 +475,30 @@ export interface DesktopBridge {
   stopDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
   /** State changes of every project's dev server; returns the unsubscribe function. */
   onDevServerEvent: (listener: (event: DevServerEvent) => void) => () => void
+  /**
+   * The files the project changed against the merge-base of `HEAD` and the
+   * default branch (committed, uncommitted and untracked), or a typed error.
+   * Main resolves the project's folder; the renderer never sends a path.
+   */
+  getLocalChanges: (input: LocalChangesInput) => Promise<LocalChangesResponse>
+  /**
+   * How many files in the project's folder have uncommitted changes and how
+   * many commits on its branch no remote has yet, or a typed error.
+   */
+  getLocalGitStatus: (input: LocalChangesInput) => Promise<LocalGitStatusResponse>
+  /** The project's files (tracked plus untracked, not ignored), or a typed error. */
+  listProjectFiles: (input: ProjectFilesInput) => Promise<ProjectFilesResponse>
+  /**
+   * One project file's contents, read only. Main refuses a path that leads
+   * outside the project's folder (`..`, absolute, or through a symbolic link).
+   */
+  readProjectFile: (input: ProjectFileInput) => Promise<ProjectFileResponse>
+  /**
+   * One changed file's unified diff against the same base, in the pull
+   * request diff's patch shape, read when the panel opens the file. Main
+   * answers only for a path its own listing names.
+   */
+  getLocalFilePatch: (input: LocalFilePatchInput) => Promise<LocalFilePatchResponse>
   /**
    * The project's `.env*` files (root folder only, with whether git ignores
    * them), its app overrides, and its secrets' keys (never their values).

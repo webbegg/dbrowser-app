@@ -26,6 +26,14 @@ export type PullRequestChecksState = 'passing' | 'failing' | 'pending'
 
 export type PullRequestMergeability = 'mergeable' | 'conflicting' | 'unknown'
 
+/**
+ * GitHub's merge state status, lowercased: whether the pull request can merge
+ * now, given its checks, reviews, branch protection and conflicts. `unknown`
+ * while GitHub is still computing it (or it did not say).
+ */
+export type PullRequestMergeStateStatus =
+  'clean' | 'unstable' | 'has_hooks' | 'blocked' | 'behind' | 'dirty' | 'draft' | 'unknown'
+
 export type PullRequestProviderKind = 'github'
 
 /** One qualifier's value is at most this long, since it is written into a host search. */

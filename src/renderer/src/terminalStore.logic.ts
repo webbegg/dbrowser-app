@@ -1,7 +1,7 @@
 /**
  * Pure helpers behind `terminalStore`: tab numbering and ordering, folding
- * main's session list, snapshots and events into tabs, drawer height bounds
- * and write splitting. No React, no bridge, so each rule is unit-tested.
+ * main's session list, snapshots and events into tabs, and write
+ * splitting. No React, no bridge, so each rule is unit-tested.
  */
 import type { TerminalEvent, TerminalSnapshot, TerminalSummary } from '@shared/contracts/terminal'
 
@@ -22,11 +22,6 @@ export interface TerminalTab {
   /** Bumped by a restart, so the view re-attaches to the fresh session. */
   readonly generation: number
 }
-
-export const MIN_DRAWER_HEIGHT = 120
-export const DEFAULT_DRAWER_HEIGHT = 280
-/** The drawer takes at most this share of the window, leaving room for the page. */
-export const MAX_DRAWER_HEIGHT_RATIO = 0.75
 
 const TITLE = /^Terminal (\d+)$/
 
@@ -123,13 +118,6 @@ export function applyTerminalEvent(tab: TerminalTab, event: TerminalEvent): Term
     case 'error':
       return { ...tab, error: event.message }
   }
-}
-
-/** A drawer height between the minimum and a share of the window. */
-export function clampDrawerHeight(height: number, windowHeight: number): number {
-  const safe = Number.isFinite(height) ? Math.round(height) : DEFAULT_DRAWER_HEIGHT
-  const max = Math.max(MIN_DRAWER_HEIGHT, Math.floor(windowHeight * MAX_DRAWER_HEIGHT_RATIO))
-  return Math.min(Math.max(safe, MIN_DRAWER_HEIGHT), max)
 }
 
 /** Splits a write (a big paste) into chunks of at most `max` characters, never inside a surrogate pair. */

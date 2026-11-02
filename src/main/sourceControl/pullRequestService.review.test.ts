@@ -161,7 +161,8 @@ function setup(
       return options.post
         ? options.post(call)
         : { body: JSON.stringify({ id: 80, state: 'COMMENTED' }), truncated: false }
-    })
+    }),
+    put: vi.fn()
   }
   let detailReads = 0
   const query = vi.fn<GitHubGraphQlClient['query']>(async (_credential, document) => {

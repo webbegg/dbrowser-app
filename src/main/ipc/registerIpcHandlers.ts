@@ -2,6 +2,8 @@ import { app, BrowserWindow, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
+  decodeLocalChangesInput,
+  decodeLocalFilePatchInput,
   decodeMcpAgentActionInput,
   decodePreviewConsoleReadInput,
   decodePreviewNavigateInput,
@@ -38,6 +40,9 @@ import {
   type CreateNewProjectResult,
   type DevServerProjectInput,
   type DevServerSnapshot,
+  type LocalChangesResponse,
+  type LocalGitStatusResponse,
+  type LocalFilePatchResponse,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
@@ -67,6 +72,10 @@ import {
   type WorkspaceSwitchPreview,
   type WorkspaceSwitchResult
 } from '@shared/contracts'
+import {
+  decodeCurrentPullRequestInput,
+  type CurrentPullRequestResponse
+} from '@shared/contracts/currentPullRequest'
 import type { ServerProvider } from '@shared/contracts/provider'
 import {
   decodePullRequestReplyToReviewThreadInput,
@@ -78,6 +87,16 @@ import {
   decodePullRequestSubmitReviewInput,
   type PullRequestSubmitReviewResponse
 } from '@shared/contracts/pullRequestReview'
+import {
+  decodePullRequestMergeInput,
+  type PullRequestMergeResponse
+} from '@shared/contracts/pullRequestMerge'
+import {
+  decodeProjectFileInput,
+  decodeProjectFilesInput,
+  type ProjectFileResponse,
+  type ProjectFilesResponse
+} from '@shared/contracts/projectFiles'
 
 import type { AgentRegistrations } from '../mcp/agentRegistration'
 import type { ProjectCloneTracker } from '../projects/clone/projectCloneTracker'
@@ -85,9 +104,12 @@ import type { ProjectService } from '../projects/projectService'
 import type { ProviderRegistry } from '../providers/providerRegistry'
 import type { SettingsStore } from '../settings/settingsStore'
 import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
+import type { CurrentPullRequestService } from '../sourceControl/currentPullRequestService'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { LocalChangesService } from '../localChanges/localChangesService'
+import type { ProjectFilesService } from '../localChanges/projectFilesService'
 import type { ElementPicks } from '../preview/elementPick'
 import type { GuestConsoles } from '../preview/guestConsoles'
 import type { GuestNetwork } from '../preview/guestNetwork'
@@ -126,7 +148,10 @@ export interface IpcHandlerDependencies {
     | 'replyToReviewThread'
     | 'setReviewThreadResolved'
     | 'submitReview'
+    | 'merge'
   >
+  /** The right panel header's lookup: the project's current branch and its pull request. */
+  readonly currentPullRequest: Pick<CurrentPullRequestService, 'current'>
   /** `shell.openExternal`, only ever handed an allowlisted URL. */
   readonly openExternal: (url: string) => Promise<void>
   readonly terminals: Pick<TerminalService, 'open' | 'write' | 'resize' | 'close' | 'list'>
@@ -135,6 +160,10 @@ export interface IpcHandlerDependencies {
   /** Opens the active workspace's agent shell; main checks the workspace and picks the command. */
   readonly openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
+  /** Git reads of a project's folder for the right panel (Changes, Checks); main resolves the folder. */
+  readonly localChanges: Pick<LocalChangesService, 'changes' | 'filePatch' | 'status'>
+  /** The All files tab's list and read-only file contents, confined to the project's folder. */
+  readonly projectFiles: ProjectFilesService
   readonly preview: Pick<
     PreviewService,
     | 'register'
@@ -557,6 +586,21 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       deps.pullRequests.submitReview(decodePullRequestSubmitReviewInput(input))
   )
 
+  ipc.handle(
+    IPC_CHANNELS.mergePullRequest,
+    (_event, input: unknown): Promise<PullRequestMergeResponse> =>
+      deps.pullRequests.merge(decodePullRequestMergeInput(input))
+  )
+
+  // The renderer names a project; main reads its branch with git and asks GitHub.
+  ipc.handle(
+    IPC_CHANNELS.getCurrentPullRequest,
+    (_event, input: unknown): Promise<CurrentPullRequestResponse> =>
+      deps.currentPullRequest.current(
+        requireInput(input, decodeCurrentPullRequestInput, 'current pull request input')
+      )
+  )
+
   ipc.handle(IPC_CHANNELS.openPullRequestUrl, async (_event, url: unknown): Promise<void> => {
     const allowed = toAllowedGitHubUrl(url)
     if (allowed === null) {
@@ -643,6 +687,36 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
     )
   }
+
+  // Local changes: the renderer names a project; main resolves its folder and runs git there.
+  ipc.handle(
+    IPC_CHANNELS.getLocalChanges,
+    (_event, input: unknown): Promise<LocalChangesResponse> =>
+      deps.localChanges.changes(requireInput(input, decodeLocalChangesInput, 'local changes input'))
+  )
+  ipc.handle(
+    IPC_CHANNELS.getLocalGitStatus,
+    (_event, input: unknown): Promise<LocalGitStatusResponse> =>
+      deps.localChanges.status(
+        requireInput(input, decodeLocalChangesInput, 'local git status input')
+      )
+  )
+  ipc.handle(
+    IPC_CHANNELS.getLocalFilePatch,
+    (_event, input: unknown): Promise<LocalFilePatchResponse> =>
+      deps.localChanges.filePatch(
+        requireInput(input, decodeLocalFilePatchInput, 'local file patch input')
+      )
+  )
+  ipc.handle(
+    IPC_CHANNELS.listProjectFiles,
+    (_event, input: unknown): Promise<ProjectFilesResponse> =>
+      deps.projectFiles.files(requireInput(input, decodeProjectFilesInput, 'project files input'))
+  )
+  // The path is the renderer's; the service refuses one that leads outside the project's folder.
+  ipc.handle(IPC_CHANNELS.readProjectFile, (_event, input: unknown): Promise<ProjectFileResponse> =>
+    deps.projectFiles.readFile(requireInput(input, decodeProjectFileInput, 'project file input'))
+  )
 
   // The embedded browser: the renderer names a project, its guest's
   // webContents id and URLs. Main checks that the guest belongs to the

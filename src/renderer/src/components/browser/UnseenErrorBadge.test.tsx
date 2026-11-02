@@ -206,9 +206,10 @@ describe('UnseenErrorBadge', () => {
     })
     await render()
     act(() => badge()?.click())
-    expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
+    expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toMatchObject({
       isOpen: true,
-      activeKind: 'console'
+      bottomTab: 'console',
+      bottomCollapsed: false
     })
 
     act(() => useRightPanelStore.getState().close('project-1'))
@@ -219,13 +220,16 @@ describe('UnseenErrorBadge', () => {
       })
     )
     act(() => badge()?.click())
-    expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toEqual({
+    expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')).toMatchObject({
       isOpen: true,
-      activeKind: 'network'
+      bottomTab: 'network',
+      bottomCollapsed: false
     })
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
-      'Network'
-    )
+    expect(
+      container.querySelector(
+        '[role="tablist"][aria-label="Bottom panel"] [role="tab"][aria-selected="true"]'
+      )?.textContent
+    ).toBe('Network')
   })
 
   it('stops counting the errors of the tab being viewed, and counts what comes after', async () => {
@@ -247,9 +251,9 @@ describe('UnseenErrorBadge', () => {
     act(() => bridge.pushConsole({ projectId: 'project-1', entries: [log(4, 'error', 'Unseen')] }))
     expect(badge()?.textContent).toBe('2')
 
-    await act(async () => useRightPanelStore.getState().open('project-1', 'network'))
+    await act(async () => useRightPanelStore.getState().openBottomTab('project-1', 'network'))
     expect(badge()?.getAttribute('aria-label')).toBe('1 new error')
-    await act(async () => useRightPanelStore.getState().open('project-1', 'console'))
+    await act(async () => useRightPanelStore.getState().openBottomTab('project-1', 'console'))
     expect(badge()).toBeNull()
   })
 
@@ -257,7 +261,7 @@ describe('UnseenErrorBadge', () => {
     const pending = { pending: true, endTime: null, statusCode: null, statusLine: '' }
     useFakeBridge({ network: { 'project-1': [request(1, pending)] } })
     await render()
-    await act(async () => useRightPanelStore.getState().open('project-1', 'network'))
+    await act(async () => useRightPanelStore.getState().openBottomTab('project-1', 'network'))
     act(() => useRightPanelStore.getState().close('project-1'))
     expect(badge()).toBeNull()
 
@@ -269,7 +273,7 @@ describe('UnseenErrorBadge', () => {
     )
     expect(badge()?.textContent).toBe('1')
 
-    await act(async () => useRightPanelStore.getState().open('project-1', 'network'))
+    await act(async () => useRightPanelStore.getState().openBottomTab('project-1', 'network'))
     expect(badge()).toBeNull()
     act(() => bridge.pushNetwork({ projectId: 'project-1', entries: [request(2, pending)] }))
     act(() =>
@@ -293,7 +297,7 @@ describe('UnseenErrorBadge', () => {
 
     routerMocks.params = { projectId: 'project-2' }
     useActiveWorkspaceStore.setState({ activeProjectId: 'project-2' })
-    await act(async () => useRightPanelStore.getState().open('project-2', 'console'))
+    await act(async () => useRightPanelStore.getState().openBottomTab('project-2', 'console'))
     await render('project-2')
     expect(badge()?.textContent).toBe('1')
 
