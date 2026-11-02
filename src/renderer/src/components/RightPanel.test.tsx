@@ -344,6 +344,28 @@ describe('RightPanel', () => {
     expect(startDevServer).toHaveBeenCalledWith('project-1')
   })
 
+  it('shows the Start Dev empty state again once a run was stopped', () => {
+    devServer({ state: { status: 'stopped', exitCode: 0 }, run: 1 })
+    openPanel()
+    expect(region('bottom')?.textContent).toContain('Start Dev')
+    expect(container.querySelector('[data-terminal-view]')).toBeNull()
+  })
+
+  it("keeps a failed run's output on Run, so the failure can be read", () => {
+    devServer({
+      state: {
+        status: 'error',
+        code: 'DEV_EXITED',
+        message: 'The dev server exited.',
+        exitCode: 1
+      },
+      run: 1
+    })
+    openPanel()
+    expect(container.querySelector('[data-terminal-view="dev-1"]')).not.toBeNull()
+    expect(region('bottom')?.textContent).not.toContain('Start Dev')
+  })
+
   it('asks for trust before starting an untrusted project from Start Dev', async () => {
     const startDevServer = vi.fn(async () => 'needs-trust' as const)
     devServer({})

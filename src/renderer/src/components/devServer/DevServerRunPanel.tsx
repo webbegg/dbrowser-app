@@ -1,18 +1,15 @@
 /**
- * The right panel's Run tab: the dev server's output once it ran, or, while
- * it never ran in this session, a "Start Dev" empty state that starts it
- * through the shared run flow (`run`, from `useDevServerRun`, so an
+ * The right panel's Run tab: the dev server's output while it runs (and
+ * after a failed run, so the failure can be read), or, while it is not
+ * running (never started, or stopped), a "Start Dev" empty state that starts
+ * it through the shared run flow (`run`, from `useDevServerRun`, so an
  * untrusted project still asks for trust first).
  */
 import { PlayIcon } from 'lucide-react'
 
 import { Button } from '@renderer/components/ui/button'
 import { useDevServerStore } from '@renderer/devServerStore'
-import {
-  devServerControl,
-  devServerHasOutput,
-  EMPTY_DEV_SERVER
-} from '@renderer/devServerStore.logic'
+import { devServerControl, EMPTY_DEV_SERVER } from '@renderer/devServerStore.logic'
 import { DevServerOutputPanel } from './DevServerOutputPanel'
 
 export function DevServerRunPanel({
@@ -23,7 +20,10 @@ export function DevServerRunPanel({
   run: () => void
 }): React.JSX.Element {
   const entry = useDevServerStore((state) => state.projects[projectId]) ?? EMPTY_DEV_SERVER
-  if (devServerHasOutput(entry.state)) return <DevServerOutputPanel projectId={projectId} />
+  const { status } = entry.state
+  if (status !== 'idle' && status !== 'stopped') {
+    return <DevServerOutputPanel projectId={projectId} />
+  }
 
   const control = devServerControl(entry)
   return (
