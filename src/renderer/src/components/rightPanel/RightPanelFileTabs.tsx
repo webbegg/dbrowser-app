@@ -2,8 +2,10 @@
  * The right panel's file area: a compact tab row (All files, Changes,
  * Checks and Review, with a list/tree toggle at its trailing edge) above
  * the active tab's content. Changes lists the project's local changes and
- * carries their count on its label (read once when the panel opens, so the
- * count shows from any tab); All files browses the project's files; Checks
+ * carries their count on its label. The panel keeps them live from any file
+ * tab, so the count stays true: they are read when the panel opens, when
+ * Changes is shown, when the window regains focus, and every few seconds
+ * while the window is visible; All files browses the project's files; Checks
  * gathers the branch's merge readiness (CI checks, unresolved review threads
  * and local git status). The
  * list/tree toggle lays Changes out as a flat list or a folder tree, and is
@@ -12,7 +14,6 @@
  */
 import { Tabs } from '@base-ui/react/tabs'
 import { EyeIcon, FolderTreeIcon, ListIcon } from 'lucide-react'
-import { useEffect } from 'react'
 
 import { Toggle, ToggleGroup } from '@renderer/components/ui/toggle-group'
 import { cn } from '@renderer/lib/utils'
@@ -27,8 +28,9 @@ import {
 import { AllFilesTab } from './AllFilesTab'
 import { ChangesTab } from './ChangesTab'
 import { ChecksTab } from './ChecksTab'
-import { changesCount } from './changesTab.logic'
+import { CHANGES_REFRESH_INTERVAL_MS, changesCount } from './changesTab.logic'
 import { ReviewTab } from './ReviewTab'
+import { useLiveProjectRead } from './useLiveProjectRead'
 
 const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
   allFiles: 'All files',
@@ -52,9 +54,10 @@ export function RightPanelFileTabs({
   const count = useLocalChangesStore((state) =>
     changesCount(selectProjectLocalChanges(state, projectId))
   )
-  useEffect(() => {
-    void refreshChanges(projectId)
-  }, [projectId, refreshChanges])
+  useLiveProjectRead(refreshChanges, projectId, {
+    intervalMs: CHANGES_REFRESH_INTERVAL_MS,
+    rereadKey: activeTab === 'changes' ? 'changes shown' : 'changes hidden'
+  })
   return (
     <Tabs.Root
       value={activeTab}

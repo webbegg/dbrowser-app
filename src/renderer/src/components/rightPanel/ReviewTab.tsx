@@ -3,10 +3,10 @@
  * the project's changes against the merge-base with the default branch. It
  * opens the agent panel and hands it the review prompt, which the panel
  * submits once its session is attached (see `agentPanelStore.sendPrompt`),
- * so the developer follows and continues the review there.
+ * so the developer follows and continues the review there. The changes it
+ * describes are the ones the panel's file tabs keep live.
  */
 import { EyeIcon } from 'lucide-react'
-import { useEffect } from 'react'
 
 import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { Button } from '@renderer/components/ui/button'
@@ -23,12 +23,8 @@ import { reviewPrompt } from './agentPrompts.logic'
 import { reviewTabView } from './reviewTab.logic'
 
 export function ReviewTab({ projectId }: { projectId: string }): React.JSX.Element {
-  const refresh = useLocalChangesStore((state) => state.refresh)
   const entry = useLocalChangesStore((state) => selectProjectLocalChanges(state, projectId))
   const view = reviewTabView(entry)
-  useEffect(() => {
-    void refresh(projectId)
-  }, [projectId, refresh])
 
   return (
     <Empty size="compact" data-review-tab="">

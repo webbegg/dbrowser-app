@@ -244,17 +244,32 @@ describe('RightPanel Changes tab', () => {
     expect(rows().map((row) => part(row, 'name'))).toEqual(['README.md', 'logo.png'])
   })
 
-  it('reads again when the tab is shown, and not on an interval while another tab is', async () => {
+  it('reads once when the panel opens on the Changes tab', async () => {
+    await renderPanel()
+    expect(getLocalChanges).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the Changes count fresh while another file tab is shown, and reads when Changes is shown', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     await renderPanel()
-    const before = getLocalChanges.mock.calls.length
-
     act(() => tab('Checks').click())
-    await act(async () => {
-      vi.advanceTimersByTime(30_000)
-    })
-    expect(getLocalChanges.mock.calls.length).toBe(before)
+    await settle()
 
+    getLocalChanges.mockResolvedValue(ok(FILES.slice(0, 1)))
+    await act(async () => {
+      vi.advanceTimersByTime(5_000)
+    })
+    await settle()
+    expect(tab('Changes').querySelector('[data-changes-count]')?.textContent).toBe('1')
+
+    getLocalChanges.mockResolvedValue(ok(FILES.slice(0, 2)))
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle()
+    expect(tab('Changes').querySelector('[data-changes-count]')?.textContent).toBe('2')
+
+    const before = getLocalChanges.mock.calls.length
     act(() => tab('Changes').click())
     await settle()
     expect(getLocalChanges.mock.calls.length).toBe(before + 1)

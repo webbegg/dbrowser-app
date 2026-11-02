@@ -6,9 +6,10 @@
  * badge. Binary files show their status but no counts. The list/tree
  * toggle lays the same rows out as a folder tree whose folders start open.
  *
- * The tab is mounted only while it is shown, and reads again when it is
- * shown, when the window regains focus, and every few seconds while the
- * window is visible, so changes an agent makes appear without a reload.
+ * The panel's file tabs keep the changes live (see `RightPanelFileTabs`):
+ * they are read again when this tab is shown, when the window regains focus,
+ * and every few seconds while the window is visible, so changes an agent
+ * makes appear without a reload.
  *
  * Clicking a file, in the list or the tree, opens its diff in its place (`ChangeDiff`);
  * its back control returns to the list where it was scrolled to.
@@ -29,9 +30,8 @@ import {
 import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
 import type { RightPanelChangesView } from '@renderer/rightPanelStore'
 import { ChangedFilePath, ChangeStatusBadge } from './ChangedFileParts'
-import { CHANGES_REFRESH_INTERVAL_MS, changesView } from './changesTab.logic'
+import { changesView } from './changesTab.logic'
 import { FileTree } from './FileTree'
-import { useLiveProjectRead } from './useLiveProjectRead'
 
 // The diff viewer and its worker load when a file is first opened, as the
 // pull request Code tab does, not with the panel.
@@ -124,8 +124,6 @@ export function ChangesTab({
   /** The list/tree toggle's choice. */
   view?: RightPanelChangesView
 }): React.JSX.Element {
-  const refresh = useLocalChangesStore((state) => state.refresh)
-  useLiveProjectRead(refresh, projectId, { intervalMs: CHANGES_REFRESH_INTERVAL_MS })
   const entry = useLocalChangesStore((state) => selectProjectLocalChanges(state, projectId))
   const view = changesView(entry)
   const [openFile, setOpenFile] = useState<LocalChangedFile | null>(null)
