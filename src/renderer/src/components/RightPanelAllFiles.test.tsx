@@ -17,7 +17,7 @@ import type {
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useDevServerStore } from '@renderer/devServerStore'
 import { useLocalChangesStore } from '@renderer/localChangesStore'
-import { useProjectFilesStore } from '@renderer/projectFilesStore'
+import { useProjectFileListStore, useProjectFilesStore } from '@renderer/projectFilesStore'
 import { useProjectsStore } from '@renderer/projectsStore'
 import {
   RIGHT_PANEL_STORAGE_KEY,
@@ -130,7 +130,8 @@ beforeEach(() => {
   useRightPanelStore.getState().toggle('project-1')
   useDevServerStore.setState({ projects: {} })
   useLocalChangesStore.setState({ byProjectId: {} })
-  useProjectFilesStore.setState({ lists: {}, openFiles: {} })
+  useProjectFileListStore.setState({ byProjectId: {} })
+  useProjectFilesStore.setState({ openFiles: {} })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)

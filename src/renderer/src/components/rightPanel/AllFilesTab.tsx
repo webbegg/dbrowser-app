@@ -22,6 +22,7 @@ import { MiddleTruncate } from '@renderer/components/ui/middle-truncate'
 import {
   selectOpenProjectFile,
   selectProjectFileList,
+  useProjectFileListStore,
   useProjectFilesStore,
   type OpenProjectFile
 } from '@renderer/projectFilesStore'
@@ -104,10 +105,10 @@ function FileView({
 }
 
 export function AllFilesTab({ projectId }: { projectId: string }): React.JSX.Element {
-  const refresh = useProjectFilesStore((state) => state.refresh)
+  const refresh = useProjectFileListStore((state) => state.refresh)
   const openFile = useProjectFilesStore((state) => state.openFile)
   const closeFile = useProjectFilesStore((state) => state.closeFile)
-  const list = useProjectFilesStore((state) => selectProjectFileList(state, projectId))
+  const list = useProjectFileListStore((state) => selectProjectFileList(state, projectId))
   const opened = useProjectFilesStore((state) => selectOpenProjectFile(state, projectId))
   // Folders start closed: a workspace is long, and the reader opens what they need.
   const [openFolders, setOpenFolders] = useState<ReadonlySet<string>>(() => new Set())

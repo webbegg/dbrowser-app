@@ -1,12 +1,12 @@
 /**
  * Each project's files for the right panel's All files tab (see
- * `shared/contracts/projectFiles.ts`): the list main last answered, and the
- * one file the tab shows read only, if any.
- *
- * Like the local changes, a refresh keeps the previous list on screen until
- * the next one arrives, and reads of one project's list never overlap. A
- * file's contents are read when it is opened; an answer for a file the tab
- * has since left (back, or another file) is dropped.
+ * `shared/contracts/projectFiles.ts`): the list main last answered
+ * (`useProjectFileListStore`, a `projectReadStore`: the previous list stays
+ * on screen until the next one arrives, and reads of one project never
+ * overlap), and the one file the tab shows read only, if any
+ * (`useProjectFilesStore`). A file's contents are read when it is opened; an
+ * answer for a file the tab has since left (back, or another file) is
+ * dropped.
  *
  * Main's typed errors are kept as the answer; a call that rejects (or no
  * desktop bridge at all) is kept as `loadError`.
@@ -15,21 +15,23 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import type { DesktopBridge } from '@shared/contracts'
 import type { ProjectFileResponse, ProjectFilesResponse } from '@shared/contracts/projectFiles'
-import { ipcErrorMessage, useProjectsStore, watchRemovedProjects } from './projectsStore'
+import {
+  createProjectReadStore,
+  EMPTY_PROJECT_READ,
+  forgetRemovedProjects,
+  readDesktopBridge,
+  selectProjectRead,
+  type ProjectRead,
+  type ProjectReadStore,
+  type ProjectReadStoreState
+} from './projectReadStore'
+import { ipcErrorMessage } from './projectsStore'
 
 export type ProjectFilesBridge = Pick<DesktopBridge, 'listProjectFiles' | 'readProjectFile'>
+export type ProjectFileList = ProjectRead<ProjectFilesResponse>
+export type ProjectFileListStoreState = ProjectReadStoreState<ProjectFilesResponse>
 
-export interface ProjectFileList {
-  readonly response: ProjectFilesResponse | null
-  readonly loadError: string | null
-  readonly loading: boolean
-}
-
-export const EMPTY_PROJECT_FILE_LIST: ProjectFileList = {
-  response: null,
-  loadError: null,
-  loading: false
-}
+export const EMPTY_PROJECT_FILE_LIST: ProjectFileList = EMPTY_PROJECT_READ
 
 /** The file the All files tab shows instead of the tree. */
 export interface OpenProjectFile {
@@ -40,10 +42,7 @@ export interface OpenProjectFile {
 }
 
 export interface ProjectFilesStoreState {
-  readonly lists: Readonly<Record<string, ProjectFileList>>
   readonly openFiles: Readonly<Record<string, OpenProjectFile>>
-  /** Reads the project's file list again; resolves once the answer is stored. */
-  refresh: (projectId: string) => Promise<void>
   /** Shows `path` in place of the tree and reads its contents. */
   openFile: (projectId: string, path: string) => Promise<void>
   /** Back to the tree. */
@@ -59,34 +58,20 @@ function without<T>(record: Readonly<Record<string, T>>, key: string): Record<st
   return next
 }
 
+export function createProjectFileListStore(
+  readBridge: () => Partial<Pick<ProjectFilesBridge, 'listProjectFiles'>> | undefined
+): ProjectReadStore<ProjectFilesResponse> {
+  return createProjectReadStore((projectId) => {
+    const listProjectFiles = readBridge()?.listProjectFiles
+    if (!listProjectFiles) return Promise.reject(new Error(UNAVAILABLE))
+    return listProjectFiles({ projectId })
+  })
+}
+
 export function createProjectFilesStore(
   readBridge: () => Partial<ProjectFilesBridge> | undefined
 ): UseBoundStore<StoreApi<ProjectFilesStoreState>> {
-  const inFlight = new Map<string, Promise<void>>()
-
-  return create<ProjectFilesStoreState>()((set, get) => {
-    const updateList = (projectId: string, change: Partial<ProjectFileList>): void =>
-      set((state) => ({
-        lists: {
-          ...state.lists,
-          [projectId]: { ...(state.lists[projectId] ?? EMPTY_PROJECT_FILE_LIST), ...change }
-        }
-      }))
-
-    const readList = async (projectId: string): Promise<void> => {
-      updateList(projectId, { loading: true })
-      try {
-        const listProjectFiles = readBridge()?.listProjectFiles
-        if (!listProjectFiles) throw new Error(UNAVAILABLE)
-        const response = await listProjectFiles({ projectId })
-        if (!(projectId in get().lists)) return
-        updateList(projectId, { response, loadError: null, loading: false })
-      } catch (cause) {
-        if (!(projectId in get().lists)) return
-        updateList(projectId, { response: null, loadError: ipcErrorMessage(cause), loading: false })
-      }
-    }
-
+  return create<ProjectFilesStoreState>()((set) => {
     /** Stores the answer only while the tab still shows the very file it was read for. */
     const settleFile = (
       projectId: string,
@@ -99,16 +84,13 @@ export function createProjectFilesStore(
           : state
       )
 
+    const close = (projectId: string): void =>
+      set((state) =>
+        projectId in state.openFiles ? { openFiles: without(state.openFiles, projectId) } : state
+      )
+
     return {
-      lists: {},
       openFiles: {},
-      refresh: (projectId) => {
-        const pending = inFlight.get(projectId)
-        if (pending) return pending
-        const next = readList(projectId).finally(() => inFlight.delete(projectId))
-        inFlight.set(projectId, next)
-        return next
-      },
       openFile: async (projectId, path) => {
         const opened: OpenProjectFile = { path, response: null, loadError: null }
         set((state) => ({ openFiles: { ...state.openFiles, [projectId]: opened } }))
@@ -121,40 +103,23 @@ export function createProjectFilesStore(
           settleFile(projectId, opened, { loadError: ipcErrorMessage(cause) })
         }
       },
-      closeFile: (projectId) =>
-        set((state) =>
-          projectId in state.openFiles ? { openFiles: without(state.openFiles, projectId) } : state
-        ),
-      forgetProject: (projectId) =>
-        set((state) =>
-          projectId in state.lists || projectId in state.openFiles
-            ? {
-                lists: without(state.lists, projectId),
-                openFiles: without(state.openFiles, projectId)
-              }
-            : state
-        )
+      closeFile: close,
+      forgetProject: close
     }
   })
 }
 
-function readDesktopBridge(): Partial<ProjectFilesBridge> | undefined {
-  return typeof window === 'undefined'
-    ? undefined
-    : (window as Partial<Pick<Window, 'desktopBridge'>>).desktopBridge
-}
-
+export const useProjectFileListStore = createProjectFileListStore(readDesktopBridge)
 export const useProjectFilesStore = createProjectFilesStore(readDesktopBridge)
 
-watchRemovedProjects(useProjectsStore, (projectId) =>
-  useProjectFilesStore.getState().forgetProject(projectId)
-)
+forgetRemovedProjects(useProjectFileListStore)
+forgetRemovedProjects(useProjectFilesStore)
 
 export function selectProjectFileList(
-  state: ProjectFilesStoreState,
+  state: ProjectFileListStoreState,
   projectId: string
 ): ProjectFileList {
-  return state.lists[projectId] ?? EMPTY_PROJECT_FILE_LIST
+  return selectProjectRead(state, projectId)
 }
 
 export function selectOpenProjectFile(
