@@ -15,7 +15,12 @@ import type {
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { CurrentPullRequestInput, CurrentPullRequestResponse } from './currentPullRequest'
-import type { LocalChangesInput, LocalChangesResponse } from './localChanges'
+import type {
+  LocalChangesInput,
+  LocalChangesResponse,
+  LocalFilePatchInput,
+  LocalFilePatchResponse
+} from './localChanges'
 import type {
   ProjectFileInput,
   ProjectFileResponse,
@@ -169,6 +174,7 @@ export const IPC_CHANNELS = {
   devServerEvent: 'desktop:dev-server-event',
   // The right panel's Changes tab (`localChanges.ts`).
   getLocalChanges: 'desktop:get-local-changes',
+  getLocalFilePatch: 'desktop:get-local-file-patch',
   // The right panel's All files tab (`projectFiles.ts`).
   listProjectFiles: 'desktop:list-project-files',
   readProjectFile: 'desktop:read-project-file',
@@ -479,6 +485,12 @@ export interface DesktopBridge {
    * outside the project's folder (`..`, absolute, or through a symbolic link).
    */
   readProjectFile: (input: ProjectFileInput) => Promise<ProjectFileResponse>
+  /**
+   * One changed file's unified diff against the same base, in the pull
+   * request diff's patch shape, read when the panel opens the file. Main
+   * answers only for a path its own listing names.
+   */
+  getLocalFilePatch: (input: LocalFilePatchInput) => Promise<LocalFilePatchResponse>
   /**
    * The project's `.env*` files (root folder only, with whether git ignores
    * them), its app overrides, and its secrets' keys (never their values).
