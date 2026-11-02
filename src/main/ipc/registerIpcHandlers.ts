@@ -2,6 +2,7 @@ import { app, BrowserWindow, nativeTheme } from 'electron'
 import {
   IPC_CHANNELS,
   decodeDevServerProjectInput,
+  decodeLocalChangesInput,
   decodeMcpAgentActionInput,
   decodePreviewConsoleReadInput,
   decodePreviewNavigateInput,
@@ -38,6 +39,7 @@ import {
   type CreateNewProjectResult,
   type DevServerProjectInput,
   type DevServerSnapshot,
+  type LocalChangesResponse,
   type FilesystemBrowseInput,
   type FilesystemBrowseResult,
   type GitHubAuthStatus,
@@ -88,6 +90,7 @@ import type { GitHubAuth } from '../sourceControl/github/gitHubAuth'
 import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
+import type { LocalChangesService } from '../localChanges/localChangesService'
 import type { ElementPicks } from '../preview/elementPick'
 import type { GuestConsoles } from '../preview/guestConsoles'
 import type { GuestNetwork } from '../preview/guestNetwork'
@@ -135,6 +138,8 @@ export interface IpcHandlerDependencies {
   /** Opens the active workspace's agent shell; main checks the workspace and picks the command. */
   readonly openAgentTerminal: (input: AgentTerminalOpenInput) => Promise<TerminalSnapshot>
   readonly devServers: Pick<DevServerService, 'get' | 'trust' | 'start' | 'stop'>
+  /** Git reads of a project's folder for the right panel (Changes); main resolves the folder. */
+  readonly localChanges: Pick<LocalChangesService, 'changes'>
   readonly preview: Pick<
     PreviewService,
     | 'register'
@@ -643,6 +648,13 @@ export function registerIpcHandlers(deps: IpcHandlerDependencies): void {
       action(requireInput(input, decodeDevServerProjectInput, 'dev server input'))
     )
   }
+
+  // Local changes: the renderer names a project; main resolves its folder and runs git there.
+  ipc.handle(
+    IPC_CHANNELS.getLocalChanges,
+    (_event, input: unknown): Promise<LocalChangesResponse> =>
+      deps.localChanges.changes(requireInput(input, decodeLocalChangesInput, 'local changes input'))
+  )
 
   // The embedded browser: the renderer names a project, its guest's
   // webContents id and URLs. Main checks that the guest belongs to the

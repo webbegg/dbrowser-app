@@ -1,16 +1,20 @@
 /**
  * The right panel's file area: a compact tab row (All files, Changes,
  * Checks and Review, with a list/tree toggle at its trailing edge) above
- * the active tab's content. The tabs are empty shells for now; later
- * slices fill each one.
+ * the active tab's content. Changes lists the project's local changes and
+ * carries their count on its label (read once when the panel opens, so the
+ * count shows from any tab); the other tabs are empty shells for now.
  */
 import { Tabs } from '@base-ui/react/tabs'
 import { EyeIcon, FolderTreeIcon, ListIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Toggle, ToggleGroup } from '@renderer/components/ui/toggle-group'
 import { cn } from '@renderer/lib/utils'
+import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
 import { RIGHT_PANEL_FILE_TABS, type RightPanelFileTab } from '@renderer/rightPanelStore'
+import { ChangesTab } from './ChangesTab'
+import { changesCount } from './changesTab.logic'
 
 const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
   allFiles: 'All files',
@@ -22,13 +26,22 @@ const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
 type FileView = 'list' | 'tree'
 
 export function RightPanelFileTabs({
+  projectId,
   activeTab,
   onSelectTab
 }: {
+  projectId: string
   activeTab: RightPanelFileTab
   onSelectTab: (tab: RightPanelFileTab) => void
 }): React.JSX.Element {
   const [view, setView] = useState<FileView>('list')
+  const refreshChanges = useLocalChangesStore((state) => state.refresh)
+  const count = useLocalChangesStore((state) =>
+    changesCount(selectProjectLocalChanges(state, projectId))
+  )
+  useEffect(() => {
+    void refreshChanges(projectId)
+  }, [projectId, refreshChanges])
   return (
     <Tabs.Root
       value={activeTab}
@@ -51,6 +64,14 @@ export function RightPanelFileTabs({
               )}
             >
               {FILE_TAB_TITLES[tab]}
+              {tab === 'changes' && count !== null ? (
+                <span
+                  className="rounded-sm bg-muted px-1 text-[10px] text-muted-foreground tabular-nums leading-4"
+                  data-changes-count=""
+                >
+                  {count}
+                </span>
+              ) : null}
               {tab === 'review' ? <EyeIcon aria-hidden className="size-3 shrink-0" /> : null}
             </Tabs.Tab>
           ))}
@@ -77,7 +98,9 @@ export function RightPanelFileTabs({
         value={activeTab}
         className="flex min-h-0 flex-1 flex-col overflow-auto outline-none"
         data-right-panel-region="file-content"
-      />
+      >
+        {activeTab === 'changes' ? <ChangesTab key={projectId} projectId={projectId} /> : null}
+      </Tabs.Panel>
     </Tabs.Root>
   )
 }

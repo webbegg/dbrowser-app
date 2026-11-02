@@ -28,6 +28,7 @@ import {
   type WorkspaceSwitchPreview
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
+import type { LocalChangesResponse } from '@shared/contracts/localChanges'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
 import type { McpAgentRegistration, McpServerStatus } from '@shared/contracts/mcp'
@@ -64,6 +65,16 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   return Promise.resolve().then(() => handler({}, ...args))
 }
 
+const LOCAL_CHANGES: LocalChangesResponse = {
+  ok: true,
+  branch: 'feature',
+  defaultBranch: 'main',
+  defaultBranchRef: 'origin/main',
+  mergeBase: 'abc123',
+  files: [],
+  fetchedAt: NOW.toISOString()
+}
+
 const PROJECT: Project = {
   id: 'project-1',
   title: 'app',
@@ -84,6 +95,7 @@ let pullRequests: IpcHandlerDependencies['pullRequests']
 let openExternal: IpcHandlerDependencies['openExternal']
 let terminals: IpcHandlerDependencies['terminals']
 let devServers: IpcHandlerDependencies['devServers']
+let localChanges: IpcHandlerDependencies['localChanges']
 let preview: IpcHandlerDependencies['preview']
 let projectEnv: IpcHandlerDependencies['projectEnv']
 let openSetupTerminal: IpcHandlerDependencies['openSetupTerminal']
@@ -303,6 +315,9 @@ beforeEach(() => {
     close: vi.fn(async () => true),
     list: vi.fn(() => [])
   }
+  localChanges = {
+    changes: vi.fn(async () => LOCAL_CHANGES)
+  }
   devServers = {
     get: vi.fn(async () => DEV_SERVER),
     trust: vi.fn(async () => DEV_SERVER),
@@ -398,6 +413,7 @@ beforeEach(() => {
     openSetupTerminal,
     openAgentTerminal,
     devServers,
+    localChanges,
     preview,
     projectEnv,
     settingsStore,
@@ -1025,6 +1041,17 @@ describe('registerIpcHandlers', () => {
       await expect(invoke(channel, { projectId: 7 })).rejects.toThrow('Invalid dev server input')
       expect(action).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('reads local changes for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getLocalChanges, { projectId: PROJECT.id, workspaceRoot: '/' })
+    ).resolves.toEqual(LOCAL_CHANGES)
+    expect(localChanges.changes).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.getLocalChanges, { projectId: 7 })).rejects.toThrow(
+      'Invalid local changes input'
+    )
+    expect(localChanges.changes).toHaveBeenCalledTimes(1)
   })
 
   it('starts a dev server in the active workspace only', async () => {

@@ -1,0 +1,214 @@
+/**
+ * A project's local changes, computed with git in the project's folder: the
+ * working tree against the merge-base of `HEAD` and the default branch, the
+ * way a pull request would show them (committed-but-unpushed work,
+ * uncommitted edits, and untracked files that are not ignored, as added).
+ *
+ * The default branch comes from the remote's HEAD (`origin/HEAD`), then a
+ * local `main`, then a local `master`; when none resolves the answer is a
+ * typed `no_default_branch` error instead of a guess.
+ *
+ * Git gets an argument array (no shell), `GIT_TERMINAL_PROMPT=0` so a
+ * credential helper cannot block it, `LC_ALL=C` for untranslated output, no
+ * external diff driver or colors from the user's config, and a timeout. It
+ * waits for the login-shell PATH (`ready`). Paths are relative to the
+ * project's folder (`--relative`), so a project inside a larger repository
+ * sees its own files only.
+ *
+ * Built as one repository step (`openRepository`: the project's folder, and a
+ * git runner bound to it) and one base step (`resolveBase`), so further reads
+ * of the same repository (one file's patch, status counts, the file list)
+ * reuse both.
+ */
+import type { Project } from '@shared/contracts'
+import type {
+  LocalChangedFile,
+  LocalChangesError,
+  LocalChangesInput,
+  LocalChangesResponse
+} from '@shared/contracts/localChanges'
+import {
+  CommandTimeoutError,
+  isCommandMissingError,
+  type CommandOutput,
+  type RunCommand
+} from '../providers/runCommand'
+import { countUntrackedFile } from './untrackedFiles'
+import { parseNameStatus, parseNumstat, mergeDiffListing } from './gitDiffParsing'
+
+const GIT_TIMEOUT_MS = 15_000
+/** Listings of a large change can pass the runner's default cap; records past this are dropped. */
+const LISTING_MAX_OUTPUT_CHARS = 32 * 1024 * 1024
+
+export interface LocalChangesService {
+  changes(input: LocalChangesInput): Promise<LocalChangesResponse>
+}
+
+export interface LocalChangesServiceOptions {
+  readonly runCommand: RunCommand
+  readonly env: () => NodeJS.ProcessEnv
+  /** Main's project lookup: the renderer names a project, never a path. */
+  readonly getProject: (projectId: string) => Promise<Project | null>
+  /** Settles once PATH is repaired from the login shell; git waits for it. */
+  readonly ready?: Promise<unknown>
+  readonly now?: () => Date
+}
+
+/** A failure that ends a read with a typed error. */
+class LocalChangesFailure extends Error {
+  constructor(readonly error: LocalChangesError) {
+    super(error.message)
+  }
+}
+
+function fail(kind: LocalChangesError['kind'], message: string): never {
+  throw new LocalChangesFailure({ kind, message })
+}
+
+type Git = (
+  args: readonly string[],
+  options?: { readonly maxOutputChars?: number }
+) => Promise<CommandOutput>
+
+interface Repository {
+  /** The project's folder; git runs there. */
+  readonly root: string
+  readonly git: Git
+}
+
+interface DiffBase {
+  readonly branch: string | null
+  readonly defaultBranch: string
+  readonly defaultBranchRef: string
+  readonly mergeBase: string
+}
+
+export function createLocalChangesService(
+  options: LocalChangesServiceOptions
+): LocalChangesService {
+  const now = options.now ?? ((): Date => new Date())
+
+  const openRepository = async (projectId: string): Promise<Repository> => {
+    const project = await options.getProject(projectId)
+    if (project === null) fail('project_not_found', 'The project no longer exists.')
+    await options.ready
+    const root = project.workspaceRoot
+    const git: Git = async (args, gitOptions) => {
+      try {
+        return await options.runCommand('git', ['-C', root, ...args], {
+          timeoutMs: GIT_TIMEOUT_MS,
+          env: { ...options.env(), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+          ...(gitOptions?.maxOutputChars ? { maxOutputChars: gitOptions.maxOutputChars } : {})
+        })
+      } catch (cause) {
+        if (isCommandMissingError(cause))
+          fail('git_unavailable', 'Git is not installed or not on the PATH.')
+        if (cause instanceof CommandTimeoutError) fail('timeout', 'Git took too long to answer.')
+        fail('failed', cause instanceof Error ? cause.message : 'Git could not run.')
+      }
+    }
+    const inside = await git(['rev-parse', '--is-inside-work-tree'])
+    if (inside.code !== 0 || inside.stdout.trim() !== 'true') {
+      fail('not_a_repository', 'The project folder is not a git repository.')
+    }
+    return { root, git }
+  }
+
+  const resolveDefaultBranch = async (repo: Repository): Promise<{ name: string; ref: string }> => {
+    const remoteHead = await repo.git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])
+    const remoteRef = remoteHead.stdout.trim()
+    if (remoteHead.code === 0 && remoteRef.startsWith('refs/remotes/origin/')) {
+      return {
+        name: remoteRef.slice('refs/remotes/origin/'.length),
+        ref: remoteRef.slice('refs/remotes/'.length)
+      }
+    }
+    for (const name of ['main', 'master']) {
+      const local = await repo.git([
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${name}^{commit}`
+      ])
+      if (local.code === 0) return { name, ref: name }
+    }
+    fail('no_default_branch', 'No default branch: no origin/HEAD, main or master.')
+  }
+
+  const resolveBase = async (repo: Repository): Promise<DiffBase> => {
+    const defaultBranch = await resolveDefaultBranch(repo)
+    const mergeBase = await repo.git(['merge-base', 'HEAD', defaultBranch.ref])
+    if (mergeBase.code !== 0) {
+      fail('failed', `HEAD has no common history with ${defaultBranch.ref}.`)
+    }
+    const head = await repo.git(['symbolic-ref', '--quiet', '--short', 'HEAD'])
+    return {
+      branch: head.code === 0 ? head.stdout.trim() || null : null,
+      defaultBranch: defaultBranch.name,
+      defaultBranchRef: defaultBranch.ref,
+      mergeBase: mergeBase.stdout.trim()
+    }
+  }
+
+  /** Tracked changes from the base to the working tree, then untracked files as added. */
+  const listChanges = async (repo: Repository, base: DiffBase): Promise<LocalChangedFile[]> => {
+    const diffArgs = [
+      'diff',
+      '--no-ext-diff',
+      '--no-color',
+      '--no-textconv',
+      '-M',
+      '--relative',
+      '-z'
+    ]
+    const [nameStatus, numstat, untracked] = await Promise.all([
+      repo.git([...diffArgs, '--name-status', base.mergeBase, '--'], {
+        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
+      }),
+      repo.git([...diffArgs, '--numstat', base.mergeBase, '--'], {
+        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
+      }),
+      repo.git(['ls-files', '--others', '--exclude-standard', '-z'], {
+        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
+      })
+    ])
+    for (const output of [nameStatus, numstat, untracked]) {
+      if (output.code !== 0)
+        fail('failed', output.stderr.trim() || 'Git could not list the changes.')
+    }
+    const tracked = mergeDiffListing(
+      parseNameStatus(nameStatus.stdout),
+      parseNumstat(numstat.stdout)
+    )
+    const listed = new Set(tracked.map((file) => file.path))
+    const added = await Promise.all(
+      untracked.stdout
+        .split('\0')
+        .filter((path) => path.length > 0 && !listed.has(path))
+        .map((path) => countUntrackedFile(repo.root, path))
+    )
+    return [...tracked, ...added.filter((file) => file !== null)].sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+    )
+  }
+
+  return {
+    changes: async (input) => {
+      try {
+        const repo = await openRepository(input.projectId)
+        const base = await resolveBase(repo)
+        const files = await listChanges(repo, base)
+        return { ok: true, ...base, files, fetchedAt: now().toISOString() }
+      } catch (cause) {
+        if (cause instanceof LocalChangesFailure) return { ok: false, error: cause.error }
+        return {
+          ok: false,
+          error: {
+            kind: 'failed',
+            message: cause instanceof Error ? cause.message : 'Could not read the changes.'
+          }
+        }
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ import type {
 } from './activeWorkspace'
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
+import type { LocalChangesInput, LocalChangesResponse } from './localChanges'
 import type { LocalServersSnapshot } from './localServers'
 import type {
   McpAgentActionInput,
@@ -154,6 +155,8 @@ export const IPC_CHANNELS = {
   devServerStart: 'desktop:dev-server-start',
   devServerStop: 'desktop:dev-server-stop',
   devServerEvent: 'desktop:dev-server-event',
+  // The right panel's Changes tab (`localChanges.ts`).
+  getLocalChanges: 'desktop:get-local-changes',
   projectEnvGet: 'desktop:project-env-get',
   projectEnvSetFileValue: 'desktop:project-env-set-file-value',
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
@@ -435,6 +438,12 @@ export interface DesktopBridge {
   stopDevServer: (input: DevServerProjectInput) => Promise<DevServerSnapshot>
   /** State changes of every project's dev server; returns the unsubscribe function. */
   onDevServerEvent: (listener: (event: DevServerEvent) => void) => () => void
+  /**
+   * The files the project changed against the merge-base of `HEAD` and the
+   * default branch (committed, uncommitted and untracked), or a typed error.
+   * Main resolves the project's folder; the renderer never sends a path.
+   */
+  getLocalChanges: (input: LocalChangesInput) => Promise<LocalChangesResponse>
   /**
    * The project's `.env*` files (root folder only, with whether git ignores
    * them), its app overrides, and its secrets' keys (never their values).

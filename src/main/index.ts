@@ -70,6 +70,7 @@ import { createProviderRegistry } from './providers/providerRegistry'
 import { openAgentTerminal } from './providers/agentTerminal'
 import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
+import { createLocalChangesService } from './localChanges/localChangesService'
 import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
@@ -592,6 +593,13 @@ app.whenReady().then(async () => {
         input
       ),
     devServers: devServerService,
+    localChanges: createLocalChangesService({
+      runCommand,
+      env: () => process.env,
+      getProject: (projectId) => projectService.getProject(projectId),
+      // Git is found through the login-shell PATH.
+      ready: shellEnvironmentReady
+    }),
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,

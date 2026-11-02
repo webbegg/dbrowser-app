@@ -24,6 +24,19 @@ describe('runCommand', () => {
     expect(result.stdout).toBe('from-env')
   })
 
+  it('caps each stream at 256 KiB by default, and at maxOutputChars when given', async () => {
+    const script = 'process.stdout.write("x".repeat(1024 * 1024))'
+    const capped = await runCommand(node, ['-e', script], { timeoutMs: 5000 })
+    const full = await runCommand(node, ['-e', script], {
+      timeoutMs: 5000,
+      maxOutputChars: 2 * 1024 * 1024
+    })
+
+    expect(capped.stdout.length).toBeGreaterThanOrEqual(256 * 1024)
+    expect(capped.stdout.length).toBeLessThan(1024 * 1024)
+    expect(full.stdout.length).toBe(1024 * 1024)
+  })
+
   it('rejects with a command-missing error when the binary does not exist', async () => {
     const error = await runCommand('dbrowser-definitely-not-a-command', ['--version'], {
       timeoutMs: 5000

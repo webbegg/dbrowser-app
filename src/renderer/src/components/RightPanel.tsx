@@ -96,6 +96,7 @@ export function RightPanel(): React.JSX.Element | null {
     >
       <RightPanelHeader />
       <RightPanelFileTabs
+        projectId={projectId}
         activeTab={layout.fileTab}
         onSelectTab={(tab) => selectFileTab(projectId, tab)}
       />
