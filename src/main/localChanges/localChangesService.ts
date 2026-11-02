@@ -276,9 +276,10 @@ export function createLocalChangesService(
   /**
    * How the listing shows `path`: a tracked change from the base, else an
    * untracked file (added). A path the listing does not name is refused, so
-   * only the project's own changed files are ever read. The tracked listing
-   * stays whole, because pairing a rename needs both of its paths; the
-   * untracked one asks about `path` alone.
+   * only the project's own changed files are ever read. It runs the same
+   * listings as the Changes list (`listing`), whole: pairing a rename needs
+   * both of its paths, and asking git about `path` alone would turn a path
+   * outside the repository into a git failure rather than "not listed".
    */
   const findChange = async (
     repo: Repository,
@@ -289,13 +290,13 @@ export function createLocalChangesService(
     previousPath: string | null
     untracked: boolean
   }> => {
-    const tracked = parseNameStatus(await listing(repo, diffListing(base, '--name-status'))).find(
-      (entry) => entry.path === path
-    )
+    const [nameStatus, untracked] = await Promise.all([
+      listing(repo, diffListing(base, '--name-status')),
+      listing(repo, UNTRACKED_LISTING)
+    ])
+    const tracked = parseNameStatus(nameStatus).find((entry) => entry.path === path)
     if (tracked) return { ...tracked, untracked: false }
-    // Git refuses a path outside the repository, which the listing never names either.
-    const untracked = await repo.git(['--literal-pathspecs', ...UNTRACKED_LISTING, '--', path])
-    if (untracked.code === 0 && untracked.stdout.split('\0').includes(path)) {
+    if (untracked.split('\0').includes(path)) {
       return { status: 'added', previousPath: null, untracked: true }
     }
     fail('not_changed', 'The file has no changes any more.')

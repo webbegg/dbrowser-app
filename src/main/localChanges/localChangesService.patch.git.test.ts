@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { Project } from '@shared/contracts'
 import type { LocalFilePatchResponse } from '@shared/contracts/localChanges'
-import { runCommand } from '../providers/runCommand'
+import { runCommand, type RunCommand } from '../providers/runCommand'
 import { createLocalChangesService } from './localChangesService'
 
 const IDENTITY_KEYS = [
@@ -201,6 +201,23 @@ describe.runIf(hasGit())('local changes service: one file’s patch', () => {
     await write(dir, 'b.txt', 'b\n')
 
     expect(await patch(dir, path)).toMatchObject({ ok: false, error: { kind: 'not_changed' } })
+  })
+
+  it('reports a failed listing of untracked files instead of calling the file unchanged', async () => {
+    const dir = await initRepo({ 'a.txt': 'a\n' })
+    await write(dir, 'b.txt', 'b\n')
+    const failingUntracked: RunCommand = (command, args, options) =>
+      args.includes('--others')
+        ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: index file corrupt' })
+        : runCommand(command, args, options)
+
+    const response = await createLocalChangesService({
+      runCommand: failingUntracked,
+      env: () => env,
+      getProject: async (id) => ({ id, workspaceRoot: dir }) as Project
+    }).filePatch({ projectId: 'project-1', path: 'b.txt' })
+
+    expect(response).toMatchObject({ ok: false, error: { kind: 'failed' } })
   })
 
   it('reports a folder that is not a git repository', async () => {
