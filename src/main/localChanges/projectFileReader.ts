@@ -100,7 +100,12 @@ export async function readProjectFile(
     if (!isWithin(realRoot, realTarget)) refuse('outside_workspace', OUTSIDE)
 
     // O_NOFOLLOW is missing on Windows; the checks after the open still hold there.
-    const file = await open(realTarget, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    // O_NONBLOCK keeps a named pipe from blocking the open until a writer appears;
+    // the isFile() check below then refuses it. It changes nothing for regular files.
+    const file = await open(
+      realTarget,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+    )
     try {
       const opened = await file.stat()
       const [againReal, againStats] = await Promise.all([resolveReal(requested), stat(realTarget)])
@@ -124,12 +129,7 @@ export async function readProjectFile(
         error: { kind: 'not_a_file', message: 'Only regular files can be shown.' }
       }
     }
-    return {
-      ok: false,
-      error: {
-        kind: 'failed',
-        message: cause instanceof Error ? cause.message : 'Could not read the file.'
-      }
-    }
+    // Raw errno messages carry absolute paths; the renderer gets a generic message.
+    return { ok: false, error: { kind: 'failed', message: 'Could not read the file.' } }
   }
 }

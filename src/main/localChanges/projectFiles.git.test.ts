@@ -3,7 +3,7 @@
 // project's folder. Each case builds a temporary repository with a global
 // config that is a temp file, so the user's own Git config is never read.
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -205,6 +205,40 @@ describe('project file read', () => {
       ok: false,
       error: { kind: 'not_a_file', message: expect.any(String) }
     })
+  })
+
+  it.runIf(process.platform !== 'win32')(
+    'refuses a named pipe without waiting for a writer',
+    async () => {
+      const dir = await project()
+      execFileSync('mkfifo', [join(dir, 'pipe')])
+
+      const response = await Promise.race([
+        read(dir, 'pipe'),
+        new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 2_000))
+      ])
+
+      expect(response).toEqual({
+        ok: false,
+        error: { kind: 'not_a_file', message: expect.any(String) }
+      })
+    }
+  )
+
+  it('does not reveal absolute paths when a read fails unexpectedly', async () => {
+    const dir = await project()
+    await mkdir(join(dir, 'src', 'blocked'))
+    await write(dir, 'src/blocked/file.txt', 'x\n')
+    await chmod(join(dir, 'src', 'blocked'), 0o000)
+
+    try {
+      const response = await read(dir, 'src/blocked/file.txt')
+
+      expect(response.ok).toBe(false)
+      if (!response.ok) expect(response.error.message).not.toContain(root)
+    } finally {
+      await chmod(join(dir, 'src', 'blocked'), 0o755)
+    }
   })
 
   it('refuses a symbolic link to a file outside the project', async () => {
