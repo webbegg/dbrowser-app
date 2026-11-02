@@ -325,3 +325,27 @@ describe('project file read', () => {
     })
   })
 })
+
+describe('project files when the project lookup fails', () => {
+  const failing = createProjectFilesService({
+    runCommand,
+    env: () => env,
+    getProject: async () => {
+      throw new Error('The project store could not be read.')
+    }
+  })
+
+  it('answers the file list with a typed failure', async () => {
+    expect(await failing.files({ projectId: 'project-1' })).toEqual({
+      ok: false,
+      error: { kind: 'failed', message: 'The project store could not be read.' }
+    })
+  })
+
+  it('answers a file read with a typed failure', async () => {
+    expect(await failing.readFile({ projectId: 'project-1', path: 'a.ts' })).toEqual({
+      ok: false,
+      error: { kind: 'failed', message: 'The project store could not be read.' }
+    })
+  })
+})

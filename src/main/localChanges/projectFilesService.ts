@@ -27,6 +27,11 @@ const PROJECT_NOT_FOUND = {
   message: 'The project no longer exists.'
 } as const
 
+/** A failure nothing typed it as (the project lookup, an unexpected throw). */
+function unexpectedFailure(cause: unknown, fallback: string): { kind: 'failed'; message: string } {
+  return { kind: 'failed', message: cause instanceof Error ? cause.message : fallback }
+}
+
 export interface ProjectFilesService {
   /** The project's files: tracked plus untracked, not ignored, sorted. */
   files(input: ProjectFilesInput): Promise<ProjectFilesResponse>
@@ -73,9 +78,9 @@ export function createProjectFilesService(
 
   return {
     files: async (input) => {
-      const project = await options.getProject(input.projectId)
-      if (project === null) return { ok: false, error: PROJECT_NOT_FOUND }
       try {
+        const project = await options.getProject(input.projectId)
+        if (project === null) return { ok: false, error: PROJECT_NOT_FOUND }
         const git = await openProjectGit(
           { ...options, timeoutMs: GIT_TIMEOUT_MS },
           project.workspaceRoot
@@ -85,14 +90,17 @@ export function createProjectFilesService(
         if (cause instanceof ProjectGitFailure) {
           return { ok: false, error: { kind: cause.kind, message: cause.message } }
         }
-        const message = cause instanceof Error ? cause.message : 'Could not list the files.'
-        return { ok: false, error: { kind: 'failed', message } }
+        return { ok: false, error: unexpectedFailure(cause, 'Could not list the files.') }
       }
     },
     readFile: async (input) => {
-      const project = await options.getProject(input.projectId)
-      if (project === null) return { ok: false, error: PROJECT_NOT_FOUND }
-      return readProjectFile(project.workspaceRoot, input.path, now)
+      try {
+        const project = await options.getProject(input.projectId)
+        if (project === null) return { ok: false, error: PROJECT_NOT_FOUND }
+        return await readProjectFile(project.workspaceRoot, input.path, now)
+      } catch (cause) {
+        return { ok: false, error: unexpectedFailure(cause, 'Could not read the file.') }
+      }
     }
   }
 }
