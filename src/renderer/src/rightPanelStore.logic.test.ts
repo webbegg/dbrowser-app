@@ -7,6 +7,7 @@ import {
   decodePersistedRightPanel,
   DEFAULT_BOTTOM_PANEL_HEIGHT,
   forgetRightPanelProject,
+  isRightPanelBottomTabShown,
   MIN_BOTTOM_PANEL_HEIGHT,
   MIN_FILE_AREA_HEIGHT,
   openRightPanelBottomTab,
@@ -32,7 +33,7 @@ function layout(overrides: Partial<ProjectRightPanel> = {}): ProjectRightPanel {
 describe('projectRightPanel', () => {
   it('starts closed on the Changes file tab and the Run bottom tab, expanded', () => {
     expect(RIGHT_PANEL_FILE_TABS).toEqual(['allFiles', 'changes', 'checks', 'review'])
-    expect(RIGHT_PANEL_BOTTOM_TABS).toEqual(['run', 'console', 'network'])
+    expect(RIGHT_PANEL_BOTTOM_TABS).toEqual(['run', 'terminal', 'console', 'network'])
     expect(projectRightPanel(NONE, 'project-1')).toEqual({
       isOpen: false,
       fileTab: 'changes',
@@ -91,6 +92,16 @@ describe('openRightPanelBottomTab', () => {
   it('returns the same map when the panel already shows that tab', () => {
     const before: RightPanelByProject = { 'project-1': layout({ isOpen: true }) }
     expect(openRightPanelBottomTab(before, 'project-1', 'run')).toBe(before)
+  })
+})
+
+describe('isRightPanelBottomTabShown', () => {
+  it('is true only while the panel is open on that tab, expanded', () => {
+    const shown = layout({ isOpen: true, bottomTab: 'terminal' })
+    expect(isRightPanelBottomTabShown(shown, 'terminal')).toBe(true)
+    expect(isRightPanelBottomTabShown(shown, 'run')).toBe(false)
+    expect(isRightPanelBottomTabShown({ ...shown, isOpen: false }, 'terminal')).toBe(false)
+    expect(isRightPanelBottomTabShown({ ...shown, bottomCollapsed: true }, 'terminal')).toBe(false)
   })
 })
 
@@ -185,7 +196,7 @@ describe('decodePersistedRightPanel', () => {
           'project-1': {
             isOpen: 'yes',
             fileTab: 'diff',
-            bottomTab: 'terminal',
+            bottomTab: 'shell',
             bottomHeight: 'tall',
             bottomCollapsed: 1,
             width: 300

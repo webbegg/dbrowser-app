@@ -19,6 +19,7 @@ import {
   useRightPanelStore,
   type ProjectRightPanel
 } from '@renderer/rightPanelStore'
+import { useTerminalStore, type TerminalTab } from '@renderer/terminalStore'
 import { RightPanel, RightPanelToggle } from './RightPanel'
 
 const routerMocks = vi.hoisted(() => ({
@@ -32,8 +33,17 @@ vi.mock('@tanstack/react-router', () => ({
 
 // xterm needs a real layout; the view only has to show which session it attaches to.
 vi.mock('./terminal/TerminalView', () => ({
-  TerminalView: ({ tab }: { tab: { terminalId: string; title: string } }) => (
-    <div data-terminal-view={tab.terminalId}>{tab.title}</div>
+  TerminalView: ({
+    tab,
+    onRestart
+  }: {
+    tab: { terminalId: string; title: string }
+    onRestart: () => void
+  }) => (
+    <div data-terminal-view={tab.terminalId}>
+      {tab.title}
+      <button type="button" aria-label={`Restart ${tab.title}`} onClick={onRestart} />
+    </div>
   )
 }))
 
@@ -63,6 +73,7 @@ beforeEach(() => {
   useRightPanelStore.setState({ byProjectId: {} })
   useActiveWorkspaceStore.setState({ activeProjectId: 'project-1', loaded: true })
   useDevServerStore.setState({ projects: {} })
+  useTerminalStore.setState({ projects: {} })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -134,6 +145,32 @@ function buttonByText(text: string): HTMLButtonElement {
   return found
 }
 
+function terminal(terminalId: string, overrides: Partial<TerminalTab> = {}): TerminalTab {
+  const number = terminalId.replace('term-', '')
+  return {
+    terminalId,
+    title: `Terminal ${number}`,
+    status: 'running',
+    exitCode: null,
+    error: null,
+    generation: 0,
+    ...overrides
+  }
+}
+
+function terminals(tabs: TerminalTab[], activeTerminalId = tabs[0]?.terminalId ?? null): void {
+  useTerminalStore.setState({
+    projects: { 'project-1': { tabs, activeTerminalId, loaded: true } }
+  })
+}
+
+function terminalView(): string | null {
+  return (
+    region('bottom')?.querySelector('[data-terminal-view]')?.getAttribute('data-terminal-view') ??
+    null
+  )
+}
+
 function layout(projectId = 'project-1'): ProjectRightPanel {
   return selectProjectRightPanel(useRightPanelStore.getState(), projectId)
 }
@@ -175,10 +212,11 @@ describe('RightPanel', () => {
     expect(layout().fileTab).toBe('checks')
   })
 
-  it('opens on the Run bottom tab, Console and Network after it', () => {
+  it('opens on the Run bottom tab, Terminal, Console and Network after it', () => {
     openPanel()
     expect(tabs('Bottom panel').map((element) => element.textContent)).toEqual([
       'Run',
+      'Terminal',
       'Console',
       'Network'
     ])
@@ -201,6 +239,82 @@ describe('RightPanel', () => {
 
     act(() => tab('Bottom panel', 'Run').click())
     expect(selected('Bottom panel')).toBe('Run')
+  })
+
+  it("shows the project's terminals on the Terminal tab, with their status", () => {
+    terminals([terminal('term-1'), terminal('term-2', { status: 'exited', exitCode: 1 })])
+    openPanel()
+
+    act(() => tab('Bottom panel', 'Terminal').click())
+
+    expect(selected('Bottom panel')).toBe('Terminal')
+    expect(layout().bottomTab).toBe('terminal')
+    expect(tabs('Terminals').map((element) => element.textContent)).toEqual([
+      'Terminal 1',
+      'Terminal 2'
+    ])
+    expect(selected('Terminals')).toBe('Terminal 1')
+    expect(tab('Terminals', 'Terminal 2').getAttribute('aria-description')).toBe(
+      'exited with code 1'
+    )
+    expect(terminalView()).toBe('term-1')
+
+    act(() => tab('Terminals', 'Terminal 2').click())
+    expect(selected('Terminals')).toBe('Terminal 2')
+    expect(terminalView()).toBe('term-2')
+  })
+
+  it('closes and restarts terminals from the Terminal tab', () => {
+    const closeTerminal = vi.fn(async () => undefined)
+    const restartTerminal = vi.fn(async () => undefined)
+    terminals([terminal('term-1'), terminal('term-2')], 'term-2')
+    useTerminalStore.setState({ closeTerminal, restartTerminal })
+    useRightPanelStore.getState().openBottomTab('project-1', 'terminal')
+    act(() => root.render(<RightPanel />))
+
+    act(() => button('Restart Terminal 2').click())
+    act(() => button('Close Terminal 1').click())
+
+    expect(restartTerminal).toHaveBeenCalledExactlyOnceWith('project-1', 'term-2')
+    expect(closeTerminal).toHaveBeenCalledExactlyOnceWith('project-1', 'term-1')
+  })
+
+  it('opens a new terminal with + on the bottom tab row and shows it', () => {
+    terminals([terminal('term-1')])
+    openPanel()
+    expect(selected('Bottom panel')).toBe('Run')
+
+    act(() => button('New terminal').click())
+
+    expect(selected('Bottom panel')).toBe('Terminal')
+    expect(tabs('Terminals').map((element) => element.textContent)).toEqual([
+      'Terminal 1',
+      'Terminal 2'
+    ])
+    expect(selected('Terminals')).toBe('Terminal 2')
+    const created = useTerminalStore.getState().projects['project-1']?.activeTerminalId
+    expect(created).not.toBe('term-1')
+    expect(terminalView()).toBe(created)
+  })
+
+  it('expands a collapsed bottom panel when + opens a terminal', () => {
+    terminals([])
+    openPanel()
+    act(() => button('Collapse bottom panel').click())
+
+    act(() => button('New terminal').click())
+
+    expect(layout()).toMatchObject({ bottomTab: 'terminal', bottomCollapsed: false })
+    expect(tabs('Terminals').map((element) => element.textContent)).toEqual(['Terminal 1'])
+  })
+
+  it('points to + while the project has no terminal open', () => {
+    terminals([])
+    useRightPanelStore.getState().openBottomTab('project-1', 'terminal')
+    act(() => root.render(<RightPanel />))
+
+    expect(region('bottom')?.textContent).toContain('No terminal open')
+    expect(tabs('Terminals')).toEqual([])
   })
 
   it('shows the Start Dev empty state while the dev server is stopped, and starts it', async () => {
@@ -268,7 +382,7 @@ describe('RightPanel', () => {
     expect(layout().bottomCollapsed).toBe(true)
     expect(container.querySelector('[role="separator"]')).toBeNull()
     expect(container.querySelector('[data-right-panel-bottom-content]')).toBeNull()
-    expect(tabs('Bottom panel')).toHaveLength(3)
+    expect(tabs('Bottom panel')).toHaveLength(4)
 
     act(() => button('Expand bottom panel').click())
     expect(layout().bottomCollapsed).toBe(false)

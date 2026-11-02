@@ -1,14 +1,15 @@
 /**
  * The right panel's bottom panel: a split handle on its top edge, a tab row
- * (Run, Console, Network, with the dev server's play button and the
- * collapse chevron at its trailing edge) and the active tab's content. The
- * active tab is underlined. Collapsing keeps only the tab row (the content
- * unmounts, so a log tab stops marking its entries seen); picking a tab
- * expands it again. The height is the project's, clamped to the window and
- * saved when a drag ends.
+ * (Run, Terminal, Console, Network and a + that opens a new terminal, with
+ * the dev server's play button and the collapse chevron at its trailing
+ * edge) and the active tab's content. The active tab is underlined.
+ * Collapsing keeps only the tab row (the content unmounts, so a log tab
+ * stops marking its entries seen); picking a tab expands it again. The
+ * height is the project's, clamped to the window and saved when a drag
+ * ends.
  */
 import { Tabs } from '@base-ui/react/tabs'
-import { ChevronDownIcon, ChevronUpIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 
 import { ConsolePanel } from '@renderer/components/console/ConsolePanel'
@@ -16,7 +17,9 @@ import { DevServerRunButton } from '@renderer/components/devServer/DevServerRunB
 import { DevServerRunPanel } from '@renderer/components/devServer/DevServerRunPanel'
 import { useDevServerRun } from '@renderer/components/devServer/useDevServerRun'
 import { NetworkPanel } from '@renderer/components/network/NetworkPanel'
+import { TerminalPanel } from '@renderer/components/terminal/TerminalPanel'
 import { Button } from '@renderer/components/ui/button'
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/utils'
 import { useProjectsStore } from '@renderer/projectsStore'
 import {
@@ -26,9 +29,11 @@ import {
   type RightPanelBottomTab
 } from '@renderer/rightPanelStore'
 import { clampBottomPanelHeight } from '@renderer/rightPanelStore.logic'
+import { openNewTerminal } from '@renderer/rightPanelTerminals'
 
 const BOTTOM_TAB_TITLES: Record<RightPanelBottomTab, string> = {
   run: 'Run',
+  terminal: 'Terminal',
   console: 'Console',
   network: 'Network'
 }
@@ -118,6 +123,8 @@ function BottomPanelContent({
   switch (tab) {
     case 'run':
       return <DevServerRunPanel projectId={projectId} run={run} />
+    case 'terminal':
+      return <TerminalPanel projectId={projectId} />
     case 'console':
       return <ConsolePanel projectId={projectId} />
     case 'network':
@@ -169,23 +176,42 @@ export function RightPanelBottomPanel({
             !collapsed && 'border-border border-b'
           )}
         >
-          <Tabs.List aria-label="Bottom panel" className="flex min-w-0 flex-1 items-stretch gap-3">
-            {RIGHT_PANEL_BOTTOM_TABS.map((tab) => (
-              <Tabs.Tab
-                key={tab}
-                value={tab}
-                // Picking the shown tab of a collapsed panel still expands it.
-                onClick={() => selectBottomTab(projectId, tab)}
-                className={cn(
-                  '-mb-px flex shrink-0 cursor-pointer items-center border-transparent border-b-2 px-0.5 text-muted-foreground text-xs outline-none',
-                  'hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
-                  'data-[active]:border-foreground data-[active]:font-medium data-[active]:text-foreground'
-                )}
+          <div className="flex min-w-0 flex-1 items-stretch gap-1.5">
+            <Tabs.List aria-label="Bottom panel" className="flex min-w-0 items-stretch gap-3">
+              {RIGHT_PANEL_BOTTOM_TABS.map((tab) => (
+                <Tabs.Tab
+                  key={tab}
+                  value={tab}
+                  // Picking the shown tab of a collapsed panel still expands it.
+                  onClick={() => selectBottomTab(projectId, tab)}
+                  className={cn(
+                    '-mb-px flex shrink-0 cursor-pointer items-center border-transparent border-b-2 px-0.5 text-muted-foreground text-xs outline-none',
+                    'hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+                    'data-[active]:border-foreground data-[active]:font-medium data-[active]:text-foreground'
+                  )}
+                >
+                  {BOTTOM_TAB_TITLES[tab]}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="New terminal"
+                    className="self-center"
+                    onClick={() => openNewTerminal(projectId)}
+                  />
+                }
               >
-                {BOTTOM_TAB_TITLES[tab]}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
+                <PlusIcon />
+              </TooltipTrigger>
+              <TooltipPopup>New terminal</TooltipPopup>
+            </Tooltip>
+          </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <DevServerRunButton projectId={projectId} run={run} />
             <Button

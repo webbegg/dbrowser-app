@@ -1,7 +1,7 @@
 /**
  * The slim icon rail beside every page: the active workspace's avatar (it
  * opens the launcher; a green dot while the workspace runs something), then
- * the browser, pull requests and the agent panel toggle, with the terminal
+ * the browser, pull requests and the agent panel toggle, with the terminals
  * drawer toggle, the environment and Settings at the bottom. The workspace's
  * buttons are disabled while no workspace is active; Settings never is.
  *
@@ -29,7 +29,9 @@ import { useActiveWorkspaceBusy } from '@renderer/hooks/useActiveWorkspaceBusy'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { useProjectTitle } from '@renderer/projectsStore'
-import { useTerminalStore } from '@renderer/terminalStore'
+import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
+import { isRightPanelBottomTabShown } from '@renderer/rightPanelStore.logic'
+import { showTerminals, toggleTerminals } from '@renderer/rightPanelTerminals'
 
 const WORKSPACE_RAIL_WIDTH = 76
 
@@ -170,8 +172,9 @@ function DestinationButton({
 }
 
 /**
- * Shows or hides the workspace's terminal drawer, which lives on its browser
- * page: from any other page it opens the browser with the drawer shown.
+ * Shows or hides the workspace's terminals, which live on the Terminal tab of
+ * its browser page's right panel: from any other page it opens the browser
+ * with the terminals shown.
  */
 function TerminalButton({
   pathname,
@@ -182,21 +185,23 @@ function TerminalButton({
 }): React.JSX.Element {
   const navigate = useNavigate()
   const onBrowser = isBrowserPage(pathname)
-  const drawerOpen = useTerminalStore(
-    (state) => activeProjectId !== null && state.projects[activeProjectId]?.drawerOpen === true
+  const terminalsShown = useRightPanelStore(
+    (state) =>
+      activeProjectId !== null &&
+      isRightPanelBottomTabShown(selectProjectRightPanel(state, activeProjectId), 'terminal')
   )
   return (
     <RailButton
       label="Terminal"
-      pressed={activeProjectId !== null && onBrowser && drawerOpen}
+      pressed={activeProjectId !== null && onBrowser && terminalsShown}
       disabled={activeProjectId === null}
       onClick={() => {
         if (activeProjectId === null) return
         if (onBrowser) {
-          useTerminalStore.getState().toggleDrawer(activeProjectId)
+          toggleTerminals(activeProjectId)
           return
         }
-        useTerminalStore.getState().setDrawerOpen(activeProjectId, true)
+        showTerminals(activeProjectId)
         void BROWSER.open(navigate, activeProjectId)
       }}
     >

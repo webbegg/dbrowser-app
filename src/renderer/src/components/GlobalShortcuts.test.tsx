@@ -8,7 +8,7 @@ import { detachedPreviewState } from '@shared/contracts/preview'
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { usePreviewStore } from '@renderer/previewStore'
 import { useProjectsStore } from '@renderer/projectsStore'
-import { useRightPanelStore } from '@renderer/rightPanelStore'
+import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { useTerminalStore } from '@renderer/terminalStore'
 import { GlobalShortcuts } from './GlobalShortcuts'
 
@@ -200,6 +200,65 @@ describe('GlobalShortcuts right panel', () => {
   })
 })
 
+describe('GlobalShortcuts terminal', () => {
+  const terminalKey = { key: 'j', code: 'KeyJ', metaKey: true }
+
+  beforeEach(() => {
+    useRightPanelStore.setState({ byProjectId: {} })
+    useTerminalStore.setState({ projects: {} })
+  })
+
+  function layout(): ReturnType<typeof selectProjectRightPanel> {
+    return selectProjectRightPanel(useRightPanelStore.getState(), 'project-1')
+  }
+
+  it('opens the panel on the Terminal tab with mod+j, starting a first terminal', async () => {
+    expect(press(focus('#elsewhere'), terminalKey).defaultPrevented).toBe(true)
+
+    expect(layout()).toMatchObject({ isOpen: true, bottomTab: 'terminal', bottomCollapsed: false })
+    await vi.waitFor(() =>
+      expect(useTerminalStore.getState().projects['project-1']?.tabs).toHaveLength(1)
+    )
+  })
+
+  it('hides the panel when it already shows the Terminal tab', () => {
+    useRightPanelStore.getState().openBottomTab('project-1', 'terminal')
+
+    press(focus('#elsewhere'), terminalKey)
+
+    expect(layout()).toMatchObject({ isOpen: false, bottomTab: 'terminal' })
+  })
+
+  it('switches an open panel to the Terminal tab instead of hiding it', () => {
+    useRightPanelStore.getState().openBottomTab('project-1', 'console')
+    useRightPanelStore.getState().toggleBottomCollapsed('project-1')
+
+    press(focus('#elsewhere'), terminalKey)
+
+    expect(layout()).toMatchObject({ isOpen: true, bottomTab: 'terminal', bottomCollapsed: false })
+  })
+
+  it('does the same when a focused page forwards the chord', () => {
+    act(() => forward?.({ projectId: 'project-2', command: 'terminal.toggle' }))
+    expect(layout()).toMatchObject({ isOpen: true, bottomTab: 'terminal' })
+
+    act(() => forward?.({ projectId: 'project-2', command: 'terminal.toggle' }))
+    expect(layout().isOpen).toBe(false)
+  })
+
+  it('leaves the chord alone off a project page or on a project that is not the active one', () => {
+    routerMocks.params = {}
+    act(() => root.render(<GlobalShortcuts />))
+    expect(press(focus('#elsewhere'), terminalKey).defaultPrevented).toBe(false)
+    routerMocks.params = { projectId: 'project-2' }
+    act(() => root.render(<GlobalShortcuts />))
+    expect(press(focus('#elsewhere'), terminalKey).defaultPrevented).toBe(false)
+
+    expect(useRightPanelStore.getState().byProjectId).toEqual({})
+    expect(useTerminalStore.getState().projects).toEqual({})
+  })
+})
+
 describe('GlobalShortcuts forwarded from a focused page', () => {
   function forwarded(command: string, projectId = 'project-2'): void {
     act(() => forward?.({ projectId, command }))
@@ -227,9 +286,9 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
     const palette = vi.fn()
     window.addEventListener('dbrowser:open-command-palette', palette)
     const toggle = vi.fn()
-    const toggleDrawer = vi.fn()
-    useRightPanelStore.setState({ toggle })
-    useTerminalStore.setState({ toggleDrawer })
+    const ensureTerminal = vi.fn()
+    useRightPanelStore.setState({ toggle, byProjectId: {} })
+    useTerminalStore.setState({ ensureTerminal })
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
     const forwardHistory = vi.spyOn(window.history, 'forward').mockImplementation(() => undefined)
 
@@ -242,7 +301,10 @@ describe('GlobalShortcuts forwarded from a focused page', () => {
 
     expect(palette).toHaveBeenCalledTimes(1)
     expect(toggle).toHaveBeenCalledExactlyOnceWith('project-1')
-    expect(toggleDrawer).toHaveBeenCalledExactlyOnceWith('project-1')
+    expect(ensureTerminal).toHaveBeenCalledExactlyOnceWith('project-1')
+    expect(selectProjectRightPanel(useRightPanelStore.getState(), 'project-1').bottomTab).toBe(
+      'terminal'
+    )
     expect(routerMocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/settings' })
     expect(back).toHaveBeenCalledTimes(1)
     expect(forwardHistory).toHaveBeenCalledTimes(1)

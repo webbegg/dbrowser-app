@@ -47,6 +47,6 @@ describe('useDevServerRun', () => {
 
     expect(startDevServer).toHaveBeenCalledWith('project-1')
     expect(useRightPanelStore.getState().byProjectId).toEqual({})
-    expect(useTerminalStore.getState().projects['project-1']?.drawerOpen ?? false).toBe(false)
+    expect(useTerminalStore.getState().projects['project-1']?.tabs ?? []).toEqual([])
   })
 })
