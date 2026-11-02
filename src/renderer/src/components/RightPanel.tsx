@@ -18,12 +18,11 @@ import { useParams } from '@tanstack/react-router'
 
 import { DEFAULT_RESOLVED_KEYBINDINGS, shortcutLabelForCommand } from '@shared/keybindings'
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
-import { isElectron } from '@renderer/lib/env'
-import { cn } from '@renderer/lib/utils'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { rightPanelProjectId } from '@renderer/rightPanelStore.logic'
 import { PanelLayoutControls } from './PanelLayoutControls'
+import { PullRequestHeader } from './rightPanel/PullRequestHeader'
 import { RightPanelBottomPanel } from './rightPanel/RightPanelBottomPanel'
 import { RightPanelFileTabs } from './rightPanel/RightPanelFileTabs'
 
@@ -63,23 +62,6 @@ export function RightPanelToggle({ projectId }: { projectId: string | null }): R
   )
 }
 
-/**
- * The pull request header, at titlebar height: it owns the window's
- * trailing corner, so it reserves the Windows/Linux controls overlay and is
- * a drag region in Electron. An empty shell until the PR slice fills it.
- */
-function RightPanelHeader(): React.JSX.Element {
-  return (
-    <div
-      className={cn(
-        'flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-border border-b px-3',
-        isElectron && 'drag-region wco:pr-(--workspace-native-controls-inset)'
-      )}
-      data-right-panel-region="header"
-    />
-  )
-}
-
 export function RightPanel(): React.JSX.Element | null {
   const projectId = useRightPanelProjectId()
   const layout = useRightPanelStore((state) =>
@@ -94,7 +76,7 @@ export function RightPanel(): React.JSX.Element | null {
       className="flex h-dvh w-[min(28rem,40vw)] shrink-0 flex-col border-l border-border bg-background"
       data-right-panel=""
     >
-      <RightPanelHeader />
+      <PullRequestHeader projectId={projectId} />
       <RightPanelFileTabs
         projectId={projectId}
         activeTab={layout.fileTab}
