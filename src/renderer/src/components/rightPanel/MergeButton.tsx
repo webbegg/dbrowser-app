@@ -18,22 +18,12 @@ import {
   AlertDialogTitle
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
-import {
-  selectProjectCurrentPullRequest,
-  useCurrentPullRequestStore
-} from '@renderer/currentPullRequestStore'
+import { useCurrentPullRequestStore } from '@renderer/currentPullRequestStore'
 import { ipcErrorMessage } from '@renderer/projectsStore'
 import { pullRequestMergeAction } from './mergeButton.logic'
 import type { PullRequestMergeStatus } from './pullRequestHeader.logic'
 
 const UNAVAILABLE = 'Merging is only available in the desktop app.'
-
-/** Reads the branch again past main's cache, after any read that started before the merge landed. */
-async function readAfterMerge(projectId: string): Promise<void> {
-  const store = useCurrentPullRequestStore.getState()
-  if (selectProjectCurrentPullRequest(store, projectId).loading) await store.refresh(projectId)
-  await useCurrentPullRequestStore.getState().refresh(projectId, { force: true })
-}
 
 export function MergeButton({
   pullRequest,
@@ -64,7 +54,8 @@ export function MergeButton({
       setError(ipcErrorMessage(cause))
     } finally {
       // Merged or refused, the header shows what GitHub has now (a refusal may mean the head moved).
-      await readAfterMerge(projectId)
+      // The store answers with a read that starts now, never one from before the merge.
+      await useCurrentPullRequestStore.getState().refresh(projectId, { force: true })
       setMerging(false)
     }
   }

@@ -264,4 +264,23 @@ describe('RightPanel Merge button', () => {
     await settle()
     expect(status()).toBe('merged')
   })
+
+  it('shows the merge even when a read of the branch started before it landed', async () => {
+    await renderPanel()
+    let answerStale: (response: CurrentPullRequestResponse) => void = () => undefined
+    // A read in flight from before the merge, still saying the pull request is open.
+    getCurrentPullRequest.mockReturnValueOnce(new Promise((resolve) => (answerStale = resolve)))
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await click(mergeButton())
+    answerStale(ok(detail()))
+    await settle()
+    await settle()
+    expect(status()).toBe('merged')
+    expect(getCurrentPullRequest).toHaveBeenLastCalledWith({
+      projectId: 'project-1',
+      refresh: true
+    })
+  })
 })
