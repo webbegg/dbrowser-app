@@ -8,10 +8,10 @@
  * four, as Conductor does: a neutral conclusion neither passed nor failed, so
  * it sits with the skipped checks.
  */
-import type { LocalChangesErrorKind } from '@shared/contracts/localChanges'
 import type { PullRequestCheck, PullRequestCheckBucket } from '@shared/contracts/pullRequestDetail'
 import type { PullRequestReviewThread } from '@shared/contracts/pullRequestReviewThreads'
 import type { ProjectLocalGitStatus } from '@renderer/localGitStatusStore'
+import { gitReadErrorTitle } from './gitReadErrors.logic'
 import type { PullRequestHeaderView } from './pullRequestHeader.logic'
 
 /** How often the Checks tab reads the local git status again while it is showing. */
@@ -81,15 +81,6 @@ export type GitStatusView =
     }
   | { readonly kind: 'error'; readonly title: string; readonly detail: string | null }
 
-const ERROR_TITLES: Readonly<Record<LocalChangesErrorKind, string>> = {
-  not_a_repository: 'Not a git repository',
-  no_default_branch: 'Could not read git status',
-  git_unavailable: 'Git is not available',
-  timeout: 'Git took too long',
-  failed: 'Could not read git status',
-  project_not_found: 'Could not read git status'
-}
-
 /** The local git status as lines, or why it could not be read. */
 export function gitStatusView(entry: ProjectLocalGitStatus): GitStatusView {
   const { response, loadError } = entry
@@ -101,7 +92,7 @@ export function gitStatusView(entry: ProjectLocalGitStatus): GitStatusView {
   if (!response.ok) {
     return {
       kind: 'error',
-      title: ERROR_TITLES[response.error.kind],
+      title: gitReadErrorTitle(response.error.kind, 'Could not read git status'),
       detail: response.error.message
     }
   }

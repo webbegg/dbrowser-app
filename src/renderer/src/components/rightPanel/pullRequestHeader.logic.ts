@@ -10,6 +10,7 @@
  */
 import type { CurrentPullRequestResponse } from '@shared/contracts/currentPullRequest'
 import type { PullRequestDetail } from '@shared/contracts/pullRequestDetail'
+import { GIT_READ_ERROR_TITLES } from './gitReadErrors.logic'
 
 /** How often the header reads the branch again while the window is showing. */
 export const PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS = 10_000
@@ -93,7 +94,7 @@ export type PullRequestHeaderView =
     }
 
 const NOTICE_TITLE: Readonly<Record<Exclude<PullRequestHeaderNoticeReason, 'error'>, string>> = {
-  not_a_repository: 'Not a git repository',
+  not_a_repository: GIT_READ_ERROR_TITLES.not_a_repository,
   no_github_remote: 'No GitHub remote',
   signed_out: 'Sign in to GitHub to see pull requests'
 }

@@ -7,24 +7,16 @@
 import type { LocalChangesErrorKind } from '@shared/contracts/localChanges'
 import type { ProjectFileErrorKind } from '@shared/contracts/projectFiles'
 import type { OpenProjectFile, ProjectFileList } from '@renderer/projectFilesStore'
+import { GIT_UNAVAILABLE_DESCRIPTION, gitReadErrorTitle } from './gitReadErrors.logic'
 
 export type AllFilesView =
   | { readonly kind: 'loading' }
   | { readonly kind: 'files'; readonly notice: string | null }
   | { readonly kind: 'empty'; readonly title: string; readonly description: string }
 
-const LIST_ERROR_TITLES: Readonly<Record<LocalChangesErrorKind, string>> = {
-  not_a_repository: 'Not a git repository',
-  no_default_branch: 'Could not list files',
-  git_unavailable: 'Git is not available',
-  timeout: 'Git took too long',
-  failed: 'Could not list files',
-  project_not_found: 'Could not list files'
-}
-
 const LIST_ERROR_DESCRIPTIONS: Partial<Readonly<Record<LocalChangesErrorKind, string>>> = {
   not_a_repository: 'All files lists what git tracks, plus new files it does not ignore.',
-  git_unavailable: 'Install git, or make sure it is on your PATH, then come back to this tab.'
+  git_unavailable: GIT_UNAVAILABLE_DESCRIPTION
 }
 
 export function allFilesView(entry: ProjectFileList): AllFilesView {
@@ -36,7 +28,7 @@ export function allFilesView(entry: ProjectFileList): AllFilesView {
   if (!response.ok) {
     return {
       kind: 'empty',
-      title: LIST_ERROR_TITLES[response.error.kind],
+      title: gitReadErrorTitle(response.error.kind, 'Could not list files'),
       description: LIST_ERROR_DESCRIPTIONS[response.error.kind] ?? response.error.message
     }
   }

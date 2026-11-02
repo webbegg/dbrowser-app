@@ -6,6 +6,7 @@
  */
 import type { LocalChangesErrorKind, LocalChangeStatus } from '@shared/contracts/localChanges'
 import type { ProjectLocalChanges } from '@renderer/localChangesStore'
+import { GIT_UNAVAILABLE_DESCRIPTION, gitReadErrorTitle } from './gitReadErrors.logic'
 
 /** How often the Changes tab reads again while it is showing. */
 export const CHANGES_REFRESH_INTERVAL_MS = 5_000
@@ -40,20 +41,19 @@ export type ChangesView =
   | { readonly kind: 'files' }
   | { readonly kind: 'empty'; readonly title: string; readonly description: string }
 
-const ERROR_TITLES: Readonly<Record<LocalChangesErrorKind, string>> = {
-  not_a_repository: 'Not a git repository',
-  no_default_branch: 'No default branch',
-  git_unavailable: 'Git is not available',
-  timeout: 'Git took too long',
-  failed: 'Could not read changes',
-  project_not_found: 'Could not read changes'
+const READ_FAILED_TITLE = 'Could not read changes'
+
+function errorTitle(kind: LocalChangesErrorKind): string {
+  return kind === 'no_default_branch'
+    ? 'No default branch'
+    : gitReadErrorTitle(kind, READ_FAILED_TITLE)
 }
 
 const ERROR_DESCRIPTIONS: Partial<Readonly<Record<LocalChangesErrorKind, string>>> = {
   not_a_repository:
     "Changes compares the project's folder with its default branch, so it needs git.",
   no_default_branch: 'There is no origin/HEAD, main or master branch to compare with.',
-  git_unavailable: 'Install git, or make sure it is on your PATH, then come back to this tab.',
+  git_unavailable: GIT_UNAVAILABLE_DESCRIPTION,
   timeout: 'The repository took too long to read. It is read again in a few seconds.'
 }
 
@@ -61,13 +61,13 @@ const ERROR_DESCRIPTIONS: Partial<Readonly<Record<LocalChangesErrorKind, string>
 export function changesView(entry: ProjectLocalChanges): ChangesView {
   const { response } = entry
   if (entry.loadError !== null) {
-    return { kind: 'empty', title: ERROR_TITLES.failed, description: entry.loadError }
+    return { kind: 'empty', title: READ_FAILED_TITLE, description: entry.loadError }
   }
   if (response === null) return { kind: 'loading' }
   if (!response.ok) {
     return {
       kind: 'empty',
-      title: ERROR_TITLES[response.error.kind],
+      title: errorTitle(response.error.kind),
       description: ERROR_DESCRIPTIONS[response.error.kind] ?? response.error.message
     }
   }
