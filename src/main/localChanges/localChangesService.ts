@@ -20,6 +20,11 @@
  * of the same repository (one file's patch, status counts, the file list)
  * reuse both.
  *
+ * The Checks tab's local git status reads here as well: how many files have
+ * uncommitted changes (in the project's folder) and how many commits no
+ * remote has yet. It runs `status` with `--no-optional-locks`, so polling
+ * never takes the index lock an agent's own git command may need.
+ *
  * The All files tab reads through here too: the project's file list (git's
  * tracked plus untracked, not ignored files) and one file's contents, which
  * `projectFileReader.ts` confines to the project's folder.
@@ -36,7 +41,9 @@ import type {
   LocalChangedFile,
   LocalChangesError,
   LocalChangesInput,
-  LocalChangesResponse
+  LocalChangesResponse,
+  LocalGitStatus,
+  LocalGitStatusResponse
 } from '@shared/contracts/localChanges'
 import {
   CommandTimeoutError,
@@ -54,6 +61,8 @@ const LISTING_MAX_OUTPUT_CHARS = 32 * 1024 * 1024
 
 export interface LocalChangesService {
   changes(input: LocalChangesInput): Promise<LocalChangesResponse>
+  /** Uncommitted files in the project's folder and unpushed commits on its branch. */
+  status(input: LocalChangesInput): Promise<LocalGitStatusResponse>
   /** The project's files: tracked plus untracked, not ignored, sorted. */
   files(input: ProjectFilesInput): Promise<ProjectFilesResponse>
   /** One file's contents, read only; a path leading outside the project is refused. */
@@ -97,6 +106,23 @@ interface DiffBase {
   readonly defaultBranch: string
   readonly defaultBranchRef: string
   readonly mergeBase: string
+}
+
+/**
+ * Entries in `git status --porcelain=v1 -z` output, one per file. A rename or
+ * copy carries its previous path as the next field, which is not a file of
+ * its own; an incomplete last field (output cut short) is dropped.
+ */
+function countStatusEntries(output: string): number {
+  const fields = output.split('\0')
+  let count = 0
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index] ?? ''
+    if (field.length < 4) continue
+    count += 1
+    if (/^[RC]|^.[RC]/.test(field)) index += 1
+  }
+  return count
 }
 
 export function createLocalChangesService(
@@ -212,6 +238,66 @@ export function createLocalChangesService(
     )
   }
 
+  /**
+   * Commits on `HEAD` that are not on the upstream; without one, those on no
+   * remote branch at all; without remote branches, nothing to compare with.
+   */
+  const countUnpushed = async (
+    repo: Repository,
+    upstream: string | null
+  ): Promise<number | null> => {
+    let range: string[]
+    if (upstream !== null) {
+      range = ['@{upstream}..HEAD']
+    } else {
+      const remotes = await repo.git([
+        'for-each-ref',
+        '--count=1',
+        '--format=%(refname)',
+        'refs/remotes'
+      ])
+      if (remotes.code !== 0 || remotes.stdout.trim().length === 0) return null
+      const head = await repo.git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+      if (head.code !== 0) return 0
+      range = ['HEAD', '--not', '--remotes']
+    }
+    const counted = await repo.git(['rev-list', '--count', ...range])
+    const count = Number.parseInt(counted.stdout.trim(), 10)
+    if (counted.code !== 0 || !Number.isSafeInteger(count)) {
+      fail('failed', counted.stderr.trim() || 'Git could not count the unpushed commits.')
+    }
+    return count
+  }
+
+  const readStatus = async (repo: Repository): Promise<LocalGitStatus> => {
+    const [porcelain, head, upstream] = await Promise.all([
+      repo.git(
+        [
+          '--no-optional-locks',
+          'status',
+          '--porcelain=v1',
+          '-z',
+          '--untracked-files=all',
+          '--',
+          '.'
+        ],
+        { maxOutputChars: LISTING_MAX_OUTPUT_CHARS }
+      ),
+      repo.git(['symbolic-ref', '--quiet', '--short', 'HEAD']),
+      repo.git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+    ])
+    if (porcelain.code !== 0) {
+      fail('failed', porcelain.stderr.trim() || 'Git could not read the status.')
+    }
+    const upstreamName = upstream.code === 0 ? upstream.stdout.trim() || null : null
+    return {
+      branch: head.code === 0 ? head.stdout.trim() || null : null,
+      upstream: upstreamName,
+      uncommittedFiles: countStatusEntries(porcelain.stdout),
+      unpushedCommits: await countUnpushed(repo, upstreamName)
+    }
+  }
+
   /** Tracked files still on disk plus untracked ones git does not ignore, once each. */
   const listFiles = async (repo: Repository): Promise<{ files: string[]; truncated: boolean }> => {
     const listing = { maxOutputChars: LISTING_MAX_OUTPUT_CHARS }
@@ -255,6 +341,11 @@ export function createLocalChangesService(
         const base = await resolveBase(repo)
         return { ...base, files: await listChanges(repo, base) }
       }, 'Could not read the changes.'),
+    status: (input) =>
+      answer(
+        async () => readStatus(await openRepository(input.projectId)),
+        'Could not read the git status.'
+      ),
     files: (input) =>
       answer(
         async () => listFiles(await openRepository(input.projectId)),

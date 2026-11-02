@@ -15,7 +15,11 @@ import type {
 import type { DevServerEvent, DevServerProjectInput, DevServerSnapshot } from './devServer'
 import type { FilesystemBrowseInput, FilesystemBrowseResult, PickFolderOptions } from './filesystem'
 import type { CurrentPullRequestInput, CurrentPullRequestResponse } from './currentPullRequest'
-import type { LocalChangesInput, LocalChangesResponse } from './localChanges'
+import type {
+  LocalChangesInput,
+  LocalChangesResponse,
+  LocalGitStatusResponse
+} from './localChanges'
 import type {
   ProjectFileInput,
   ProjectFileResponse,
@@ -166,6 +170,8 @@ export const IPC_CHANNELS = {
   devServerEvent: 'desktop:dev-server-event',
   // The right panel's Changes tab (`localChanges.ts`).
   getLocalChanges: 'desktop:get-local-changes',
+  // The right panel's Checks tab: uncommitted files and unpushed commits.
+  getLocalGitStatus: 'desktop:get-local-git-status',
   // The right panel's All files tab (`projectFiles.ts`).
   listProjectFiles: 'desktop:list-project-files',
   readProjectFile: 'desktop:read-project-file',
@@ -463,6 +469,11 @@ export interface DesktopBridge {
    * Main resolves the project's folder; the renderer never sends a path.
    */
   getLocalChanges: (input: LocalChangesInput) => Promise<LocalChangesResponse>
+  /**
+   * How many files in the project's folder have uncommitted changes and how
+   * many commits on its branch no remote has yet, or a typed error.
+   */
+  getLocalGitStatus: (input: LocalChangesInput) => Promise<LocalGitStatusResponse>
   /** The project's files (tracked plus untracked, not ignored), or a typed error. */
   listProjectFiles: (input: ProjectFilesInput) => Promise<ProjectFilesResponse>
   /**

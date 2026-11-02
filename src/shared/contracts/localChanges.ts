@@ -59,6 +59,31 @@ export type LocalChangesResponse =
   | ({ readonly ok: true; readonly fetchedAt: string } & LocalChanges)
   | { readonly ok: false; readonly error: LocalChangesError }
 
+/**
+ * The project's local git status, for the Checks tab: work that is not on
+ * the remote yet. Uncommitted files are counted in the project's folder only
+ * (a project inside a larger repository sees its own files); unpushed
+ * commits are the branch's.
+ */
+export interface LocalGitStatus {
+  /** The checked-out branch, or `null` when `HEAD` is detached. */
+  readonly branch: string | null
+  /** The branch's upstream, for example `origin/feature`; `null` when it has none. */
+  readonly upstream: string | null
+  /** Files with uncommitted changes, staged or not, untracked (not ignored) ones included. */
+  readonly uncommittedFiles: number
+  /**
+   * Commits on `HEAD` that are not on the upstream, or on no remote branch at
+   * all when there is no upstream; `null` when the repository has no remote
+   * branches to compare with.
+   */
+  readonly unpushedCommits: number | null
+}
+
+export type LocalGitStatusResponse =
+  | ({ readonly ok: true; readonly fetchedAt: string } & LocalGitStatus)
+  | { readonly ok: false; readonly error: LocalChangesError }
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

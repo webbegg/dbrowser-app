@@ -29,7 +29,7 @@ import {
 } from '@shared/contracts'
 import type { DevServerSnapshot } from '@shared/contracts/devServer'
 import type { CurrentPullRequestResponse } from '@shared/contracts/currentPullRequest'
-import type { LocalChangesResponse } from '@shared/contracts/localChanges'
+import type { LocalChangesResponse, LocalGitStatusResponse } from '@shared/contracts/localChanges'
 import type { ProjectFileResponse, ProjectFilesResponse } from '@shared/contracts/projectFiles'
 import type { PullRequestReviewThreadsResponse } from '@shared/contracts/pullRequestReviewThreads'
 import type { LocalServersSnapshot } from '@shared/contracts/localServers'
@@ -74,6 +74,15 @@ const LOCAL_CHANGES: LocalChangesResponse = {
   defaultBranchRef: 'origin/main',
   mergeBase: 'abc123',
   files: [],
+  fetchedAt: NOW.toISOString()
+}
+
+const LOCAL_GIT_STATUS: LocalGitStatusResponse = {
+  ok: true,
+  branch: 'feature',
+  upstream: 'origin/feature',
+  uncommittedFiles: 2,
+  unpushedCommits: 1,
   fetchedAt: NOW.toISOString()
 }
 
@@ -344,7 +353,8 @@ beforeEach(() => {
     list: vi.fn(() => [])
   }
   localChanges = {
-    changes: vi.fn(async () => LOCAL_CHANGES)
+    changes: vi.fn(async () => LOCAL_CHANGES),
+    status: vi.fn(async () => LOCAL_GIT_STATUS)
   }
   projectFiles = {
     files: vi.fn(async () => PROJECT_FILES),
@@ -1110,6 +1120,17 @@ describe('registerIpcHandlers', () => {
       'Invalid local changes input'
     )
     expect(localChanges.changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the local git status for a decoded project id only', async () => {
+    await expect(
+      invoke(IPC_CHANNELS.getLocalGitStatus, { projectId: PROJECT.id, workspaceRoot: '/' })
+    ).resolves.toEqual(LOCAL_GIT_STATUS)
+    expect(localChanges.status).toHaveBeenCalledWith({ projectId: PROJECT.id })
+    await expect(invoke(IPC_CHANNELS.getLocalGitStatus, { projectId: 7 })).rejects.toThrow(
+      'Invalid local git status input'
+    )
+    expect(localChanges.status).toHaveBeenCalledTimes(1)
   })
 
   it('lists project files for a decoded project id only', async () => {

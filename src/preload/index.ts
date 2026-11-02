@@ -164,6 +164,7 @@ const bridge: DesktopBridge = {
     }
   },
   getLocalChanges: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalChanges, input),
+  getLocalGitStatus: (input) => ipcRenderer.invoke(IPC_CHANNELS.getLocalGitStatus, input),
   listProjectFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.listProjectFiles, input),
   readProjectFile: (input) => ipcRenderer.invoke(IPC_CHANNELS.readProjectFile, input),
   getProjectEnv: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectEnvGet, input),
