@@ -3,16 +3,25 @@
  * Checks and Review, with a list/tree toggle at its trailing edge) above
  * the active tab's content. Changes lists the project's local changes and
  * carries their count on its label (read once when the panel opens, so the
- * count shows from any tab); the other tabs are empty shells for now.
+ * count shows from any tab); All files browses the project's files. The
+ * list/tree toggle lays Changes out as a flat list or a folder tree, and is
+ * remembered per project with the rest of the panel's layout.
  */
 import { Tabs } from '@base-ui/react/tabs'
 import { EyeIcon, FolderTreeIcon, ListIcon } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 
 import { Toggle, ToggleGroup } from '@renderer/components/ui/toggle-group'
 import { cn } from '@renderer/lib/utils'
 import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
-import { RIGHT_PANEL_FILE_TABS, type RightPanelFileTab } from '@renderer/rightPanelStore'
+import {
+  RIGHT_PANEL_FILE_TABS,
+  selectProjectRightPanel,
+  useRightPanelStore,
+  type RightPanelChangesView,
+  type RightPanelFileTab
+} from '@renderer/rightPanelStore'
+import { AllFilesTab } from './AllFilesTab'
 import { ChangesTab } from './ChangesTab'
 import { changesCount } from './changesTab.logic'
 
@@ -23,8 +32,6 @@ const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
   review: 'Review'
 }
 
-type FileView = 'list' | 'tree'
-
 export function RightPanelFileTabs({
   projectId,
   activeTab,
@@ -34,7 +41,8 @@ export function RightPanelFileTabs({
   activeTab: RightPanelFileTab
   onSelectTab: (tab: RightPanelFileTab) => void
 }): React.JSX.Element {
-  const [view, setView] = useState<FileView>('list')
+  const view = useRightPanelStore((state) => selectProjectRightPanel(state, projectId).changesView)
+  const setView = useRightPanelStore((state) => state.setChangesView)
   const refreshChanges = useLocalChangesStore((state) => state.refresh)
   const count = useLocalChangesStore((state) =>
     changesCount(selectProjectLocalChanges(state, projectId))
@@ -82,8 +90,8 @@ export function RightPanelFileTabs({
           size="xs"
           value={[view]}
           onValueChange={(next) => {
-            const [picked] = next as FileView[]
-            if (picked) setView(picked)
+            const [picked] = next as RightPanelChangesView[]
+            if (picked) setView(projectId, picked)
           }}
         >
           <Toggle value="list" aria-label="List view">
@@ -99,7 +107,10 @@ export function RightPanelFileTabs({
         className="flex min-h-0 flex-1 flex-col overflow-auto outline-none"
         data-right-panel-region="file-content"
       >
-        {activeTab === 'changes' ? <ChangesTab key={projectId} projectId={projectId} /> : null}
+        {activeTab === 'allFiles' ? <AllFilesTab key={projectId} projectId={projectId} /> : null}
+        {activeTab === 'changes' ? (
+          <ChangesTab key={projectId} projectId={projectId} view={view} />
+        ) : null}
       </Tabs.Panel>
     </Tabs.Root>
   )

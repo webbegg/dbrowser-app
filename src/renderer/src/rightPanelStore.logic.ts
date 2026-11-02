@@ -4,8 +4,9 @@
  * ordered set of surfaces per chat thread; dbrowser keys by project and
  * stacks fixed regions (a header, the file tabs, then a bottom panel with
  * its own tabs), so a project remembers whether the panel is open, which
- * file tab and which bottom tab it shows, the bottom panel's height and
- * whether it is collapsed to its tab row.
+ * file tab and which bottom tab it shows, the bottom panel's height,
+ * whether it is collapsed to its tab row, and whether Changes shows a flat
+ * list or a folder tree.
  *
  * Tabs are listed in tab order.
  */
@@ -15,6 +16,10 @@ export type RightPanelFileTab = (typeof RIGHT_PANEL_FILE_TABS)[number]
 
 export const RIGHT_PANEL_BOTTOM_TABS = ['run', 'terminal', 'console', 'network'] as const
 export type RightPanelBottomTab = (typeof RIGHT_PANEL_BOTTOM_TABS)[number]
+
+/** How the Changes tab lays out its files: a flat list, or a folder tree. */
+export const RIGHT_PANEL_CHANGES_VIEWS = ['list', 'tree'] as const
+export type RightPanelChangesView = (typeof RIGHT_PANEL_CHANGES_VIEWS)[number]
 
 export const DEFAULT_RIGHT_PANEL_FILE_TAB: RightPanelFileTab = 'changes'
 export const DEFAULT_RIGHT_PANEL_BOTTOM_TAB: RightPanelBottomTab = 'run'
@@ -34,6 +39,8 @@ export interface ProjectRightPanel {
   readonly bottomHeight: number
   /** Whether the bottom panel shows only its tab row. */
   readonly bottomCollapsed: boolean
+  /** The list/tree toggle on the file tab row. */
+  readonly changesView: RightPanelChangesView
 }
 
 export type RightPanelByProject = Readonly<Record<string, ProjectRightPanel>>
@@ -43,7 +50,8 @@ export const CLOSED_RIGHT_PANEL: ProjectRightPanel = {
   fileTab: DEFAULT_RIGHT_PANEL_FILE_TAB,
   bottomTab: DEFAULT_RIGHT_PANEL_BOTTOM_TAB,
   bottomHeight: DEFAULT_BOTTOM_PANEL_HEIGHT,
-  bottomCollapsed: false
+  bottomCollapsed: false,
+  changesView: 'list'
 }
 
 function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
@@ -56,6 +64,10 @@ export function isRightPanelFileTab(value: unknown): value is RightPanelFileTab 
 
 export function isRightPanelBottomTab(value: unknown): value is RightPanelBottomTab {
   return isOneOf(RIGHT_PANEL_BOTTOM_TABS, value)
+}
+
+export function isRightPanelChangesView(value: unknown): value is RightPanelChangesView {
+  return isOneOf(RIGHT_PANEL_CHANGES_VIEWS, value)
 }
 
 function isHeight(value: unknown): value is number {
@@ -75,7 +87,8 @@ function sameLayout(a: ProjectRightPanel, b: ProjectRightPanel): boolean {
     a.fileTab === b.fileTab &&
     a.bottomTab === b.bottomTab &&
     a.bottomHeight === b.bottomHeight &&
-    a.bottomCollapsed === b.bottomCollapsed
+    a.bottomCollapsed === b.bottomCollapsed &&
+    a.changesView === b.changesView
   )
 }
 
@@ -136,6 +149,14 @@ export function selectRightPanelFileTab(
   tab: RightPanelFileTab
 ): RightPanelByProject {
   return updateProject(byProjectId, projectId, { fileTab: tab })
+}
+
+export function setRightPanelChangesView(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  view: RightPanelChangesView
+): RightPanelByProject {
+  return updateProject(byProjectId, projectId, { changesView: view })
 }
 
 /** Picking a bottom tab shows it, so a collapsed bottom panel expands. */
@@ -210,7 +231,9 @@ export function decodePersistedRightPanel(value: unknown): RightPanelByProject {
       bottomHeight: isHeight(entry.bottomHeight)
         ? Math.round(entry.bottomHeight)
         : DEFAULT_BOTTOM_PANEL_HEIGHT,
-      bottomCollapsed: entry.bottomCollapsed === true
+      bottomCollapsed: entry.bottomCollapsed === true,
+      // Layouts saved before the toggle existed have no view, and read as the list.
+      changesView: isRightPanelChangesView(entry.changesView) ? entry.changesView : 'list'
     }
   }
   return decoded
