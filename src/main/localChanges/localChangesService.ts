@@ -19,10 +19,22 @@
  * git runner bound to it) and one base step (`resolveBase`), so further reads
  * of the same repository (one file's patch, status counts, the file list)
  * reuse both.
+ *
+ * The All files tab reads through here too: the project's file list (git's
+ * tracked plus untracked, not ignored files) and one file's contents, which
+ * `projectFileReader.ts` confines to the project's folder.
  */
 import type { Project } from '@shared/contracts'
 import type {
+  ProjectFileInput,
+  ProjectFileResponse,
+  ProjectFilesInput,
+  ProjectFilesResponse
+} from '@shared/contracts/projectFiles'
+import { MAX_PROJECT_FILES } from '@shared/contracts/projectFiles'
+import type {
   LocalChangedFile,
+  LocalChangesError,
   LocalChangesInput,
   LocalChangesResponse,
   LocalFilePatch,
@@ -38,6 +50,7 @@ import {
 } from '../providers/runCommand'
 import { countUntrackedFile } from './untrackedFiles'
 import { parseNameStatus, parseNumstat, mergeDiffListing } from './gitDiffParsing'
+import { readProjectFile } from './projectFileReader'
 
 const GIT_TIMEOUT_MS = 15_000
 /** Listings of a large change can pass the runner's default cap; records past this are dropped. */
@@ -53,6 +66,10 @@ export interface LocalChangesService {
   changes(input: LocalChangesInput): Promise<LocalChangesResponse>
   /** One changed file's patch against the same base; only for a path the listing names. */
   filePatch(input: LocalFilePatchInput): Promise<LocalFilePatchResponse>
+  /** The project's files: tracked plus untracked, not ignored, sorted. */
+  files(input: ProjectFilesInput): Promise<ProjectFilesResponse>
+  /** One file's contents, read only; a path leading outside the project is refused. */
+  readFile(input: ProjectFileInput): Promise<ProjectFileResponse>
 }
 
 export interface LocalChangesServiceOptions {
@@ -105,11 +122,15 @@ export function createLocalChangesService(
 ): LocalChangesService {
   const now = options.now ?? ((): Date => new Date())
 
-  const openRepository = async (projectId: string): Promise<Repository> => {
+  const projectRoot = async (projectId: string): Promise<string> => {
     const project = await options.getProject(projectId)
     if (project === null) fail('project_not_found', 'The project no longer exists.')
+    return project.workspaceRoot
+  }
+
+  const openRepository = async (projectId: string): Promise<Repository> => {
+    const root = await projectRoot(projectId)
     await options.ready
-    const root = project.workspaceRoot
     const git: Git = async (args, gitOptions) => {
       try {
         return await options.runCommand('git', ['-C', root, ...args], {
@@ -274,17 +295,67 @@ export function createLocalChangesService(
     return { ...file, patch: output.stdout, binary: false, tooLarge: false }
   }
 
+  /** Tracked files still on disk plus untracked ones git does not ignore, once each. */
+  const listFiles = async (repo: Repository): Promise<{ files: string[]; truncated: boolean }> => {
+    const listing = { maxOutputChars: LISTING_MAX_OUTPUT_CHARS }
+    const [present, deleted] = await Promise.all([
+      repo.git(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], listing),
+      repo.git(['ls-files', '--deleted', '-z'], listing)
+    ])
+    for (const output of [present, deleted]) {
+      if (output.code !== 0) fail('failed', output.stderr.trim() || 'Git could not list the files.')
+    }
+    const gone = new Set(deleted.stdout.split('\0'))
+    const files = [...new Set(present.stdout.split('\0'))]
+      .filter((path) => path.length > 0 && !gone.has(path))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    return {
+      files: files.slice(0, MAX_PROJECT_FILES),
+      truncated: files.length > MAX_PROJECT_FILES
+    }
+  }
+
+  /** Runs a read, turning its typed failure (or anything unexpected) into an error answer. */
+  const answer = async <T extends object>(
+    run: () => Promise<T>,
+    fallback: string
+  ): Promise<({ ok: true; fetchedAt: string } & T) | { ok: false; error: LocalChangesError }> => {
+    try {
+      return { ok: true, ...(await run()), fetchedAt: now().toISOString() }
+    } catch (cause) {
+      const { kind, message } = failureOf(cause, fallback)
+      // Only a single file's patch can find its file unchanged.
+      return { ok: false, error: { kind: kind === 'not_changed' ? 'failed' : kind, message } }
+    }
+  }
+
   return {
-    changes: async (input) => {
-      try {
+    changes: (input) =>
+      answer(async () => {
         const repo = await openRepository(input.projectId)
         const base = await resolveBase(repo)
-        const files = await listChanges(repo, base)
-        return { ok: true, ...base, files, fetchedAt: now().toISOString() }
+        return { ...base, files: await listChanges(repo, base) }
+      }, 'Could not read the changes.'),
+    files: (input) =>
+      answer(
+        async () => listFiles(await openRepository(input.projectId)),
+        'Could not list the files.'
+      ),
+    readFile: async (input) => {
+      try {
+        const root = await projectRoot(input.projectId)
+        return await readProjectFile(root, input.path, now)
       } catch (cause) {
-        const { kind, message } = failureOf(cause, 'Could not read the changes.')
-        // Only a single file's read can find its file unchanged.
-        return { ok: false, error: { kind: kind === 'not_changed' ? 'failed' : kind, message } }
+        if (cause instanceof LocalChangesFailure && cause.error.kind === 'project_not_found') {
+          return { ok: false, error: { kind: 'project_not_found', message: cause.error.message } }
+        }
+        return {
+          ok: false,
+          error: {
+            kind: 'failed',
+            message: cause instanceof Error ? cause.message : 'Could not read the file.'
+          }
+        }
       }
     },
     filePatch: async (input) => {

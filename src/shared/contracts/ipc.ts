@@ -20,6 +20,12 @@ import type {
   LocalFilePatchInput,
   LocalFilePatchResponse
 } from './localChanges'
+import type {
+  ProjectFileInput,
+  ProjectFileResponse,
+  ProjectFilesInput,
+  ProjectFilesResponse
+} from './projectFiles'
 import type { LocalServersSnapshot } from './localServers'
 import type {
   McpAgentActionInput,
@@ -163,6 +169,9 @@ export const IPC_CHANNELS = {
   // The right panel's Changes tab (`localChanges.ts`).
   getLocalChanges: 'desktop:get-local-changes',
   getLocalFilePatch: 'desktop:get-local-file-patch',
+  // The right panel's All files tab (`projectFiles.ts`).
+  listProjectFiles: 'desktop:list-project-files',
+  readProjectFile: 'desktop:read-project-file',
   projectEnvGet: 'desktop:project-env-get',
   projectEnvSetFileValue: 'desktop:project-env-set-file-value',
   projectEnvSetOverrides: 'desktop:project-env-set-overrides',
@@ -450,6 +459,13 @@ export interface DesktopBridge {
    * Main resolves the project's folder; the renderer never sends a path.
    */
   getLocalChanges: (input: LocalChangesInput) => Promise<LocalChangesResponse>
+  /** The project's files (tracked plus untracked, not ignored), or a typed error. */
+  listProjectFiles: (input: ProjectFilesInput) => Promise<ProjectFilesResponse>
+  /**
+   * One project file's contents, read only. Main refuses a path that leads
+   * outside the project's folder (`..`, absolute, or through a symbolic link).
+   */
+  readProjectFile: (input: ProjectFileInput) => Promise<ProjectFileResponse>
   /**
    * One changed file's unified diff against the same base, in the pull
    * request diff's patch shape, read when the panel opens the file. Main

@@ -5,7 +5,8 @@
  * Upstream keeps an ordered set of surfaces per chat thread. dbrowser keys
  * the panel by project and stacks fixed regions, so each project remembers
  * whether its panel is open, its file tab, its bottom tab, the bottom
- * panel's height and whether it is collapsed; the pure transitions live in
+ * panel's height, whether it is collapsed and whether Changes shows a list
+ * or a tree; the pure transitions live in
  * `rightPanelStore.logic.ts`. Pages that are not a project have no panel.
  *
  * Kept in localStorage. v3 replaced the single active tab of v2 (and the
@@ -26,11 +27,13 @@ import {
   selectRightPanelBottomTab,
   selectRightPanelFileTab,
   setRightPanelBottomHeight,
+  setRightPanelChangesView,
   toggleRightPanel,
   toggleRightPanelBottomCollapsed,
   type ProjectRightPanel,
   type RightPanelBottomTab,
   type RightPanelByProject,
+  type RightPanelChangesView,
   type RightPanelFileTab
 } from './rightPanelStore.logic'
 
@@ -39,6 +42,7 @@ export {
   RIGHT_PANEL_FILE_TABS,
   type ProjectRightPanel,
   type RightPanelBottomTab,
+  type RightPanelChangesView,
   type RightPanelFileTab
 } from './rightPanelStore.logic'
 
@@ -64,6 +68,8 @@ interface RightPanelStoreState extends RightPanelState {
   selectBottomTab: (projectId: string, tab: RightPanelBottomTab) => void
   setBottomHeight: (projectId: string, height: number) => void
   toggleBottomCollapsed: (projectId: string) => void
+  /** The list/tree toggle: how the project's Changes tab lays out its files. */
+  setChangesView: (projectId: string, view: RightPanelChangesView) => void
   /** Drops a removed project's panel. */
   forgetProject: (projectId: string) => void
 }
@@ -96,6 +102,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           update(setRightPanelBottomHeight(get().byProjectId, projectId, height)),
         toggleBottomCollapsed: (projectId) =>
           update(toggleRightPanelBottomCollapsed(get().byProjectId, projectId)),
+        setChangesView: (projectId, view) =>
+          update(setRightPanelChangesView(get().byProjectId, projectId, view)),
         forgetProject: (projectId) => update(forgetRightPanelProject(get().byProjectId, projectId))
       }
     },

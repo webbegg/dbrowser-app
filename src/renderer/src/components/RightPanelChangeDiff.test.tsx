@@ -299,6 +299,29 @@ describe('RightPanel Changes tab: opening a file’s diff', () => {
     expect(listScroller().scrollTop).toBe(120)
   })
 
+  it('opens a file’s diff from the tree view too, and goes back to the tree', async () => {
+    useRightPanelStore.getState().setChangesView('project-1', 'tree')
+    await renderPanel()
+    const treeFile = (path: string): HTMLButtonElement | undefined =>
+      [...container.querySelectorAll<HTMLButtonElement>('button[data-tree-row]')].find((row) =>
+        row.title.endsWith(path)
+      )
+
+    act(() => treeFile('src/next.ts')?.click())
+    await settle()
+
+    expect(getLocalFilePatch).toHaveBeenCalledWith({ projectId: 'project-1', path: 'src/next.ts' })
+    expect(diffFile()?.getAttribute('data-diff-file')).toBe('src/next.ts')
+    expect(container.querySelector('[aria-label="Changed files tree"]')).toBeNull()
+
+    act(() => backButton().click())
+    await settle()
+
+    expect(diffFile()).toBeNull()
+    expect(container.querySelector('[aria-label="Changed files tree"]')).not.toBeNull()
+    expect(treeFile('src/app.ts')).toBeDefined()
+  })
+
   it('shows a binary file notice instead of a diff', async () => {
     await renderPanel()
     await open('assets/logo.png')

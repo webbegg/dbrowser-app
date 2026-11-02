@@ -28,7 +28,8 @@ const DEFAULT_LAYOUT = {
   fileTab: 'changes',
   bottomTab: 'run',
   bottomHeight: 280,
-  bottomCollapsed: false
+  bottomCollapsed: false,
+  changesView: 'list'
 }
 
 describe('rightPanelStore', () => {
@@ -63,6 +64,7 @@ describe('rightPanelStore', () => {
     store.selectBottomTab('project-1', 'network')
     store.setBottomHeight('project-1', 320)
     store.toggleBottomCollapsed('project-1')
+    store.setChangesView('project-1', 'tree')
     expect(RIGHT_PANEL_STORAGE_KEY).toBe('dbrowser:right-panel-state:v3')
     const stored = JSON.parse(window.localStorage.getItem(RIGHT_PANEL_STORAGE_KEY) ?? 'null')
     expect(stored).toEqual({
@@ -73,7 +75,8 @@ describe('rightPanelStore', () => {
             fileTab: 'checks',
             bottomTab: 'network',
             bottomHeight: 320,
-            bottomCollapsed: true
+            bottomCollapsed: true,
+            changesView: 'tree'
           }
         }
       },
@@ -103,7 +106,8 @@ describe('rightPanelStore rehydration', () => {
       fileTab: 'review',
       bottomTab: 'console',
       bottomHeight: 240,
-      bottomCollapsed: true
+      bottomCollapsed: true,
+      changesView: 'tree'
     }
     window.localStorage.setItem(
       RIGHT_PANEL_STORAGE_KEY,
@@ -111,6 +115,20 @@ describe('rightPanelStore rehydration', () => {
     )
     const fresh = await loadFreshStore()
     expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({ 'project-1': stored })
+  })
+
+  it('reads a layout saved before the list/tree toggle as the list', async () => {
+    const beforeToggle = Object.fromEntries(
+      Object.entries({ ...DEFAULT_LAYOUT, isOpen: true }).filter(([key]) => key !== 'changesView')
+    )
+    window.localStorage.setItem(
+      RIGHT_PANEL_STORAGE_KEY,
+      JSON.stringify({ state: { byProjectId: { 'project-1': beforeToggle } }, version: 3 })
+    )
+    const fresh = await loadFreshStore()
+    expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({
+      'project-1': { ...DEFAULT_LAYOUT, isOpen: true }
+    })
   })
 
   it('discards the payloads of the older panels and their storage entries', async () => {
