@@ -1,15 +1,16 @@
 /**
  * The right panel's file area: a compact tab row (All files, Changes,
- * Checks and Review, with a list/tree toggle at its trailing edge) above
+ * Checks and Review, with a list/tree toggle at its trailing edge while
+ * Changes is shown) above
  * the active tab's content. Changes lists the project's local changes and
  * carries their count on its label. The panel keeps them live from any file
  * tab, so the count stays true: they are read when the panel opens, when
  * Changes is shown, when the window regains focus, and every few seconds
  * while the window is visible; All files browses the project's files; Checks
  * gathers the branch's merge readiness (CI checks, unresolved review threads
- * and local git status). The
- * list/tree toggle lays Changes out as a flat list or a folder tree, and is
- * remembered per project with the rest of the panel's layout. Review asks
+ * and local git status). The list/tree toggle lays Changes out as a flat
+ * list or a folder tree (it shows only there, the one view it switches), and
+ * is remembered per project with the rest of the panel's layout. Review asks
  * the agent to review the changes.
  */
 import { Tabs } from '@base-ui/react/tabs'
@@ -92,23 +93,25 @@ export function RightPanelFileTabs({
             </Tabs.Tab>
           ))}
         </Tabs.List>
-        <ToggleGroup
-          aria-label="File view"
-          variant="default"
-          size="xs"
-          value={[view]}
-          onValueChange={(next) => {
-            const [picked] = next as RightPanelChangesView[]
-            if (picked) setView(projectId, picked)
-          }}
-        >
-          <Toggle value="list" aria-label="List view">
-            <ListIcon className="size-3.5" />
-          </Toggle>
-          <Toggle value="tree" aria-label="Tree view">
-            <FolderTreeIcon className="size-3.5" />
-          </Toggle>
-        </ToggleGroup>
+        {activeTab === 'changes' ? (
+          <ToggleGroup
+            aria-label="File view"
+            variant="default"
+            size="xs"
+            value={[view]}
+            onValueChange={(next) => {
+              const [picked] = next as RightPanelChangesView[]
+              if (picked) setView(projectId, picked)
+            }}
+          >
+            <Toggle value="list" aria-label="List view">
+              <ListIcon className="size-3.5" />
+            </Toggle>
+            <Toggle value="tree" aria-label="Tree view">
+              <FolderTreeIcon className="size-3.5" />
+            </Toggle>
+          </ToggleGroup>
+        ) : null}
       </div>
       <Tabs.Panel
         value={activeTab}

@@ -73,7 +73,7 @@ export function RightPanel(): React.JSX.Element | null {
   return (
     <aside
       aria-label="Right panel"
-      className="flex h-dvh w-[min(28rem,40vw)] shrink-0 flex-col border-l border-border bg-background"
+      className="flex h-dvh w-[min(22rem,40vw)] shrink-0 flex-col border-l border-border bg-background"
       data-right-panel=""
     >
       <PullRequestHeader projectId={projectId} />

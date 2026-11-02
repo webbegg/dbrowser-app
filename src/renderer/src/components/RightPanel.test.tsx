@@ -205,6 +205,21 @@ describe('RightPanel', () => {
     expect(fileTabs?.querySelector('[aria-label="Tree view"]')).not.toBeNull()
   })
 
+  it('shows the list/tree toggle only on the Changes tab, the one view it switches', () => {
+    openPanel()
+    for (const name of ['All files', 'Checks', 'Review']) {
+      act(() => tab('Files', name).click())
+      expect(region('file-tabs')?.querySelector('[aria-label="File view"]')).toBeNull()
+    }
+    act(() => tab('Files', 'Changes').click())
+    expect(region('file-tabs')?.querySelector('[aria-label="File view"]')).not.toBeNull()
+  })
+
+  it('is about 350px wide, never more than 40% of the window', () => {
+    openPanel()
+    expect(panel()?.className).toContain('w-[min(22rem,40vw)]')
+  })
+
   it('switches file tabs and remembers the choice', () => {
     openPanel()
     act(() => tab('Files', 'Checks').click())
