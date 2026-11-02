@@ -12,6 +12,7 @@ import type { Project } from '@shared/contracts'
 import type { LocalChangesResponse } from '@shared/contracts/localChanges'
 import { CommandTimeoutError, runCommand, type RunCommand } from '../providers/runCommand'
 import { createLocalChangesService } from './localChangesService'
+import { REAL_GIT_TIMEOUT_MS } from '../git/realGit.testing'
 
 const IDENTITY_KEYS = [
   'GIT_AUTHOR_NAME',
@@ -108,7 +109,7 @@ function files(response: LocalChangesResponse): unknown {
   return response.files
 }
 
-describe.runIf(hasGit())('local changes service with git', () => {
+describe.runIf(hasGit())('local changes service with git', { timeout: REAL_GIT_TIMEOUT_MS }, () => {
   it('lists committed-but-unpushed changes against the merge-base with origin/HEAD', async () => {
     const dir = await cloneRepo({ 'src/app.ts': 'one\ntwo\nthree\n' })
     git(dir, ['checkout', '-q', '-b', 'feature'])

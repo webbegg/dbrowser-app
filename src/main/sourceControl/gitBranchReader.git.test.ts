@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { CommandTimeoutError, runCommand } from '../providers/runCommand'
 import { createGitBranchReader } from './gitBranchReader'
+import { REAL_GIT_TIMEOUT_MS } from '../git/realGit.testing'
 
 let root: string
 let env: NodeJS.ProcessEnv
@@ -57,7 +58,7 @@ async function repoWithCommit(): Promise<string> {
   return dir
 }
 
-describe.skipIf(!hasGit())('createGitBranchReader', () => {
+describe.skipIf(!hasGit())('createGitBranchReader', { timeout: REAL_GIT_TIMEOUT_MS }, () => {
   const reader = (): ReturnType<typeof createGitBranchReader> =>
     createGitBranchReader({ runCommand, env: () => env })
 

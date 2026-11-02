@@ -11,6 +11,7 @@ import type { Project } from '@shared/contracts'
 import type { LocalFilePatchResponse } from '@shared/contracts/localChanges'
 import { runCommand, type RunCommand } from '../providers/runCommand'
 import { createLocalChangesService } from './localChangesService'
+import { REAL_GIT_TIMEOUT_MS } from '../git/realGit.testing'
 
 const IDENTITY_KEYS = [
   'GIT_AUTHOR_NAME',
@@ -86,148 +87,159 @@ async function patch(dir: string, path: string): Promise<LocalFilePatchResponse>
   }).filePatch({ projectId: 'project-1', path })
 }
 
-describe.runIf(hasGit())('local changes service: one file’s patch', () => {
-  it('answers a modified file’s unified diff against the merge-base', async () => {
-    const dir = await initRepo({ 'src/app.ts': 'one\ntwo\nthree\n' })
-    git(dir, ['checkout', '-q', '-b', 'feature'])
-    await write(dir, 'src/app.ts', 'one\nTWO\nthree\n')
-    git(dir, ['commit', '-q', '-am', 'edit'])
-    await write(dir, 'src/app.ts', 'one\nTWO\nthree\nfour\n')
+describe.runIf(hasGit())(
+  'local changes service: one file’s patch',
+  { timeout: REAL_GIT_TIMEOUT_MS },
+  () => {
+    it('answers a modified file’s unified diff against the merge-base', async () => {
+      const dir = await initRepo({ 'src/app.ts': 'one\ntwo\nthree\n' })
+      git(dir, ['checkout', '-q', '-b', 'feature'])
+      await write(dir, 'src/app.ts', 'one\nTWO\nthree\n')
+      git(dir, ['commit', '-q', '-am', 'edit'])
+      await write(dir, 'src/app.ts', 'one\nTWO\nthree\nfour\n')
 
-    const response = await patch(dir, 'src/app.ts')
+      const response = await patch(dir, 'src/app.ts')
 
-    expect(response).toMatchObject({
-      ok: true,
-      path: 'src/app.ts',
-      previousPath: null,
-      status: 'modified',
-      binary: false,
-      tooLarge: false
+      expect(response).toMatchObject({
+        ok: true,
+        path: 'src/app.ts',
+        previousPath: null,
+        status: 'modified',
+        binary: false,
+        tooLarge: false
+      })
+      if (!response.ok) return
+      expect(response.patch).toMatch(/^diff --git a\/src\/app\.ts b\/src\/app\.ts\n/)
+      expect(response.patch).toContain('@@ -1,3 +1,4 @@\n one\n-two\n+TWO\n three\n+four\n')
     })
-    if (!response.ok) return
-    expect(response.patch).toMatch(/^diff --git a\/src\/app\.ts b\/src\/app\.ts\n/)
-    expect(response.patch).toContain('@@ -1,3 +1,4 @@\n one\n-two\n+TWO\n three\n+four\n')
-  })
-  it('answers an untracked file as added, compared with nothing', async () => {
-    const dir = await initRepo({ 'a.txt': 'a\n' })
-    await write(dir, 'src/new.ts', 'x\ny\n')
+    it('answers an untracked file as added, compared with nothing', async () => {
+      const dir = await initRepo({ 'a.txt': 'a\n' })
+      await write(dir, 'src/new.ts', 'x\ny\n')
 
-    const response = await patch(dir, 'src/new.ts')
+      const response = await patch(dir, 'src/new.ts')
 
-    expect(response).toMatchObject({ ok: true, status: 'added', previousPath: null, binary: false })
-    if (!response.ok) return
-    expect(response.patch).toMatch(/^diff --git a\/src\/new\.ts b\/src\/new\.ts\n/)
-    expect(response.patch).toContain('new file mode')
-    expect(response.patch).toContain('--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1,2 @@\n+x\n+y\n')
-  })
-
-  it('answers a committed new file as added', async () => {
-    const dir = await initRepo({ 'a.txt': 'a\n' })
-    git(dir, ['checkout', '-q', '-b', 'feature'])
-    await write(dir, 'b.txt', 'b\n')
-    git(dir, ['add', 'b.txt'])
-    git(dir, ['commit', '-q', '-m', 'add'])
-
-    const response = await patch(dir, 'b.txt')
-
-    expect(response).toMatchObject({ ok: true, status: 'added' })
-    if (!response.ok) return
-    expect(response.patch).toContain('--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+b\n')
-  })
-
-  it('answers a deleted file with its removed lines', async () => {
-    const dir = await initRepo({ 'keep.txt': 'k\n', 'gone.txt': 'one\ntwo\n' })
-    await rm(join(dir, 'gone.txt'))
-
-    const response = await patch(dir, 'gone.txt')
-
-    expect(response).toMatchObject({ ok: true, status: 'deleted', previousPath: null })
-    if (!response.ok) return
-    expect(response.patch).toContain('deleted file mode')
-    expect(response.patch).toContain('--- a/gone.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n')
-  })
-
-  it('answers a rename as one section that pairs both paths', async () => {
-    const body = Array.from({ length: 20 }, (_, line) => `line ${line}`).join('\n') + '\n'
-    const dir = await initRepo({ 'old/name.ts': body })
-    git(dir, ['checkout', '-q', '-b', 'feature'])
-    await mkdir(join(dir, 'new'))
-    git(dir, ['mv', 'old/name.ts', 'new/name.ts'])
-    git(dir, ['commit', '-q', '-m', 'move'])
-    await write(dir, 'new/name.ts', body.replace('line 3\n', 'line three\n'))
-
-    const response = await patch(dir, 'new/name.ts')
-
-    expect(response).toMatchObject({
-      ok: true,
-      path: 'new/name.ts',
-      previousPath: 'old/name.ts',
-      status: 'renamed'
+      expect(response).toMatchObject({
+        ok: true,
+        status: 'added',
+        previousPath: null,
+        binary: false
+      })
+      if (!response.ok) return
+      expect(response.patch).toMatch(/^diff --git a\/src\/new\.ts b\/src\/new\.ts\n/)
+      expect(response.patch).toContain('new file mode')
+      expect(response.patch).toContain('--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1,2 @@\n+x\n+y\n')
     })
-    if (!response.ok) return
-    expect(response.patch).toMatch(/^diff --git a\/old\/name\.ts b\/new\/name\.ts\n/)
-    expect(response.patch).toContain('rename from old/name.ts\nrename to new/name.ts\n')
-    expect(response.patch).toContain('-line 3\n+line three\n')
-    expect(response.patch?.match(/^diff --git /gm)).toHaveLength(1)
-  })
 
-  it('answers a binary file, tracked or untracked, with no patch', async () => {
-    const dir = await initRepo({ 'logo.png': Buffer.from([0x89, 0x50, 0, 1, 2]) })
-    await write(dir, 'logo.png', Buffer.from([0x89, 0x50, 0, 3, 4, 5]))
-    await write(dir, 'icon.bin', Buffer.from([0, 0, 0, 10, 10]))
+    it('answers a committed new file as added', async () => {
+      const dir = await initRepo({ 'a.txt': 'a\n' })
+      git(dir, ['checkout', '-q', '-b', 'feature'])
+      await write(dir, 'b.txt', 'b\n')
+      git(dir, ['add', 'b.txt'])
+      git(dir, ['commit', '-q', '-m', 'add'])
 
-    expect(await patch(dir, 'logo.png')).toMatchObject({
-      ok: true,
-      status: 'modified',
-      binary: true,
-      patch: null
+      const response = await patch(dir, 'b.txt')
+
+      expect(response).toMatchObject({ ok: true, status: 'added' })
+      if (!response.ok) return
+      expect(response.patch).toContain('--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+b\n')
     })
-    expect(await patch(dir, 'icon.bin')).toMatchObject({
-      ok: true,
-      status: 'added',
-      binary: true,
-      patch: null
+
+    it('answers a deleted file with its removed lines', async () => {
+      const dir = await initRepo({ 'keep.txt': 'k\n', 'gone.txt': 'one\ntwo\n' })
+      await rm(join(dir, 'gone.txt'))
+
+      const response = await patch(dir, 'gone.txt')
+
+      expect(response).toMatchObject({ ok: true, status: 'deleted', previousPath: null })
+      if (!response.ok) return
+      expect(response.patch).toContain('deleted file mode')
+      expect(response.patch).toContain(
+        '--- a/gone.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n'
+      )
     })
-  })
 
-  it.each([
-    ['an unchanged file', 'a.txt'],
-    ['an ignored file', 'dist/bundle.js'],
-    ['a path outside the project', '../global.gitconfig'],
-    ['a pathspec pattern', '*.txt']
-  ])('refuses %s, which the listing does not name', async (_case, path) => {
-    const dir = await initRepo({ 'a.txt': 'a\n', '.gitignore': 'dist/\n' })
-    await write(dir, 'dist/bundle.js', 'ignored\n')
-    await write(dir, 'b.txt', 'b\n')
+    it('answers a rename as one section that pairs both paths', async () => {
+      const body = Array.from({ length: 20 }, (_, line) => `line ${line}`).join('\n') + '\n'
+      const dir = await initRepo({ 'old/name.ts': body })
+      git(dir, ['checkout', '-q', '-b', 'feature'])
+      await mkdir(join(dir, 'new'))
+      git(dir, ['mv', 'old/name.ts', 'new/name.ts'])
+      git(dir, ['commit', '-q', '-m', 'move'])
+      await write(dir, 'new/name.ts', body.replace('line 3\n', 'line three\n'))
 
-    expect(await patch(dir, path)).toMatchObject({ ok: false, error: { kind: 'not_changed' } })
-  })
+      const response = await patch(dir, 'new/name.ts')
 
-  it('reports a failed listing of untracked files instead of calling the file unchanged', async () => {
-    const dir = await initRepo({ 'a.txt': 'a\n' })
-    await write(dir, 'b.txt', 'b\n')
-    const failingUntracked: RunCommand = (command, args, options) =>
-      args.includes('--others')
-        ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: index file corrupt' })
-        : runCommand(command, args, options)
-
-    const response = await createLocalChangesService({
-      runCommand: failingUntracked,
-      env: () => env,
-      getProject: async (id) => ({ id, workspaceRoot: dir }) as Project
-    }).filePatch({ projectId: 'project-1', path: 'b.txt' })
-
-    expect(response).toMatchObject({ ok: false, error: { kind: 'failed' } })
-  })
-
-  it('reports a folder that is not a git repository', async () => {
-    const dir = join(root, 'plain')
-    await mkdir(dir)
-    await write(dir, 'a.txt', 'a\n')
-
-    expect(await patch(dir, 'a.txt')).toMatchObject({
-      ok: false,
-      error: { kind: 'not_a_repository' }
+      expect(response).toMatchObject({
+        ok: true,
+        path: 'new/name.ts',
+        previousPath: 'old/name.ts',
+        status: 'renamed'
+      })
+      if (!response.ok) return
+      expect(response.patch).toMatch(/^diff --git a\/old\/name\.ts b\/new\/name\.ts\n/)
+      expect(response.patch).toContain('rename from old/name.ts\nrename to new/name.ts\n')
+      expect(response.patch).toContain('-line 3\n+line three\n')
+      expect(response.patch?.match(/^diff --git /gm)).toHaveLength(1)
     })
-  })
-})
+
+    it('answers a binary file, tracked or untracked, with no patch', async () => {
+      const dir = await initRepo({ 'logo.png': Buffer.from([0x89, 0x50, 0, 1, 2]) })
+      await write(dir, 'logo.png', Buffer.from([0x89, 0x50, 0, 3, 4, 5]))
+      await write(dir, 'icon.bin', Buffer.from([0, 0, 0, 10, 10]))
+
+      expect(await patch(dir, 'logo.png')).toMatchObject({
+        ok: true,
+        status: 'modified',
+        binary: true,
+        patch: null
+      })
+      expect(await patch(dir, 'icon.bin')).toMatchObject({
+        ok: true,
+        status: 'added',
+        binary: true,
+        patch: null
+      })
+    })
+
+    it.each([
+      ['an unchanged file', 'a.txt'],
+      ['an ignored file', 'dist/bundle.js'],
+      ['a path outside the project', '../global.gitconfig'],
+      ['a pathspec pattern', '*.txt']
+    ])('refuses %s, which the listing does not name', async (_case, path) => {
+      const dir = await initRepo({ 'a.txt': 'a\n', '.gitignore': 'dist/\n' })
+      await write(dir, 'dist/bundle.js', 'ignored\n')
+      await write(dir, 'b.txt', 'b\n')
+
+      expect(await patch(dir, path)).toMatchObject({ ok: false, error: { kind: 'not_changed' } })
+    })
+
+    it('reports a failed listing of untracked files instead of calling the file unchanged', async () => {
+      const dir = await initRepo({ 'a.txt': 'a\n' })
+      await write(dir, 'b.txt', 'b\n')
+      const failingUntracked: RunCommand = (command, args, options) =>
+        args.includes('--others')
+          ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: index file corrupt' })
+          : runCommand(command, args, options)
+
+      const response = await createLocalChangesService({
+        runCommand: failingUntracked,
+        env: () => env,
+        getProject: async (id) => ({ id, workspaceRoot: dir }) as Project
+      }).filePatch({ projectId: 'project-1', path: 'b.txt' })
+
+      expect(response).toMatchObject({ ok: false, error: { kind: 'failed' } })
+    })
+
+    it('reports a folder that is not a git repository', async () => {
+      const dir = join(root, 'plain')
+      await mkdir(dir)
+      await write(dir, 'a.txt', 'a\n')
+
+      expect(await patch(dir, 'a.txt')).toMatchObject({
+        ok: false,
+        error: { kind: 'not_a_repository' }
+      })
+    })
+  }
+)

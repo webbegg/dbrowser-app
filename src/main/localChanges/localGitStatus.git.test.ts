@@ -14,6 +14,7 @@ import type { Project } from '@shared/contracts'
 import type { LocalGitStatusResponse } from '@shared/contracts/localChanges'
 import { runCommand } from '../providers/runCommand'
 import { createLocalChangesService } from './localChangesService'
+import { REAL_GIT_TIMEOUT_MS } from '../git/realGit.testing'
 
 const IDENTITY_KEYS = [
   'GIT_AUTHOR_NAME',
@@ -104,7 +105,7 @@ async function status(dir: string): Promise<LocalGitStatusResponse> {
   }).status({ projectId: 'project-1' })
 }
 
-describe.runIf(hasGit())('local git status with git', () => {
+describe.runIf(hasGit())('local git status with git', { timeout: REAL_GIT_TIMEOUT_MS }, () => {
   it('reports a clean branch level with its upstream', async () => {
     const dir = await cloneRepo({ 'README.md': 'hello\n' })
 

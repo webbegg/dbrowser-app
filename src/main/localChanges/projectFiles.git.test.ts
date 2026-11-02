@@ -12,6 +12,7 @@ import type { Project } from '@shared/contracts'
 import { MAX_PROJECT_FILE_BYTES, type ProjectFileResponse } from '@shared/contracts/projectFiles'
 import { runCommand } from '../providers/runCommand'
 import { createProjectFilesService } from './projectFilesService'
+import { REAL_GIT_TIMEOUT_MS } from '../git/realGit.testing'
 
 const IDENTITY_KEYS = [
   'GIT_AUTHOR_NAME',
@@ -91,7 +92,7 @@ function read(dir: string, path: string): Promise<ProjectFileResponse> {
   return service(dir).readFile({ projectId: 'project-1', path })
 }
 
-describe.runIf(hasGit())('project file list with git', () => {
+describe.runIf(hasGit())('project file list with git', { timeout: REAL_GIT_TIMEOUT_MS }, () => {
   it('lists tracked and untracked files, sorted, without ignored or deleted ones', async () => {
     const dir = await initRepo('repo', {
       '.gitignore': 'dist/\n*.log\n',
