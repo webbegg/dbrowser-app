@@ -13,6 +13,7 @@ import type {
   CurrentPullRequestResponse
 } from '@shared/contracts/currentPullRequest'
 import type { Project } from '@shared/contracts/project'
+import { PROJECT_GIT_MESSAGES } from '../git/projectGit'
 import type { GitBranchReader, GitBranchState } from './gitBranchReader'
 import type { PullRequestService } from './pullRequestService'
 
@@ -24,11 +25,9 @@ export interface CurrentPullRequestService {
 function branchError(state: GitBranchState): CurrentPullRequestError | null {
   switch (state.kind) {
     case 'not_a_repository':
-      return { kind: 'not_a_repository', message: 'The project folder is not a git repository.' }
     case 'git_unavailable':
-      return { kind: 'git_unavailable', message: 'Git is not installed or not on the PATH.' }
     case 'timeout':
-      return { kind: 'timeout', message: 'Git took too long to answer.' }
+      return { kind: state.kind, message: PROJECT_GIT_MESSAGES[state.kind] }
     case 'failed':
       return { kind: 'failed', message: state.message }
     default:

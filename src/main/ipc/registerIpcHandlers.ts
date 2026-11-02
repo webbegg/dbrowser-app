@@ -109,6 +109,7 @@ import type { PullRequestService } from '../sourceControl/pullRequestService'
 import { toAllowedGitHubUrl } from '../sourceControl/pullRequestUrl'
 import type { DevServerService } from '../devServer/devServerService'
 import type { LocalChangesService } from '../localChanges/localChangesService'
+import type { ProjectFilesService } from '../localChanges/projectFilesService'
 import type { ElementPicks } from '../preview/elementPick'
 import type { GuestConsoles } from '../preview/guestConsoles'
 import type { GuestNetwork } from '../preview/guestNetwork'
@@ -162,7 +163,7 @@ export interface IpcHandlerDependencies {
   /** Git reads of a project's folder for the right panel (Changes, Checks); main resolves the folder. */
   readonly localChanges: Pick<LocalChangesService, 'changes' | 'filePatch' | 'status'>
   /** The All files tab's list and read-only file contents, confined to the project's folder. */
-  readonly projectFiles: Pick<LocalChangesService, 'files' | 'readFile'>
+  readonly projectFiles: ProjectFilesService
   readonly preview: Pick<
     PreviewService,
     | 'register'

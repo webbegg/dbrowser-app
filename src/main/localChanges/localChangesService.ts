@@ -8,35 +8,22 @@
  * local `main`, then a local `master`; when none resolves the answer is a
  * typed `no_default_branch` error instead of a guess.
  *
- * Git gets an argument array (no shell), `GIT_TERMINAL_PROMPT=0` so a
- * credential helper cannot block it, `LC_ALL=C` for untranslated output, no
- * external diff driver or colors from the user's config, and a timeout. It
- * waits for the login-shell PATH (`ready`). Paths are relative to the
- * project's folder (`--relative`), so a project inside a larger repository
- * sees its own files only.
+ * Git runs hardened in the project's folder (`openProjectGit`: no shell, no
+ * prompts, the C locale, a timeout, after the login-shell PATH), with no
+ * external diff driver or colors from the user's config. Paths are relative
+ * to the project's folder (`--relative`), so a project inside a larger
+ * repository sees its own files only.
  *
  * Built as one repository step (`openRepository`: the project's folder, and a
  * git runner bound to it) and one base step (`resolveBase`), so further reads
- * of the same repository (one file's patch, status counts, the file list)
- * reuse both.
+ * of the same repository (one file's patch, status counts) reuse both.
  *
  * The Checks tab's local git status reads here as well: how many files have
  * uncommitted changes (in the project's folder) and how many commits no
  * remote has yet. It runs `status` with `--no-optional-locks`, so polling
  * never takes the index lock an agent's own git command may need.
- *
- * The All files tab reads through here too: the project's file list (git's
- * tracked plus untracked, not ignored files) and one file's contents, which
- * `projectFileReader.ts` confines to the project's folder.
  */
 import type { Project } from '@shared/contracts'
-import type {
-  ProjectFileInput,
-  ProjectFileResponse,
-  ProjectFilesInput,
-  ProjectFilesResponse
-} from '@shared/contracts/projectFiles'
-import { MAX_PROJECT_FILES } from '@shared/contracts/projectFiles'
 import type {
   LocalChangedFile,
   LocalChangesError,
@@ -49,15 +36,15 @@ import type {
   LocalFilePatchInput,
   LocalFilePatchResponse
 } from '@shared/contracts/localChanges'
+import type { RunCommand } from '../providers/runCommand'
 import {
-  CommandTimeoutError,
-  isCommandMissingError,
-  type CommandOutput,
-  type RunCommand
-} from '../providers/runCommand'
+  currentBranch,
+  openProjectGit,
+  ProjectGitFailure,
+  type ProjectGit
+} from '../git/projectGit'
 import { countUntrackedFile } from './untrackedFiles'
 import { parseNameStatus, parseNumstat, mergeDiffListing } from './gitDiffParsing'
-import { readProjectFile } from './projectFileReader'
 
 const GIT_TIMEOUT_MS = 15_000
 /** Listings of a large change can pass the runner's default cap; records past this are dropped. */
@@ -68,6 +55,8 @@ const PATCH_MAX_OUTPUT_CHARS = 2 * 1024 * 1024
 const BINARY_PATCH_LINE = /^(?:Binary files .* differ|GIT binary patch)$/m
 /** Plain listings and patches: no external diff driver, colors or text conversion. */
 const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-color', '--no-textconv'] as const
+/** Untracked files git does not ignore. */
+const UNTRACKED_LISTING = ['ls-files', '--others', '--exclude-standard', '-z'] as const
 
 export interface LocalChangesService {
   changes(input: LocalChangesInput): Promise<LocalChangesResponse>
@@ -75,10 +64,6 @@ export interface LocalChangesService {
   status(input: LocalChangesInput): Promise<LocalGitStatusResponse>
   /** One changed file's patch against the same base; only for a path the listing names. */
   filePatch(input: LocalFilePatchInput): Promise<LocalFilePatchResponse>
-  /** The project's files: tracked plus untracked, not ignored, sorted. */
-  files(input: ProjectFilesInput): Promise<ProjectFilesResponse>
-  /** One file's contents, read only; a path leading outside the project is refused. */
-  readFile(input: ProjectFileInput): Promise<ProjectFileResponse>
 }
 
 export interface LocalChangesServiceOptions {
@@ -91,32 +76,32 @@ export interface LocalChangesServiceOptions {
   readonly now?: () => Date
 }
 
-/** A failure that ends a read with a typed error. */
-class LocalChangesFailure extends Error {
+/**
+ * Ends any of the service's reads with a typed error. It carries the widest
+ * kind set, a file patch's (which adds `not_changed`); the other reads answer
+ * that kind as `failed`.
+ */
+class TypedReadFailure extends Error {
   constructor(readonly error: LocalFilePatchError) {
     super(error.message)
   }
 }
 
 function fail(kind: LocalFilePatchError['kind'], message: string): never {
-  throw new LocalChangesFailure({ kind, message })
+  throw new TypedReadFailure({ kind, message })
 }
 
 /** A thrown failure as a typed error: its own when typed, else `failed`. */
 function failureOf(cause: unknown, fallback: string): LocalFilePatchError {
-  if (cause instanceof LocalChangesFailure) return cause.error
+  if (cause instanceof TypedReadFailure) return cause.error
+  if (cause instanceof ProjectGitFailure) return { kind: cause.kind, message: cause.message }
   return { kind: 'failed', message: cause instanceof Error ? cause.message : fallback }
 }
-
-type Git = (
-  args: readonly string[],
-  options?: { readonly maxOutputChars?: number }
-) => Promise<CommandOutput>
 
 interface Repository {
   /** The project's folder; git runs there. */
   readonly root: string
-  readonly git: Git
+  readonly git: ProjectGit
 }
 
 interface DiffBase {
@@ -148,34 +133,11 @@ export function createLocalChangesService(
 ): LocalChangesService {
   const now = options.now ?? ((): Date => new Date())
 
-  const projectRoot = async (projectId: string): Promise<string> => {
+  const openRepository = async (projectId: string): Promise<Repository> => {
     const project = await options.getProject(projectId)
     if (project === null) fail('project_not_found', 'The project no longer exists.')
-    return project.workspaceRoot
-  }
-
-  const openRepository = async (projectId: string): Promise<Repository> => {
-    const root = await projectRoot(projectId)
-    await options.ready
-    const git: Git = async (args, gitOptions) => {
-      try {
-        return await options.runCommand('git', ['-C', root, ...args], {
-          timeoutMs: GIT_TIMEOUT_MS,
-          env: { ...options.env(), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
-          ...(gitOptions?.maxOutputChars ? { maxOutputChars: gitOptions.maxOutputChars } : {})
-        })
-      } catch (cause) {
-        if (isCommandMissingError(cause))
-          fail('git_unavailable', 'Git is not installed or not on the PATH.')
-        if (cause instanceof CommandTimeoutError) fail('timeout', 'Git took too long to answer.')
-        fail('failed', cause instanceof Error ? cause.message : 'Git could not run.')
-      }
-    }
-    const inside = await git(['rev-parse', '--is-inside-work-tree'])
-    if (inside.code !== 0 || inside.stdout.trim() !== 'true') {
-      fail('not_a_repository', 'The project folder is not a git repository.')
-    }
-    return { root, git }
+    const root = project.workspaceRoot
+    return { root, git: await openProjectGit({ ...options, timeoutMs: GIT_TIMEOUT_MS }, root) }
   }
 
   const resolveDefaultBranch = async (repo: Repository): Promise<{ name: string; ref: string }> => {
@@ -205,40 +167,43 @@ export function createLocalChangesService(
     if (mergeBase.code !== 0) {
       fail('failed', `HEAD has no common history with ${defaultBranch.ref}.`)
     }
-    const head = await repo.git(['symbolic-ref', '--quiet', '--short', 'HEAD'])
     return {
-      branch: head.code === 0 ? head.stdout.trim() || null : null,
+      branch: await currentBranch(repo.git),
       defaultBranch: defaultBranch.name,
       defaultBranchRef: defaultBranch.ref,
       mergeBase: mergeBase.stdout.trim()
     }
   }
 
+  /**
+   * One listing of the changes from the base to the working tree (`--name-status`
+   * or `--numstat`, with renames detected), or of the untracked files that are
+   * not ignored. A failure ends the read.
+   */
+  const listing = async (repo: Repository, args: readonly string[]): Promise<string> => {
+    const output = await repo.git([...args, '--'], { maxOutputChars: LISTING_MAX_OUTPUT_CHARS })
+    if (output.code !== 0) fail('failed', output.stderr.trim() || 'Git could not list the changes.')
+    return output.stdout
+  }
+  const diffListing = (base: DiffBase, format: '--name-status' | '--numstat'): string[] => [
+    ...DIFF_ARGS,
+    '-M',
+    '--relative',
+    '-z',
+    format,
+    base.mergeBase
+  ]
   /** Tracked changes from the base to the working tree, then untracked files as added. */
   const listChanges = async (repo: Repository, base: DiffBase): Promise<LocalChangedFile[]> => {
-    const diffArgs = [...DIFF_ARGS, '-M', '--relative', '-z']
     const [nameStatus, numstat, untracked] = await Promise.all([
-      repo.git([...diffArgs, '--name-status', base.mergeBase, '--'], {
-        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
-      }),
-      repo.git([...diffArgs, '--numstat', base.mergeBase, '--'], {
-        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
-      }),
-      repo.git(['ls-files', '--others', '--exclude-standard', '-z'], {
-        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
-      })
+      listing(repo, diffListing(base, '--name-status')),
+      listing(repo, diffListing(base, '--numstat')),
+      listing(repo, UNTRACKED_LISTING)
     ])
-    for (const output of [nameStatus, numstat, untracked]) {
-      if (output.code !== 0)
-        fail('failed', output.stderr.trim() || 'Git could not list the changes.')
-    }
-    const tracked = mergeDiffListing(
-      parseNameStatus(nameStatus.stdout),
-      parseNumstat(numstat.stdout)
-    )
+    const tracked = mergeDiffListing(parseNameStatus(nameStatus), parseNumstat(numstat))
     const listed = new Set(tracked.map((file) => file.path))
     const added = await Promise.all(
-      untracked.stdout
+      untracked
         .split('\0')
         .filter((path) => path.length > 0 && !listed.has(path))
         .map((path) => countUntrackedFile(repo.root, path))
@@ -280,7 +245,7 @@ export function createLocalChangesService(
   }
 
   const readStatus = async (repo: Repository): Promise<LocalGitStatus> => {
-    const [porcelain, head, upstream] = await Promise.all([
+    const [porcelain, branch, upstream] = await Promise.all([
       repo.git(
         [
           '--no-optional-locks',
@@ -293,7 +258,7 @@ export function createLocalChangesService(
         ],
         { maxOutputChars: LISTING_MAX_OUTPUT_CHARS }
       ),
-      repo.git(['symbolic-ref', '--quiet', '--short', 'HEAD']),
+      currentBranch(repo.git),
       repo.git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
     ])
     if (porcelain.code !== 0) {
@@ -301,7 +266,7 @@ export function createLocalChangesService(
     }
     const upstreamName = upstream.code === 0 ? upstream.stdout.trim() || null : null
     return {
-      branch: head.code === 0 ? head.stdout.trim() || null : null,
+      branch,
       upstream: upstreamName,
       uncommittedFiles: countStatusEntries(porcelain.stdout),
       unpushedCommits: await countUnpushed(repo, upstreamName)
@@ -311,7 +276,9 @@ export function createLocalChangesService(
   /**
    * How the listing shows `path`: a tracked change from the base, else an
    * untracked file (added). A path the listing does not name is refused, so
-   * only the project's own changed files are ever read.
+   * only the project's own changed files are ever read. The tracked listing
+   * stays whole, because pairing a rename needs both of its paths; the
+   * untracked one asks about `path` alone.
    */
   const findChange = async (
     repo: Repository,
@@ -322,21 +289,13 @@ export function createLocalChangesService(
     previousPath: string | null
     untracked: boolean
   }> => {
-    const [nameStatus, untracked] = await Promise.all([
-      repo.git([...DIFF_ARGS, '-M', '--relative', '-z', '--name-status', base.mergeBase, '--'], {
-        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
-      }),
-      repo.git(['ls-files', '--others', '--exclude-standard', '-z'], {
-        maxOutputChars: LISTING_MAX_OUTPUT_CHARS
-      })
-    ])
-    for (const output of [nameStatus, untracked]) {
-      if (output.code !== 0)
-        fail('failed', output.stderr.trim() || 'Git could not list the changes.')
-    }
-    const tracked = parseNameStatus(nameStatus.stdout).find((entry) => entry.path === path)
+    const tracked = parseNameStatus(await listing(repo, diffListing(base, '--name-status'))).find(
+      (entry) => entry.path === path
+    )
     if (tracked) return { ...tracked, untracked: false }
-    if (untracked.stdout.split('\0').includes(path)) {
+    // Git refuses a path outside the repository, which the listing never names either.
+    const untracked = await repo.git(['--literal-pathspecs', ...UNTRACKED_LISTING, '--', path])
+    if (untracked.code === 0 && untracked.stdout.split('\0').includes(path)) {
       return { status: 'added', previousPath: null, untracked: true }
     }
     fail('not_changed', 'The file has no changes any more.')
@@ -381,26 +340,6 @@ export function createLocalChangesService(
     return { ...file, patch: output.stdout, binary: false, tooLarge: false }
   }
 
-  /** Tracked files still on disk plus untracked ones git does not ignore, once each. */
-  const listFiles = async (repo: Repository): Promise<{ files: string[]; truncated: boolean }> => {
-    const listing = { maxOutputChars: LISTING_MAX_OUTPUT_CHARS }
-    const [present, deleted] = await Promise.all([
-      repo.git(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], listing),
-      repo.git(['ls-files', '--deleted', '-z'], listing)
-    ])
-    for (const output of [present, deleted]) {
-      if (output.code !== 0) fail('failed', output.stderr.trim() || 'Git could not list the files.')
-    }
-    const gone = new Set(deleted.stdout.split('\0'))
-    const files = [...new Set(present.stdout.split('\0'))]
-      .filter((path) => path.length > 0 && !gone.has(path))
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    return {
-      files: files.slice(0, MAX_PROJECT_FILES),
-      truncated: files.length > MAX_PROJECT_FILES
-    }
-  }
-
   /** Runs a read, turning its typed failure (or anything unexpected) into an error answer. */
   const answer = async <T extends object>(
     run: () => Promise<T>,
@@ -427,28 +366,6 @@ export function createLocalChangesService(
         async () => readStatus(await openRepository(input.projectId)),
         'Could not read the git status.'
       ),
-    files: (input) =>
-      answer(
-        async () => listFiles(await openRepository(input.projectId)),
-        'Could not list the files.'
-      ),
-    readFile: async (input) => {
-      try {
-        const root = await projectRoot(input.projectId)
-        return await readProjectFile(root, input.path, now)
-      } catch (cause) {
-        if (cause instanceof LocalChangesFailure && cause.error.kind === 'project_not_found') {
-          return { ok: false, error: { kind: 'project_not_found', message: cause.error.message } }
-        }
-        return {
-          ok: false,
-          error: {
-            kind: 'failed',
-            message: cause instanceof Error ? cause.message : 'Could not read the file.'
-          }
-        }
-      }
-    },
     filePatch: async (input) => {
       try {
         const repo = await openRepository(input.projectId)

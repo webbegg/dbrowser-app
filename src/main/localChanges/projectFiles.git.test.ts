@@ -1,4 +1,4 @@
-// The local changes service's All files reads against real git and a real
+// The project files service's All files reads against real git and a real
 // disk: the project's file list, and one file's contents confined to the
 // project's folder. Each case builds a temporary repository with a global
 // config that is a temp file, so the user's own Git config is never read.
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Project } from '@shared/contracts'
 import { MAX_PROJECT_FILE_BYTES, type ProjectFileResponse } from '@shared/contracts/projectFiles'
 import { runCommand } from '../providers/runCommand'
-import { createLocalChangesService } from './localChangesService'
+import { createProjectFilesService } from './projectFilesService'
 
 const IDENTITY_KEYS = [
   'GIT_AUTHOR_NAME',
@@ -79,8 +79,8 @@ async function initRepo(name: string, files: Record<string, string | Buffer>): P
   return dir
 }
 
-function service(dir: string): ReturnType<typeof createLocalChangesService> {
-  return createLocalChangesService({
+function service(dir: string): ReturnType<typeof createProjectFilesService> {
+  return createProjectFilesService({
     runCommand,
     env: () => env,
     getProject: async (id) => (id === 'project-1' ? ({ id, workspaceRoot: dir } as Project) : null)

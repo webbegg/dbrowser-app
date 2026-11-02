@@ -71,6 +71,7 @@ import { openAgentTerminal } from './providers/agentTerminal'
 import { openProviderSetupTerminal } from './providers/providerSetupTerminal'
 import { runCommand } from './providers/runCommand'
 import { createLocalChangesService } from './localChanges/localChangesService'
+import { createProjectFilesService } from './localChanges/projectFilesService'
 import { createPtyHostClient } from './pty/ptyHostClient'
 import { forkPtyHost } from './pty/ptyHostProcess'
 import { createSettingsStore } from './settings/settingsStore'
@@ -576,14 +577,16 @@ app.whenReady().then(async () => {
   const settings = await settingsStore.load()
   nativeTheme.themeSource = settings.appearanceMode
 
-  // Git reads of a project's folder for the right panel: Changes, and All files.
-  const localChangesService = createLocalChangesService({
+  // Reads of a project's folder for the right panel: Changes and Checks, and All files.
+  // Git is found through the login-shell PATH.
+  const projectFolderReads = {
     runCommand,
     env: () => process.env,
-    getProject: (projectId) => projectService.getProject(projectId),
-    // Git is found through the login-shell PATH.
+    getProject: (projectId: string) => projectService.getProject(projectId),
     ready: shellEnvironmentReady
-  })
+  }
+  const localChangesService = createLocalChangesService(projectFolderReads)
+  const projectFilesService = createProjectFilesService(projectFolderReads)
 
   registerIpcHandlers({
     ipc: trustedIpc,
@@ -617,7 +620,7 @@ app.whenReady().then(async () => {
       ),
     devServers: devServerService,
     localChanges: localChangesService,
-    projectFiles: localChangesService,
+    projectFiles: projectFilesService,
     preview: previewService,
     copyPreviewScreenshot,
     previewPick: elementPicks,
