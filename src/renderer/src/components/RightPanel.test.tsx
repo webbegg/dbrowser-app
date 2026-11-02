@@ -383,6 +383,40 @@ describe('RightPanel', () => {
     expect(region('bottom')?.textContent).not.toContain('Start Dev')
   })
 
+  it("shows the dev server's status, restart and stop above its output on Run", async () => {
+    const stopDevServer = vi.fn(async () => undefined)
+    const restartDevServer = vi.fn(async () => undefined)
+    devServer(RUNNING)
+    useDevServerStore.setState({ stopDevServer, restartDevServer })
+    openPanel()
+
+    const status = region('bottom')?.querySelector('[role="status"]')
+    expect(status?.textContent).toBe('Running')
+    await act(async () => button('Restart the dev server').click())
+    expect(restartDevServer).toHaveBeenCalledWith('project-1')
+    await act(async () => buttonByText('Stop').click())
+    expect(stopDevServer).toHaveBeenCalledWith('project-1')
+  })
+
+  it("shows the dev server's status on Run while it is not running, without restart or stop", () => {
+    devServer({})
+    openPanel()
+    expect(region('bottom')?.querySelector('[role="status"]')?.textContent).toBe('Not running')
+    expect(container.querySelector('button[aria-label="Restart the dev server"]')).toBeNull()
+    expect(
+      [...container.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Stop')
+    ).toBe(false)
+  })
+
+  it("retries reading the project's dev server from Run when the read failed", async () => {
+    const loadDevServer = vi.fn(async () => undefined)
+    devServer({ info: null, loadError: 'disk unavailable' })
+    useDevServerStore.setState({ loadDevServer })
+    openPanel()
+    await act(async () => buttonByText('Retry').click())
+    expect(loadDevServer).toHaveBeenCalledWith('project-1')
+  })
+
   it('starts the dev server from the play button on any bottom tab', async () => {
     const startDevServer = vi.fn(async () => 'started' as const)
     devServer({})

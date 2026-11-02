@@ -1,8 +1,8 @@
 /**
- * The dev server's output, shown on the right panel's Run tab: its status
- * above a terminal view attached to its command session, so keystrokes such
- * as Ctrl+C reach it. The view has no restart or close: the dev server
- * controls (the page's and the Run tab's play button) start and stop it.
+ * The dev server's output, shown on the right panel's Run tab below its
+ * status bar: a terminal view attached to its command session, so keystrokes
+ * such as Ctrl+C reach it. The view has no restart or close: the Run tab's
+ * status bar and the bottom panel's play button start and stop it.
  * Before the first run there is no session to show.
  *
  * The Terminal tab holds only the user's own terminals.
@@ -18,13 +18,8 @@ import {
   EmptyTitle
 } from '@renderer/components/ui/empty'
 import { useDevServerStore } from '@renderer/devServerStore'
-import {
-  devServerHasOutput,
-  devServerStatusLabel,
-  EMPTY_DEV_SERVER
-} from '@renderer/devServerStore.logic'
+import { devServerHasOutput, EMPTY_DEV_SERVER } from '@renderer/devServerStore.logic'
 import type { TerminalTab } from '@renderer/terminalStore'
-import { DevServerStatusDot } from './DevServerControl'
 
 /** The view's tab for the dev server output: always "running", so no exit overlay shows. */
 function devServerTab(terminalId: string): TerminalTab {
@@ -59,10 +54,6 @@ export function DevServerOutputPanel({ projectId }: { projectId: string }): Reac
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-7 shrink-0 items-center gap-1.5 border-border border-b px-3 text-muted-foreground text-xs">
-        <DevServerStatusDot status={entry.state.status} />
-        <span className="truncate">{devServerStatusLabel(entry.state)}</span>
-      </div>
       <div className="min-h-0 flex-1">
         <TerminalView
           // A new run re-attaches, so the view replays the session and follows the new process.

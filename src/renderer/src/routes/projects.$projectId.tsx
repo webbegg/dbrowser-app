@@ -40,8 +40,8 @@ export const Route = createFileRoute('/projects/$projectId')({
 
 /**
  * A project's home: the embedded browser fills the page, its controls (back,
- * forward, reload, URL bar, dev server control) in the titlebar instead of
- * the project title, with the user's shells and the dev server output in
+ * forward, reload, URL bar) in the titlebar instead of the project title,
+ * with the user's shells and the dev server's status, controls and output in
  * the right panel. The page loads the project's terminal sessions so the
  * panel's Terminal tab shows them. The titlebar's menu
  * reveals the folder, zooms the page and opens its DevTools, and removes the
@@ -147,7 +147,7 @@ function ProjectHomeRoute(): React.JSX.Element {
       title={project.title}
       fill
       rightPanelProjectId={project.id}
-      titlebar={<ProjectBrowserControls projectId={project.id} projectTitle={project.title} />}
+      titlebar={<ProjectBrowserControls projectId={project.id} />}
       headerActions={
         <Menu>
           <MenuTrigger
