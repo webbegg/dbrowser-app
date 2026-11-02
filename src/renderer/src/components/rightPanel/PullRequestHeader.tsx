@@ -4,7 +4,9 @@
  * GitHub, and its merge status as an icon and text. The header is tinted
  * green when the pull request is ready to merge, as Conductor's is. Without
  * a pull request it shows the branch name; when there cannot be one it says
- * why (not a git repository, no GitHub remote, signed out).
+ * why (not a git repository, no GitHub remote, signed out). A named branch
+ * without a pull request gets a Create PR action, which asks the agent to
+ * open one (see `agentPanelStore.sendPrompt`) instead of calling GitHub.
  *
  * It reads when it mounts, again past main's short GitHub cache when the
  * window regains focus, and on an interval while the window is visible, so
@@ -20,6 +22,7 @@ import {
   GitMergeIcon,
   GitPullRequestArrowIcon,
   GitPullRequestClosedIcon,
+  GitPullRequestCreateIcon,
   GitPullRequestDraftIcon,
   LoaderCircleIcon,
   TriangleAlertIcon,
@@ -27,13 +30,17 @@ import {
 } from 'lucide-react'
 import { useEffect } from 'react'
 
+import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { usePullRequestLinkOpener } from '@renderer/components/pullRequest/usePullRequestLinkOpener'
+import { Button } from '@renderer/components/ui/button'
 import {
   selectProjectCurrentPullRequest,
   useCurrentPullRequestStore
 } from '@renderer/currentPullRequestStore'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
+import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
+import { createPullRequestPrompt } from './agentPrompts.logic'
 import {
   PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS,
   PULL_REQUEST_MERGE_STATUS_LABEL,
@@ -134,7 +141,46 @@ function BranchName({ branch }: { branch: string | null }): React.JSX.Element {
   )
 }
 
-function HeaderContent({ view }: { view: PullRequestHeaderView }): React.JSX.Element {
+/**
+ * Asks the agent to open a pull request for `branch`. The prompt names the
+ * default branch and the merge-base when the local changes read the same
+ * branch; otherwise it leaves the base to the repository's default.
+ */
+function CreatePullRequestButton({
+  projectId,
+  branch
+}: {
+  projectId: string
+  branch: string
+}): React.JSX.Element {
+  const response = useLocalChangesStore(
+    (state) => selectProjectLocalChanges(state, projectId).response
+  )
+  const base = response?.ok && response.branch === branch ? response : null
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      className="shrink-0 [-webkit-app-region:no-drag]"
+      title="Ask the agent to open a pull request"
+      onClick={() =>
+        useAgentPanelStore.getState().sendPrompt(projectId, createPullRequestPrompt(branch, base))
+      }
+      data-create-pull-request=""
+    >
+      <GitPullRequestCreateIcon aria-hidden />
+      Create PR
+    </Button>
+  )
+}
+
+function HeaderContent({
+  projectId,
+  view
+}: {
+  projectId: string
+  view: PullRequestHeaderView
+}): React.JSX.Element {
   switch (view.kind) {
     case 'loading':
       return (
@@ -159,7 +205,9 @@ function HeaderContent({ view }: { view: PullRequestHeaderView }): React.JSX.Ele
           <BranchName branch={view.branch} />
           <span className="shrink-0 text-muted-foreground text-xs">No pull request</span>
           <span className="flex-1" />
-          {/* Ticket 08: the Create PR action goes here, for a named branch. */}
+          {view.branch === null ? null : (
+            <CreatePullRequestButton projectId={projectId} branch={view.branch} />
+          )}
         </>
       )
     case 'notice': {
@@ -196,7 +244,7 @@ export function PullRequestHeader({ projectId }: { projectId: string }): React.J
       data-right-panel-region="header"
       data-ready={ready ? '' : undefined}
     >
-      <HeaderContent view={view} />
+      <HeaderContent projectId={projectId} view={view} />
     </div>
   )
 }

@@ -7,7 +7,8 @@
  * gathers the branch's merge readiness (CI checks, unresolved review threads
  * and local git status). The
  * list/tree toggle lays Changes out as a flat list or a folder tree, and is
- * remembered per project with the rest of the panel's layout.
+ * remembered per project with the rest of the panel's layout. Review asks
+ * the agent to review the changes.
  */
 import { Tabs } from '@base-ui/react/tabs'
 import { EyeIcon, FolderTreeIcon, ListIcon } from 'lucide-react'
@@ -27,6 +28,7 @@ import { AllFilesTab } from './AllFilesTab'
 import { ChangesTab } from './ChangesTab'
 import { ChecksTab } from './ChecksTab'
 import { changesCount } from './changesTab.logic'
+import { ReviewTab } from './ReviewTab'
 
 const FILE_TAB_TITLES: Record<RightPanelFileTab, string> = {
   allFiles: 'All files',
@@ -115,6 +117,7 @@ export function RightPanelFileTabs({
           <ChangesTab key={projectId} projectId={projectId} view={view} />
         ) : null}
         {activeTab === 'checks' ? <ChecksTab key={projectId} projectId={projectId} /> : null}
+        {activeTab === 'review' ? <ReviewTab key={projectId} projectId={projectId} /> : null}
       </Tabs.Panel>
     </Tabs.Root>
   )

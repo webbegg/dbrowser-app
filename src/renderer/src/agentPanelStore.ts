@@ -43,6 +43,11 @@ export const MAX_AGENT_PANEL_WIDTH = 900
 /** The agent session of a workspace, folded like a drawer tab. */
 export interface AgentSession extends TerminalTab {
   readonly projectId: string
+  /**
+   * Main opened this session for a view that is still attached. Only then
+   * does a prompt reach the shell of this workspace, so prompts wait for it.
+   */
+  readonly attached: boolean
 }
 
 export interface AgentPanelAttachInput {
@@ -58,6 +63,17 @@ export interface AgentPanelState {
   readonly width: number
   /** Shows the workspace's panel, or hides it. */
   toggle: (projectId: string) => void
+  /**
+   * Shows the workspace's panel; already shown, it stays shown with its
+   * session, unless that session ended, which a fresh one replaces.
+   */
+  show: (projectId: string) => void
+  /**
+   * Shows the workspace's panel and submits `prompt` to its agent once the
+   * session is attached. One prompt waits at a time: asking again before
+   * the session attaches replaces it, so it is never sent twice.
+   */
+  sendPrompt: (projectId: string, prompt: string) => void
   hide: () => void
   /** Opens (or re-attaches to) the session for `view`; returns the detach function. */
   attach: (input: AgentPanelAttachInput, view: TerminalViewHandle) => () => void
@@ -99,8 +115,17 @@ function freshSession(projectId: string, generation: number): AgentSession {
     status: 'starting',
     exitCode: null,
     error: null,
-    generation
+    generation,
+    attached: false
   }
+}
+
+/**
+ * The prompt as one line ended by a carriage return, which is Enter in the
+ * Claude TUI: a line break inside it would submit only its first part.
+ */
+export function agentPromptInput(prompt: string): string {
+  return `${prompt.replace(/\s*[\r\n]+\s*/g, ' ').trim()}\r`
 }
 
 export function createAgentPanelStore(
@@ -110,6 +135,12 @@ export function createAgentPanelStore(
   /** Opens in flight; the session's events are dropped meanwhile. */
   let opening = 0
   let subscribed = false
+  /** The prompt waiting for its session (by generation) to attach. */
+  let pending: {
+    readonly projectId: string
+    readonly generation: number
+    readonly input: string
+  } | null = null
 
   const bridge = (): Partial<AgentPanelBridge> => readBridge() ?? {}
 
@@ -133,28 +164,50 @@ export function createAgentPanelStore(
       })
     }
 
+    /** Submits the waiting prompt if its session is the attached, live one. */
+    const flushPending = (): void => {
+      const session = get().session
+      if (!pending || !session?.attached || session.status === 'exited') return
+      const { projectId, generation, input } = pending
+      pending = null
+      if (session.projectId === projectId && session.generation === generation) get().write(input)
+    }
+
     return {
       openFor: null,
       session: null,
       width: readSavedWidth(),
 
       toggle: (projectId) => {
+        if (get().openFor === projectId) get().hide()
+        else get().show(projectId)
+      },
+
+      show: (projectId) => {
         ensureSubscribed()
         const { openFor, session } = get()
-        if (openFor === projectId) {
-          set({ openFor: null })
-          return
-        }
         // Another workspace's agent, or one that ended (a workspace switch
         // ends it with the other shells), is replaced by a fresh one.
         const reusable = session?.projectId === projectId && session.status !== 'exited'
+        if (openFor === projectId && reusable) return
         set({
           openFor: projectId,
           session: reusable ? session : freshSession(projectId, (session?.generation ?? 0) + 1)
         })
       },
 
-      hide: () => set({ openFor: null }),
+      sendPrompt: (projectId, prompt) => {
+        get().show(projectId)
+        const session = get().session
+        if (!session) return
+        pending = { projectId, generation: session.generation, input: agentPromptInput(prompt) }
+        flushPending()
+      },
+
+      hide: () => {
+        pending = null
+        set({ openFor: null })
+      },
 
       attach: ({ projectId, cols, rows }, nextView) => {
         ensureSubscribed()
@@ -175,13 +228,19 @@ export function createAgentPanelStore(
           (snapshot) => {
             opening -= 1
             if (stale()) return
-            update(projectId, (entry) => ({ ...entry, ...applyTerminalSnapshot(entry, snapshot) }))
+            update(projectId, (entry) => ({
+              ...entry,
+              ...applyTerminalSnapshot(entry, snapshot),
+              attached: true
+            }))
             view = nextView
             nextView.onSnapshot(snapshot)
+            flushPending()
           },
           (cause: unknown) => {
             opening -= 1
             if (stale()) return
+            pending = null
             update(projectId, (entry) => ({
               ...entry,
               status: 'exited',
@@ -191,7 +250,13 @@ export function createAgentPanelStore(
         )
         return () => {
           detached = true
-          if (view === nextView) view = null
+          if (view !== nextView) return
+          view = null
+          update(projectId, (entry) =>
+            entry.generation === generation && entry.attached
+              ? { ...entry, attached: false }
+              : entry
+          )
         }
       },
 
