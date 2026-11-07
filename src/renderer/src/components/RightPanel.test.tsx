@@ -652,6 +652,18 @@ describe('RightPanel', () => {
         expect(panel()?.style.width).toBe('500px')
       })
 
+      it('keeps the stored width and the front on a click that jitters 1px while a frame runs', async () => {
+        openShrunk()
+        act(() => useWorkspaceLayoutStore.getState().bringToFront('agent'))
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointermove', 1001)
+        await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))))
+        pointer(separator, 'pointerup', 1001)
+        expect(layout().width).toBe(500)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+      })
+
       it('saves nothing on a click when no width was stored', () => {
         setWindowWidth(1000)
         openPanel()
