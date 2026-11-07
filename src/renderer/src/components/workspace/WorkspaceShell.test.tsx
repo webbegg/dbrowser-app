@@ -14,10 +14,13 @@ import {
   type ProjectRightPanel
 } from '@renderer/rightPanelStore'
 import { useTerminalStore } from '@renderer/terminalStore'
+import { useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
+import { RightPanel, RightPanelToggle } from '@renderer/components/RightPanel'
 import { WorkspaceShell } from './WorkspaceShell'
 
 const routerMocks = vi.hoisted(() => ({
   pathname: '/',
+  params: {} as { projectId?: string },
   navigate: vi.fn(async () => undefined)
 }))
 
@@ -29,7 +32,9 @@ vi.mock('@renderer/components/terminal/XtermPane', () => ({
 vi.mock('@tanstack/react-router', () => ({
   useLocation: ({ select }: { select: (location: { pathname: string }) => unknown }) =>
     select({ pathname: routerMocks.pathname }),
-  useNavigate: () => routerMocks.navigate
+  useNavigate: () => routerMocks.navigate,
+  useParams: ({ select }: { select: (params: { projectId?: string }) => unknown }) =>
+    select(routerMocks.params)
 }))
 
 type WorkspaceBridge = Pick<
@@ -65,20 +70,39 @@ function terminalPanel(): ProjectRightPanel {
 }
 const initialAgentPanelState = useAgentPanelStore.getState()
 
-function renderShell(activeProjectId: string | null, pathname: string): void {
+function renderShell(
+  activeProjectId: string | null,
+  pathname: string,
+  page: React.ReactNode = <div data-testid="page" />
+): void {
   routerMocks.pathname = pathname
+  routerMocks.params = pathname.startsWith('/projects/')
+    ? { projectId: pathname.split('/')[2] }
+    : {}
   useActiveWorkspaceStore.setState({ activeProjectId, loaded: true, pending: null })
   bridge.previewWorkspaceSwitch = vi.fn(async (to: string | null) =>
     previewFor(activeProjectId, to)
   )
-  act(() =>
-    root.render(
-      <WorkspaceShell>
-        <div data-testid="page" />
-      </WorkspaceShell>
-    )
-  )
+  act(() => root.render(<WorkspaceShell>{page}</WorkspaceShell>))
 }
+
+function setWindowWidth(width: number): void {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width })
+  act(() => {
+    window.dispatchEvent(new Event('resize'))
+  })
+}
+
+function rightPanel(): HTMLElement | null {
+  return container.querySelector('aside[aria-label="Right panel"]')
+}
+
+const WITH_RIGHT_PANEL = (
+  <>
+    <RightPanelToggle projectId="web" />
+    <RightPanel />
+  </>
+)
 
 async function settle(): Promise<void> {
   await act(async () => {
@@ -168,7 +192,9 @@ afterEach(() => {
   useTerminalStore.setState(initialTerminalState, true)
   useRightPanelStore.setState({ byProjectId: {} })
   useAgentPanelStore.setState(initialAgentPanelState, true)
+  useWorkspaceLayoutStore.setState({ front: null, rightProjectId: null })
   useActiveWorkspaceStore.setState({ activeProjectId: null, loaded: false, pending: null })
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
 })
 
 describe('WorkspaceShell', () => {
@@ -251,6 +277,198 @@ describe('WorkspaceShell', () => {
     expect(button('Agent').getAttribute('aria-pressed')).toBe('false')
   })
 
+  describe('fitting the agent and right panels to the window', () => {
+    function width(element: HTMLElement | null): string | undefined {
+      return element?.style.width
+    }
+
+    it('opening the agent hides the right panel on a narrow window, and its toggle brings it back', () => {
+      setWindowWidth(1100)
+      renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
+      const toggle = (): HTMLButtonElement => button('Toggle right panel')
+
+      act(() => toggle().click())
+      expect(rightPanel()).not.toBeNull()
+      expect(agentPanel()).toBeNull()
+
+      act(() => button('Agent').click())
+      expect(agentPanel()).not.toBeNull()
+      expect(rightPanel()).toBeNull()
+      // Hidden for space, not closed: it keeps its open state and the toggle reads "off".
+      expect(terminalPanel().isOpen).toBe(true)
+      expect(toggle().getAttribute('aria-pressed')).toBe('false')
+      expect(button('Agent').getAttribute('aria-pressed')).toBe('true')
+
+      act(() => toggle().click())
+      expect(rightPanel()).not.toBeNull()
+      expect(agentPanel()).toBeNull()
+      expect(useAgentPanelStore.getState().openFor).toBe('web')
+      expect(toggle().getAttribute('aria-pressed')).toBe('true')
+      // The rail reads what is shown too: the agent is open but hidden for space.
+      expect(button('Agent').getAttribute('aria-pressed')).toBe('false')
+
+      // The Agent button brings the hidden agent back, hiding the right panel again.
+      act(() => button('Agent').click())
+      expect(agentPanel()).not.toBeNull()
+      expect(rightPanel()).toBeNull()
+    })
+
+    it('shows both once the window is wide enough, live, with no reload', () => {
+      setWindowWidth(1100)
+      renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
+      act(() => button('Toggle right panel').click())
+      act(() => button('Agent').click())
+      expect(rightPanel()).toBeNull()
+
+      setWindowWidth(1440)
+      expect(width(agentPanel())).toBe('420px')
+      expect(width(rightPanel())).toBe('352px')
+
+      setWindowWidth(1100)
+      expect(rightPanel()).toBeNull()
+      expect(agentPanel()).not.toBeNull()
+    })
+
+    it('shrinks the panel opened earlier first, leaving the stored widths alone', () => {
+      setWindowWidth(1400)
+      useRightPanelStore.getState().setWidth('web', 500)
+      renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
+      act(() => button('Toggle right panel').click())
+      act(() => button('Agent').click())
+      // 844 free: the agent is in front and keeps 420, the right panel opened earlier gives way.
+      expect(width(agentPanel())).toBe('420px')
+      expect(width(rightPanel())).toBe('424px')
+
+      act(() => button('Toggle right panel').click())
+      expect(terminalPanel().isOpen).toBe(false)
+      act(() => button('Toggle right panel').click())
+      // Now the right panel is in front and keeps 500, the agent gives way.
+      expect(width(rightPanel())).toBe('500px')
+      expect(width(agentPanel())).toBe('344px')
+      expect(useAgentPanelStore.getState().width).toBe(420)
+      expect(terminalPanel().width).toBe(500)
+    })
+
+    it('never shrinks the right panel below 352px: the agent gives way to its own minimum, then the right panel shrinks no further', () => {
+      setWindowWidth(1280)
+      renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
+      act(() => button('Toggle right panel').click())
+      act(() => button('Agent').click())
+      // 724 free: the right panel sits at its 352px minimum, the agent in front takes the rest.
+      expect(width(rightPanel())).toBe('352px')
+      expect(width(agentPanel())).toBe('372px')
+
+      act(() => button('Toggle right panel').click())
+      act(() => button('Toggle right panel').click())
+      expect(width(rightPanel())).toBe('352px')
+      expect(width(agentPanel())).toBe('372px')
+      expect(useAgentPanelStore.getState().width).toBe(420)
+      expect(terminalPanel().width).toBeUndefined()
+    })
+
+    it('leaves the agent its whole width on pages without a right panel', () => {
+      setWindowWidth(1100)
+      useRightPanelStore.getState().toggle('web')
+      renderShell('web', '/settings', WITH_RIGHT_PANEL)
+      act(() => button('Agent').click())
+
+      expect(width(agentPanel())).toBe('420px')
+      expect(rightPanel()).toBeNull()
+    })
+
+    it('resizes the agent with its handle, never past what leaves the browser 480px', () => {
+      setWindowWidth(1000)
+      renderShell('web', '/projects/web')
+      act(() => button('Agent').click())
+      const handle = container.querySelector<HTMLElement>('[aria-label="Resize agent panel"]')
+      if (!handle) throw new Error('missing agent handle')
+      expect(handle.getAttribute('aria-valuenow')).toBe('420')
+
+      const key = (name: string): void => {
+        act(() => {
+          handle.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
+        })
+      }
+      key('ArrowLeft')
+      expect(useAgentPanelStore.getState().width).toBe(396)
+      key('ArrowRight')
+      key('ArrowRight')
+      // 1000 − 76 − 480 leaves 444.
+      expect(useAgentPanelStore.getState().width).toBe(444)
+      expect(width(agentPanel())).toBe('444px')
+    })
+
+    describe('the agent handle while the agent is shrunk for space', () => {
+      function agentHandle(): HTMLElement {
+        const found = container.querySelector<HTMLElement>('[aria-label="Resize agent panel"]')
+        if (!found) throw new Error('missing agent handle')
+        return found
+      }
+
+      function pointer(target: HTMLElement, type: string, clientX: number): void {
+        const event = new MouseEvent(type, { bubbles: true, clientX, button: 0 })
+        Object.defineProperty(event, 'pointerId', { value: 1 })
+        act(() => target.dispatchEvent(event))
+      }
+
+      function key(name: string): void {
+        act(() => {
+          agentHandle().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
+        })
+      }
+
+      /** 1280 − 76 − 352 − 480 leaves the agent 372 of its stored 420, the right panel in front. */
+      function openShrunkAgent(): void {
+        setWindowWidth(1280)
+        renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
+        act(() => button('Toggle right panel').click())
+        act(() => button('Agent').click())
+        act(() => button('Toggle right panel').click())
+        act(() => button('Toggle right panel').click())
+        expect(width(agentPanel())).toBe('372px')
+        expect(useWorkspaceLayoutStore.getState().front).toBe('right')
+      }
+
+      it('keeps the stored width and the front on a click with no movement', () => {
+        openShrunkAgent()
+        const handle = agentHandle()
+        Object.assign(handle, {
+          setPointerCapture: vi.fn(),
+          hasPointerCapture: () => true,
+          releasePointerCapture: vi.fn()
+        })
+        pointer(handle, 'pointerdown', 372)
+        pointer(handle, 'pointerup', 372)
+
+        expect(useAgentPanelStore.getState().width).toBe(420)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('right')
+        expect(width(agentPanel())).toBe('372px')
+        setWindowWidth(1440)
+        expect(width(agentPanel())).toBe('420px')
+      })
+
+      it('keeps the stored width when ArrowRight cannot widen it, and saves what ArrowLeft narrows', () => {
+        openShrunkAgent()
+        key('ArrowRight')
+        expect(useAgentPanelStore.getState().width).toBe(420)
+
+        key('ArrowLeft')
+        expect(useAgentPanelStore.getState().width).toBe(348)
+        expect(width(agentPanel())).toBe('348px')
+      })
+
+      it('reports the widest it can reach on this window as its maximum', () => {
+        setWindowWidth(1000)
+        renderShell('web', '/projects/web')
+        act(() => button('Agent').click())
+        expect(agentHandle().getAttribute('aria-valuemax')).toBe('444')
+        setWindowWidth(1440)
+        // 1440 − 76 − 480 leaves 884, under the agent's own 900 maximum.
+        expect(agentHandle().getAttribute('aria-valuemax')).toBe('884')
+      })
+    })
+  })
+
   it("never shows another workspace's agent panel", () => {
     useAgentPanelStore.getState().toggle('docs')
     renderShell('web', '/projects/web')
@@ -277,7 +495,8 @@ describe('WorkspaceShell', () => {
   it("toggles the workspace's terminals in its right panel from the rail on its browser", () => {
     const ensureTerminal = vi.fn()
     useTerminalStore.setState({ ensureTerminal })
-    renderShell('web', '/projects/web')
+    // Pressed means shown, so the browser page renders its right panel, as in the app.
+    renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
 
     act(() => button('Terminal').click())
 

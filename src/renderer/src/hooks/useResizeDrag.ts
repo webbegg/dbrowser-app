@@ -39,7 +39,11 @@ export function useResizeDrag<T extends HTMLElement>(
       const active = drag.current
       if (!active) return
       if (active.frame !== null) cancelAnimationFrame(active.frame)
-      if (commit) flush()
+      // A press that never moved (a click, or a blur before any movement) resizes nothing.
+      if (commit) {
+        active.moved ||= Math.abs(active.pendingX - active.startX) > 2
+        if (active.moved) flush()
+      }
       // Release can synchronously dispatch lostpointercapture.
       drag.current = null
       try {
@@ -116,7 +120,9 @@ export function useResizeDrag<T extends HTMLElement>(
       event.preventDefault()
       active.pendingX = event.clientX
       active.moved ||= Math.abs(event.clientX - active.startX) > 2
-      if (active.frame !== null) return
+      // A press that has not moved past the threshold is still a click: no frame
+      // may resize (and save) until it becomes a drag.
+      if (!active.moved || active.frame !== null) return
       active.frame = requestAnimationFrame(() => {
         active.frame = null
         flush()

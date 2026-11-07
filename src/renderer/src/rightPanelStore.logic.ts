@@ -5,8 +5,8 @@
  * stacks fixed regions (a header, the file tabs, then a bottom panel with
  * its own tabs), so a project remembers whether the panel is open, which
  * file tab and which bottom tab it shows, the bottom panel's height,
- * whether it is collapsed to its tab row, and whether Changes shows a flat
- * list or a folder tree.
+ * whether it is collapsed to its tab row, whether Changes shows a flat
+ * list or a folder tree, and how wide the panel is.
  *
  * Tabs are listed in tab order.
  */
@@ -30,6 +30,14 @@ export const MIN_BOTTOM_PANEL_HEIGHT = 120
 /** What the split always leaves to the file area above it. */
 export const MIN_FILE_AREA_HEIGHT = 160
 
+/** The panel's width, in pixels, until the user drags its left edge. */
+export const DEFAULT_RIGHT_PANEL_WIDTH = 352
+// The panel only widens: its tab rows ("All files, Changes N, Checks, Review"
+// and the view toggles) need about its default width, so it never shrinks below
+// it; a window too narrow for it hides it instead (`workspaceLayout.logic.ts`).
+export const MIN_RIGHT_PANEL_WIDTH = DEFAULT_RIGHT_PANEL_WIDTH
+export const MAX_RIGHT_PANEL_WIDTH = 640
+
 export interface ProjectRightPanel {
   readonly isOpen: boolean
   /** Kept while the panel is hidden so reopening restores it. */
@@ -41,6 +49,8 @@ export interface ProjectRightPanel {
   readonly bottomCollapsed: boolean
   /** The list/tree toggle on the file tab row. */
   readonly changesView: RightPanelChangesView
+  /** The width the user dragged the panel to; absent until then (see `rightPanelWidth`). */
+  readonly width?: number
 }
 
 export type RightPanelByProject = Readonly<Record<string, ProjectRightPanel>>
@@ -88,7 +98,8 @@ function sameLayout(a: ProjectRightPanel, b: ProjectRightPanel): boolean {
     a.bottomTab === b.bottomTab &&
     a.bottomHeight === b.bottomHeight &&
     a.bottomCollapsed === b.bottomCollapsed &&
-    a.changesView === b.changesView
+    a.changesView === b.changesView &&
+    a.width === b.width
   )
 }
 
@@ -197,6 +208,26 @@ export function clampBottomPanelHeight(height: number, panelHeight: number): num
   return Math.min(Math.max(safe, MIN_BOTTOM_PANEL_HEIGHT), max)
 }
 
+export function clampRightPanelWidth(width: number): number {
+  const safe = Number.isFinite(width) ? Math.round(width) : DEFAULT_RIGHT_PANEL_WIDTH
+  return Math.min(Math.max(safe, MIN_RIGHT_PANEL_WIDTH), MAX_RIGHT_PANEL_WIDTH)
+}
+
+/** The width the project's panel is stored at: what it saved, else the default. */
+export function rightPanelWidth(layout: ProjectRightPanel): number {
+  return layout.width === undefined ? DEFAULT_RIGHT_PANEL_WIDTH : clampRightPanelWidth(layout.width)
+}
+
+/** Saves the project's panel width, clamped to the panel's bounds. */
+export function setRightPanelWidth(
+  byProjectId: RightPanelByProject,
+  projectId: string,
+  width: number
+): RightPanelByProject {
+  if (!isHeight(width)) return byProjectId
+  return updateProject(byProjectId, projectId, { width: clampRightPanelWidth(width) })
+}
+
 export function forgetRightPanelProject(
   byProjectId: RightPanelByProject,
   projectId: string
@@ -233,7 +264,9 @@ export function decodePersistedRightPanel(value: unknown): RightPanelByProject {
         : DEFAULT_BOTTOM_PANEL_HEIGHT,
       bottomCollapsed: entry.bottomCollapsed === true,
       // Layouts saved before the toggle existed have no view, and read as the list.
-      changesView: isRightPanelChangesView(entry.changesView) ? entry.changesView : 'list'
+      changesView: isRightPanelChangesView(entry.changesView) ? entry.changesView : 'list',
+      // Layouts saved before the panel was resizable have no width, and render the default.
+      ...(isHeight(entry.width) ? { width: clampRightPanelWidth(entry.width) } : {})
     }
   }
   return decoded

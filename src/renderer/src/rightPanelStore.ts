@@ -5,9 +5,13 @@
  * Upstream keeps an ordered set of surfaces per chat thread. dbrowser keys
  * the panel by project and stacks fixed regions, so each project remembers
  * whether its panel is open, its file tab, its bottom tab, the bottom
- * panel's height, whether it is collapsed and whether Changes shows a list
- * or a tree; the pure transitions live in
+ * panel's height, whether it is collapsed, whether Changes shows a list
+ * or a tree and how wide the panel is; the pure transitions live in
  * `rightPanelStore.logic.ts`. Pages that are not a project have no panel.
+ *
+ * Every way of opening the panel brings it to the front of the window's
+ * panels (`workspaceLayoutStore`), and toggling a panel that is open but
+ * hidden for lack of room brings it forward instead of closing it.
  *
  * Kept in localStorage. v3 replaced the single active tab of v2 (and the
  * global v1 panel before it) with the layout; older payloads are discarded,
@@ -22,12 +26,16 @@ import {
   closeRightPanel,
   decodePersistedRightPanel,
   forgetRightPanelProject,
+  MAX_RIGHT_PANEL_WIDTH,
+  MIN_RIGHT_PANEL_WIDTH,
   openRightPanelBottomTab,
   projectRightPanel,
+  rightPanelWidth,
   selectRightPanelBottomTab,
   selectRightPanelFileTab,
   setRightPanelBottomHeight,
   setRightPanelChangesView,
+  setRightPanelWidth,
   toggleRightPanel,
   toggleRightPanelBottomCollapsed,
   type ProjectRightPanel,
@@ -36,6 +44,11 @@ import {
   type RightPanelChangesView,
   type RightPanelFileTab
 } from './rightPanelStore.logic'
+import {
+  isPanelHiddenForSpace,
+  registerWorkspacePanel,
+  useWorkspaceLayoutStore
+} from './workspaceLayoutStore'
 
 export {
   RIGHT_PANEL_BOTTOM_TABS,
@@ -70,6 +83,8 @@ interface RightPanelStoreState extends RightPanelState {
   toggleBottomCollapsed: (projectId: string) => void
   /** The list/tree toggle: how the project's Changes tab lays out its files. */
   setChangesView: (projectId: string, view: RightPanelChangesView) => void
+  /** Saves the width the user dragged the project's panel to (clamped). */
+  setWidth: (projectId: string, width: number) => void
   /** Drops a removed project's panel. */
   forgetProject: (projectId: string) => void
 }
@@ -90,10 +105,21 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       }
       return {
         byProjectId: {},
-        toggle: (projectId) => update(toggleRightPanel(get().byProjectId, projectId)),
+        toggle: (projectId) => {
+          const opening = !projectRightPanel(get().byProjectId, projectId).isOpen
+          // Open but hidden for room: bring it forward, do not close it.
+          if (!opening && isPanelHiddenForSpace('right', projectId)) {
+            useWorkspaceLayoutStore.getState().bringToFront('right')
+            return
+          }
+          if (opening) useWorkspaceLayoutStore.getState().bringToFront('right')
+          update(toggleRightPanel(get().byProjectId, projectId))
+        },
         close: (projectId) => update(closeRightPanel(get().byProjectId, projectId)),
-        openBottomTab: (projectId, tab) =>
-          update(openRightPanelBottomTab(get().byProjectId, projectId, tab)),
+        openBottomTab: (projectId, tab) => {
+          useWorkspaceLayoutStore.getState().bringToFront('right')
+          update(openRightPanelBottomTab(get().byProjectId, projectId, tab))
+        },
         selectFileTab: (projectId, tab) =>
           update(selectRightPanelFileTab(get().byProjectId, projectId, tab)),
         selectBottomTab: (projectId, tab) =>
@@ -104,6 +130,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           update(toggleRightPanelBottomCollapsed(get().byProjectId, projectId)),
         setChangesView: (projectId, view) =>
           update(setRightPanelChangesView(get().byProjectId, projectId, view)),
+        setWidth: (projectId, width) =>
+          update(setRightPanelWidth(get().byProjectId, projectId, width)),
         forgetProject: (projectId) => update(forgetRightPanelProject(get().byProjectId, projectId))
       }
     },
@@ -125,6 +153,17 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
 watchRemovedProjects(useProjectsStore, (projectId) =>
   useRightPanelStore.getState().forgetProject(projectId)
 )
+
+// The panel takes room only on the page that mounts it.
+registerWorkspacePanel('right', (projectId) => {
+  const layout = projectRightPanel(useRightPanelStore.getState().byProjectId, projectId)
+  return {
+    open: layout.isOpen && useWorkspaceLayoutStore.getState().rightProjectId === projectId,
+    width: rightPanelWidth(layout),
+    minWidth: MIN_RIGHT_PANEL_WIDTH,
+    maxWidth: MAX_RIGHT_PANEL_WIDTH
+  }
+})
 
 export function selectProjectRightPanel(
   state: RightPanelState,

@@ -2,23 +2,29 @@ import { describe, expect, it } from 'vitest'
 
 import {
   clampBottomPanelHeight,
+  clampRightPanelWidth,
   CLOSED_RIGHT_PANEL,
   closeRightPanel,
   decodePersistedRightPanel,
   DEFAULT_BOTTOM_PANEL_HEIGHT,
+  DEFAULT_RIGHT_PANEL_WIDTH,
   forgetRightPanelProject,
   isRightPanelBottomTabShown,
+  MAX_RIGHT_PANEL_WIDTH,
   MIN_BOTTOM_PANEL_HEIGHT,
   MIN_FILE_AREA_HEIGHT,
+  MIN_RIGHT_PANEL_WIDTH,
   openRightPanelBottomTab,
   projectRightPanel,
   RIGHT_PANEL_BOTTOM_TABS,
   RIGHT_PANEL_FILE_TABS,
   rightPanelProjectId,
+  rightPanelWidth,
   selectRightPanelBottomTab,
   selectRightPanelFileTab,
   setRightPanelBottomHeight,
   setRightPanelChangesView,
+  setRightPanelWidth,
   toggleRightPanel,
   toggleRightPanelBottomCollapsed,
   type ProjectRightPanel,
@@ -193,7 +199,72 @@ describe('forgetRightPanelProject', () => {
   })
 })
 
+describe('right panel width', () => {
+  it('is 352px by default, which is also its minimum, up to 640px', () => {
+    expect([DEFAULT_RIGHT_PANEL_WIDTH, MIN_RIGHT_PANEL_WIDTH, MAX_RIGHT_PANEL_WIDTH]).toEqual([
+      352, 352, 640
+    ])
+    expect(rightPanelWidth(CLOSED_RIGHT_PANEL)).toBe(352)
+    expect(rightPanelWidth(projectRightPanel(NONE, 'project-1'))).toBe(352)
+  })
+
+  it('clamps to the bounds, rounds, and reads a broken width as the default', () => {
+    expect(clampRightPanelWidth(500)).toBe(500)
+    expect(clampRightPanelWidth(10)).toBe(352)
+    expect(clampRightPanelWidth(351)).toBe(352)
+    expect(clampRightPanelWidth(353)).toBe(353)
+    expect(clampRightPanelWidth(2000)).toBe(640)
+    expect(clampRightPanelWidth(400.6)).toBe(401)
+    expect(clampRightPanelWidth(Number.NaN)).toBe(352)
+    expect(rightPanelWidth(layout({ width: 5000 }))).toBe(640)
+  })
+
+  it('saves the width of one project only, clamped', () => {
+    const wide = setRightPanelWidth(NONE, 'project-1', 500)
+    expect(wide['project-1']).toMatchObject({ isOpen: false, width: 500 })
+    expect(projectRightPanel(wide, 'project-2')).toBe(CLOSED_RIGHT_PANEL)
+    expect(setRightPanelWidth(wide, 'project-1', 9999)['project-1']?.width).toBe(640)
+    expect(setRightPanelWidth(wide, 'project-1', 1)['project-1']?.width).toBe(352)
+  })
+
+  it('keeps the layout when the width changes, and returns the same map for the same width', () => {
+    const open = toggleRightPanel(NONE, 'project-1')
+    const wide = setRightPanelWidth(open, 'project-1', 450)
+    expect(wide['project-1']).toEqual({ ...open['project-1'], width: 450 })
+    expect(setRightPanelWidth(wide, 'project-1', 450)).toBe(wide)
+    expect(setRightPanelWidth(wide, 'project-1', Number.NaN)).toBe(wide)
+  })
+
+  it('survives toggling and bottom-tab changes', () => {
+    let state = setRightPanelWidth(NONE, 'project-1', 450)
+    state = toggleRightPanel(state, 'project-1')
+    state = openRightPanelBottomTab(state, 'project-1', 'network')
+    expect(state['project-1']?.width).toBe(450)
+  })
+})
+
 describe('decodePersistedRightPanel', () => {
+  it('reads a layout without a width as having none, so it renders the default', () => {
+    const decoded = decodePersistedRightPanel({
+      byProjectId: { 'project-1': { ...layout({ isOpen: true }) } }
+    })
+    expect(decoded['project-1']).not.toHaveProperty('width')
+    expect(rightPanelWidth(decoded['project-1'] ?? CLOSED_RIGHT_PANEL)).toBe(352)
+  })
+
+  it('keeps a saved width, clamped, and drops one that is not a number', () => {
+    const decode = (width: unknown): number | undefined =>
+      decodePersistedRightPanel({ byProjectId: { 'project-1': { isOpen: true, width } } })[
+        'project-1'
+      ]?.width
+    expect(decode(480)).toBe(480)
+    expect(decode(100)).toBe(352)
+    expect(decode(9000)).toBe(640)
+    expect(decode('wide')).toBeUndefined()
+    expect(decode(-5)).toBeUndefined()
+    expect(decode(null)).toBeUndefined()
+  })
+
   it('keeps well-formed project layouts', () => {
     const stored = layout({
       isOpen: true,
@@ -219,7 +290,7 @@ describe('decodePersistedRightPanel', () => {
             bottomHeight: 'tall',
             bottomCollapsed: 1,
             changesView: 'grid',
-            width: 300
+            sidebar: 300
           }
         },
         extra: true

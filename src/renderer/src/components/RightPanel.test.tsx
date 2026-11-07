@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '@shared/contracts'
 import type { DevServerPlan } from '@shared/contracts/devServer'
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
+import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { useDevServerStore } from '@renderer/devServerStore'
 import {
   EMPTY_DEV_SERVER,
@@ -20,6 +21,7 @@ import {
   type ProjectRightPanel
 } from '@renderer/rightPanelStore'
 import { useTerminalStore, type TerminalTab } from '@renderer/terminalStore'
+import { useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
 import { RightPanel, RightPanelToggle } from './RightPanel'
 
 const routerMocks = vi.hoisted(() => ({
@@ -59,10 +61,21 @@ const INFO = { terminalId: 'dev-1', plan: PLAN } as DevServerInfo
 
 let root: Root
 let container: HTMLDivElement
+const initialAgentPanelState = useAgentPanelStore.getState()
+
+function setWindowWidth(width: number): void {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width })
+  act(() => {
+    window.dispatchEvent(new Event('resize'))
+  })
+}
 
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   window.localStorage.clear()
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+  useAgentPanelStore.setState(initialAgentPanelState, true)
+  useWorkspaceLayoutStore.setState({ front: null, rightProjectId: null })
   routerMocks.params = { projectId: 'project-1' }
   useProjectsStore.setState({
     projects: [
@@ -215,9 +228,12 @@ describe('RightPanel', () => {
     expect(region('file-tabs')?.querySelector('[aria-label="File view"]')).not.toBeNull()
   })
 
-  it('is about 350px wide, never more than 40% of the window', () => {
+  it('is 352px wide by default, and the width its project saved after that', () => {
     openPanel()
-    expect(panel()?.className).toContain('w-[min(22rem,40vw)]')
+    expect(panel()?.style.width).toBe('352px')
+
+    act(() => useRightPanelStore.getState().setWidth('project-1', 500))
+    expect(panel()?.style.width).toBe('500px')
   })
 
   it('switches file tabs and remembers the choice', () => {
@@ -451,7 +467,7 @@ describe('RightPanel', () => {
     expect(button('Collapse bottom panel').getAttribute('aria-expanded')).toBe('true')
     act(() => button('Collapse bottom panel').click())
     expect(layout().bottomCollapsed).toBe(true)
-    expect(container.querySelector('[role="separator"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Resize bottom panel"]')).toBeNull()
     expect(container.querySelector('[data-right-panel-bottom-content]')).toBeNull()
     expect(tabs('Bottom panel')).toHaveLength(4)
 
@@ -491,9 +507,305 @@ describe('RightPanel', () => {
 
   it('resizes the bottom panel with the arrow keys', () => {
     openPanel()
-    const split = container.querySelector<HTMLElement>('[role="separator"]')
+    const split = container.querySelector<HTMLElement>('[aria-label="Resize bottom panel"]')
     act(() => split?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })))
     expect(layout().bottomHeight).toBeGreaterThan(280)
+  })
+
+  describe('width', () => {
+    function handle(): HTMLElement {
+      const found = container.querySelector<HTMLElement>('[aria-label="Resize right panel"]')
+      if (!found) throw new Error('missing right panel handle')
+      return found
+    }
+
+    function pointer(target: HTMLElement, type: string, clientX: number): void {
+      const event = new MouseEvent(type, { bubbles: true, clientX, button: 0 })
+      Object.defineProperty(event, 'pointerId', { value: 1 })
+      act(() => target.dispatchEvent(event))
+    }
+
+    function key(target: HTMLElement, name: string): void {
+      act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })))
+    }
+
+    it('has a vertical separator on its left edge that reports the width', () => {
+      openPanel()
+      const separator = handle()
+      expect(separator.getAttribute('role')).toBe('separator')
+      expect(separator.getAttribute('aria-orientation')).toBe('vertical')
+      expect(separator.getAttribute('aria-valuenow')).toBe('352')
+      expect(separator.getAttribute('aria-valuemin')).toBe('352')
+      expect(separator.getAttribute('aria-valuemax')).toBe('640')
+      expect(separator.tabIndex).toBe(0)
+      expect(panel()?.contains(separator)).toBe(true)
+    })
+
+    it('widens when dragged left and saves the width for the project', () => {
+      openPanel()
+      const separator = handle()
+      Object.assign(separator, {
+        setPointerCapture: vi.fn(),
+        hasPointerCapture: () => true,
+        releasePointerCapture: vi.fn()
+      })
+
+      pointer(separator, 'pointerdown', 1000)
+      pointer(separator, 'pointermove', 900)
+      pointer(separator, 'pointerup', 900)
+
+      expect(layout().width).toBe(452)
+      expect(layout('project-2').width).toBeUndefined()
+      expect(panel()?.style.width).toBe('452px')
+      expect(handle().getAttribute('aria-valuenow')).toBe('452')
+    })
+
+    it('stops at the bounds when dragged', () => {
+      openPanel()
+      const separator = handle()
+      Object.assign(separator, {
+        setPointerCapture: vi.fn(),
+        hasPointerCapture: () => true,
+        releasePointerCapture: vi.fn()
+      })
+      pointer(separator, 'pointerdown', 1000)
+      pointer(separator, 'pointerup', 100)
+      expect(layout().width).toBe(640)
+
+      pointer(separator, 'pointerdown', 100)
+      pointer(separator, 'pointerup', 1400)
+      expect(layout().width).toBe(352)
+    })
+
+    it('resizes with the arrow keys: left widens, right narrows, within the bounds', () => {
+      openPanel()
+      key(handle(), 'ArrowLeft')
+      expect(layout().width).toBe(376)
+      key(handle(), 'ArrowLeft')
+      key(handle(), 'ArrowRight')
+      expect(layout().width).toBe(376)
+      // It only widens: narrowing stops at the default, which is the minimum.
+      key(handle(), 'ArrowRight')
+      expect(layout().width).toBe(352)
+      for (let press = 0; press < 20; press += 1) key(handle(), 'ArrowRight')
+      expect(layout().width).toBe(352)
+      for (let press = 0; press < 40; press += 1) key(handle(), 'ArrowLeft')
+      expect(layout().width).toBe(640)
+      key(handle(), 'ArrowUp')
+      expect(layout().width).toBe(640)
+    })
+
+    it('cannot grow past the room the browser leaves it', () => {
+      setWindowWidth(1000)
+      openPanel()
+      // 1000 − 76 (rail) − 480 (browser) leaves 444.
+      for (let press = 0; press < 20; press += 1) key(handle(), 'ArrowLeft')
+      expect(layout().width).toBeLessThanOrEqual(444)
+      expect(panel()?.style.width).toBe(`${layout().width}px`)
+      expect(Number.parseInt(panel()?.style.width ?? '0', 10)).toBe(444)
+    })
+
+    it('keeps the width of each project apart', () => {
+      openPanel()
+      key(handle(), 'ArrowLeft')
+      useRightPanelStore.getState().toggle('project-2')
+      routerMocks.params = { projectId: 'project-2' }
+      act(() => useActiveWorkspaceStore.setState({ activeProjectId: 'project-2' }))
+      act(() => root.render(<RightPanel key="project-2" />))
+      expect(panel()?.style.width).toBe('352px')
+      expect(layout('project-1').width).toBe(376)
+    })
+
+    describe('while shrunk for space', () => {
+      function grab(): HTMLElement {
+        const separator = handle()
+        Object.assign(separator, {
+          setPointerCapture: vi.fn(),
+          hasPointerCapture: () => true,
+          releasePointerCapture: vi.fn()
+        })
+        return separator
+      }
+
+      /** Stored 500 in a 1000px window: 1000 − 76 − 480 leaves 444, which is what shows. */
+      function openShrunk(): void {
+        useRightPanelStore.getState().setWidth('project-1', 500)
+        setWindowWidth(1000)
+        openPanel()
+        expect(panel()?.style.width).toBe('444px')
+      }
+
+      it('reports the widest it can reach on this window as its maximum', () => {
+        openShrunk()
+        expect(handle().getAttribute('aria-valuemax')).toBe('444')
+        setWindowWidth(1440)
+        expect(handle().getAttribute('aria-valuemax')).toBe('640')
+      })
+
+      it('keeps the stored width on a click with no movement', () => {
+        openShrunk()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointerup', 1000)
+        expect(layout().width).toBe(500)
+        setWindowWidth(1440)
+        expect(panel()?.style.width).toBe('500px')
+      })
+
+      it('keeps the stored width and the front on a click that jitters 1px while a frame runs', async () => {
+        openShrunk()
+        act(() => useWorkspaceLayoutStore.getState().bringToFront('agent'))
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointermove', 1001)
+        await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))))
+        pointer(separator, 'pointerup', 1001)
+        expect(layout().width).toBe(500)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+      })
+
+      it('saves nothing on a click when no width was stored', () => {
+        setWindowWidth(1000)
+        openPanel()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointerup', 1000)
+        expect(layout()).not.toHaveProperty('width')
+      })
+
+      it('keeps the stored width when the window loses focus mid-click', () => {
+        openShrunk()
+        act(() => useWorkspaceLayoutStore.getState().bringToFront('agent'))
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        act(() => {
+          window.dispatchEvent(new Event('blur'))
+        })
+        expect(layout().width).toBe(500)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+      })
+
+      it('leaves the panel in front of it alone on a click', () => {
+        useRightPanelStore.getState().setWidth('project-1', 500)
+        openPanel()
+        act(() => useAgentPanelStore.getState().show('project-1'))
+        // 1440 − 76 − 420 − 480 leaves 464 for the right panel opened earlier.
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+        expect(panel()?.style.width).toBe('464px')
+
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointerup', 1000)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+        expect(panel()?.style.width).toBe('464px')
+        expect(layout().width).toBe(500)
+      })
+
+      it('keeps the stored width when ArrowLeft cannot widen it any further', () => {
+        openShrunk()
+        key(handle(), 'ArrowLeft')
+        expect(layout().width).toBe(500)
+        expect(panel()?.style.width).toBe('444px')
+      })
+
+      it('saves the narrowed width on ArrowRight', () => {
+        openShrunk()
+        key(handle(), 'ArrowRight')
+        expect(layout().width).toBe(420)
+        expect(panel()?.style.width).toBe('420px')
+      })
+
+      it('saves the width of a drag that narrows it', () => {
+        openShrunk()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointermove', 1044)
+        pointer(separator, 'pointerup', 1044)
+        expect(layout().width).toBe(400)
+        expect(panel()?.style.width).toBe('400px')
+      })
+
+      it('keeps the stored width through a drag that tries to widen it', () => {
+        openShrunk()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointermove', 900)
+        pointer(separator, 'pointerup', 900)
+        expect(layout().width).toBe(500)
+        expect(panel()?.style.width).toBe('444px')
+      })
+    })
+  })
+
+  describe('on a narrow window', () => {
+    it('stays at its 352px minimum when that leaves the browser short, never below it', () => {
+      setWindowWidth(800)
+      openPanel()
+      expect(panel()?.style.width).toBe('352px')
+      // The stored width is untouched by the fit.
+      expect(layout().width).toBeUndefined()
+    })
+
+    it('shrinks a wide panel to leave the browser 480px, down to 352px, and follows the window as it resizes', () => {
+      useRightPanelStore.getState().setWidth('project-1', 500)
+      setWindowWidth(1100)
+      openPanel()
+      // 1100 − 76 − 480 = 544 is room enough.
+      expect(panel()?.style.width).toBe('500px')
+      setWindowWidth(1000)
+      // 1000 − 76 − 480 = 444.
+      expect(panel()?.style.width).toBe('444px')
+      setWindowWidth(900)
+      // 900 − 76 − 480 = 344 is under the minimum, so it stops at 352.
+      expect(panel()?.style.width).toBe('352px')
+      setWindowWidth(1440)
+      expect(panel()?.style.width).toBe('500px')
+      expect(layout().width).toBe(500)
+    })
+
+    it('is hidden for the agent opened after it, keeping its open state, and returns on its toggle', () => {
+      setWindowWidth(1100)
+      act(() =>
+        root.render(
+          <>
+            <RightPanelToggle projectId="project-1" />
+            <RightPanel />
+          </>
+        )
+      )
+      const toggle = (): HTMLButtonElement => button('Toggle right panel')
+
+      act(() => toggle().click())
+      expect(panel()).not.toBeNull()
+      expect(toggle().getAttribute('aria-pressed')).toBe('true')
+
+      act(() => useAgentPanelStore.getState().show('project-1'))
+      expect(panel()).toBeNull()
+      expect(layout().isOpen).toBe(true)
+      expect(toggle().getAttribute('aria-pressed')).toBe('false')
+
+      // The toggle brings the hidden panel back (and puts the agent away) instead of closing it.
+      act(() => toggle().click())
+      expect(layout().isOpen).toBe(true)
+      expect(panel()).not.toBeNull()
+      expect(toggle().getAttribute('aria-pressed')).toBe('true')
+      expect(useWorkspaceLayoutStore.getState().front).toBe('right')
+
+      act(() => toggle().click())
+      expect(layout().isOpen).toBe(false)
+      expect(panel()).toBeNull()
+    })
+
+    it('comes back by itself when the window grows', () => {
+      setWindowWidth(1100)
+      openPanel()
+      act(() => useAgentPanelStore.getState().show('project-1'))
+      expect(panel()).toBeNull()
+
+      setWindowWidth(1440)
+      expect(panel()).not.toBeNull()
+      expect(panel()?.style.width).toBe('352px')
+    })
   })
 
   it('keeps a layout per project and persists it', () => {

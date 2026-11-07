@@ -84,6 +84,24 @@ describe('rightPanelStore', () => {
     })
   })
 
+  it('remembers the width per project, clamped, in the same v3 payload', () => {
+    const store = useRightPanelStore.getState()
+    store.setWidth('project-1', 500)
+    store.setWidth('project-2', 5000)
+    store.toggle('project-3')
+    const state = useRightPanelStore.getState()
+    expect(selectProjectRightPanel(state, 'project-1').width).toBe(500)
+    expect(selectProjectRightPanel(state, 'project-2').width).toBe(640)
+    expect(selectProjectRightPanel(state, 'project-3').width).toBeUndefined()
+    const stored = JSON.parse(window.localStorage.getItem(RIGHT_PANEL_STORAGE_KEY) ?? 'null')
+    expect(stored.version).toBe(3)
+    expect(stored.state.byProjectId['project-1']).toEqual({
+      ...DEFAULT_LAYOUT,
+      width: 500
+    })
+    expect(stored.state.byProjectId['project-3']).not.toHaveProperty('width')
+  })
+
   it("drops a removed project's panel", () => {
     useProjectsStore.setState({ projects: [project('project-1'), project('project-2')] })
     useRightPanelStore.getState().toggle('project-1')
@@ -115,6 +133,21 @@ describe('rightPanelStore rehydration', () => {
     )
     const fresh = await loadFreshStore()
     expect(fresh.useRightPanelStore.getState().byProjectId).toEqual({ 'project-1': stored })
+  })
+
+  it('reads a v3 layout saved without a width, and one saved with a width', async () => {
+    const old = { ...DEFAULT_LAYOUT, isOpen: true }
+    window.localStorage.setItem(
+      RIGHT_PANEL_STORAGE_KEY,
+      JSON.stringify({
+        state: { byProjectId: { 'project-1': old, 'project-2': { ...old, width: 480 } } },
+        version: 3
+      })
+    )
+    const fresh = await loadFreshStore()
+    const state = fresh.useRightPanelStore.getState()
+    expect(state.byProjectId['project-1']).toEqual(old)
+    expect(state.byProjectId['project-2']).toEqual({ ...old, width: 480 })
   })
 
   it('reads a layout saved before the list/tree toggle as the list', async () => {
