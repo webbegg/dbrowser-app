@@ -9,7 +9,7 @@
  * edge starts from the width shown and saves the new stored width.
  */
 import { BotIcon, RotateCcwIcon, XIcon } from 'lucide-react'
-import { useMemo, type KeyboardEvent } from 'react'
+import { useMemo } from 'react'
 
 import {
   clampAgentPanelWidth,
@@ -21,60 +21,9 @@ import { useXtermTheme } from '@renderer/components/terminal/useXtermTheme'
 import { XtermPane, type XtermSessionSource } from '@renderer/components/terminal/XtermPane'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { useResizeDrag } from '@renderer/hooks/useResizeDrag'
+import { usePanelEdgeResize } from '@renderer/hooks/usePanelEdgeResize'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
-import { maxRenderableWidth, useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
-
-const KEYBOARD_RESIZE_STEP = 24
-
-/**
- * Drag (or arrow keys) on the right edge resizes the panel from `width`, the
- * width shown. The stored width is saved as it changes, within the bounds and
- * the room the browser leaves.
- */
-function usePanelResize(
-  projectId: string,
-  width: number
-): {
-  handleProps: Omit<ReturnType<typeof useResizeDrag<HTMLDivElement>>, 'refresh'> & {
-    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
-  }
-} {
-  const setWidth = useAgentPanelStore((state) => state.setWidth)
-
-  /** Saves `next` within the bounds, with the panel in front so the other one gives way. */
-  const apply = (next: number): number => {
-    useWorkspaceLayoutStore.getState().bringToFront('agent')
-    const saved = Math.min(
-      clampAgentPanelWidth(next),
-      Math.max(MIN_AGENT_PANEL_WIDTH, maxRenderableWidth('agent', projectId))
-    )
-    setWidth(saved)
-    return saved
-  }
-
-  const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture } =
-    useResizeDrag<HTMLDivElement>(
-      () => ({ width, edge: 'right', resize: apply, finish: () => undefined }),
-      projectId
-    )
-
-  return {
-    handleProps: {
-      onPointerDown,
-      onPointerMove,
-      onPointerUp,
-      onPointerCancel,
-      onLostPointerCapture,
-      onKeyDown: (event) => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-        event.preventDefault()
-        apply(width + (event.key === 'ArrowRight' ? KEYBOARD_RESIZE_STEP : -KEYBOARD_RESIZE_STEP))
-      }
-    }
-  }
-}
 
 export function AgentPanel({
   projectId,
@@ -89,8 +38,20 @@ export function AgentPanel({
   const hide = useAgentPanelStore((state) => state.hide)
   const restart = useAgentPanelStore((state) => state.restart)
   const xtermTheme = useXtermTheme()
-  const width = fittedWidth ?? clampAgentPanelWidth(savedWidth)
-  const { handleProps } = usePanelResize(projectId, width)
+  const setWidth = useAgentPanelStore((state) => state.setWidth)
+  const storedWidth = clampAgentPanelWidth(savedWidth)
+  const width = fittedWidth ?? storedWidth
+  const { handleProps, reachableMaxWidth } = usePanelEdgeResize<HTMLDivElement>({
+    panel: 'agent',
+    projectId,
+    edge: 'right',
+    width,
+    storedWidth,
+    minWidth: MIN_AGENT_PANEL_WIDTH,
+    maxWidth: MAX_AGENT_PANEL_WIDTH,
+    clamp: clampAgentPanelWidth,
+    save: setWidth
+  })
   const source = useMemo<XtermSessionSource>(
     () => ({
       attach: (size, view) => useAgentPanelStore.getState().attach({ projectId, ...size }, view),
@@ -167,7 +128,7 @@ export function AgentPanel({
         aria-label="Resize agent panel"
         aria-valuenow={width}
         aria-valuemin={MIN_AGENT_PANEL_WIDTH}
-        aria-valuemax={MAX_AGENT_PANEL_WIDTH}
+        aria-valuemax={reachableMaxWidth}
         tabIndex={0}
         className="absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize outline-none focus-visible:bg-ring/40"
         {...handleProps}

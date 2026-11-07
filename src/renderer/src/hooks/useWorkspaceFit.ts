@@ -28,21 +28,21 @@ export function useWorkspaceFit(rightProjectId: string | null): WorkspaceFit {
   const agentOpen = useAgentPanelStore(
     (state) => activeProjectId !== null && state.openFor === activeProjectId
   )
-  const agentWidth = useAgentPanelStore((state) => state.width)
+  const storedAgentWidth = useAgentPanelStore((state) => state.width)
   const rightLayout = useRightPanelStore((state) =>
     rightProjectId === null ? null : selectProjectRightPanel(state, rightProjectId)
   )
   const rightOpen = rightLayout?.isOpen === true
-  const rightWidth = rightLayout ? rightPanelWidth(rightLayout) : DEFAULT_RIGHT_PANEL_WIDTH
+  const storedRightWidth = rightLayout ? rightPanelWidth(rightLayout) : DEFAULT_RIGHT_PANEL_WIDTH
 
   return useMemo(
     () =>
       fitWorkspacePanels({
         windowWidth,
         front,
-        agent: { open: agentOpen, width: agentWidth, minWidth: MIN_AGENT_PANEL_WIDTH },
-        right: { open: rightOpen, width: rightWidth, minWidth: MIN_RIGHT_PANEL_WIDTH }
+        agent: { open: agentOpen, width: storedAgentWidth, minWidth: MIN_AGENT_PANEL_WIDTH },
+        right: { open: rightOpen, width: storedRightWidth, minWidth: MIN_RIGHT_PANEL_WIDTH }
       }),
-    [windowWidth, front, agentOpen, agentWidth, rightOpen, rightWidth]
+    [windowWidth, front, agentOpen, storedAgentWidth, rightOpen, storedRightWidth]
   )
 }

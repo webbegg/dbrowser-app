@@ -397,6 +397,76 @@ describe('WorkspaceShell', () => {
       expect(useAgentPanelStore.getState().width).toBe(444)
       expect(width(agentPanel())).toBe('444px')
     })
+
+    describe('the agent handle while the agent is shrunk for space', () => {
+      function agentHandle(): HTMLElement {
+        const found = container.querySelector<HTMLElement>('[aria-label="Resize agent panel"]')
+        if (!found) throw new Error('missing agent handle')
+        return found
+      }
+
+      function pointer(target: HTMLElement, type: string, clientX: number): void {
+        const event = new MouseEvent(type, { bubbles: true, clientX, button: 0 })
+        Object.defineProperty(event, 'pointerId', { value: 1 })
+        act(() => target.dispatchEvent(event))
+      }
+
+      function key(name: string): void {
+        act(() => {
+          agentHandle().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
+        })
+      }
+
+      /** 1280 − 76 − 352 − 480 leaves the agent 372 of its stored 420, the right panel in front. */
+      function openShrunkAgent(): void {
+        setWindowWidth(1280)
+        renderShell('web', '/projects/web', WITH_RIGHT_PANEL)
+        act(() => button('Toggle right panel').click())
+        act(() => button('Agent').click())
+        act(() => button('Toggle right panel').click())
+        act(() => button('Toggle right panel').click())
+        expect(width(agentPanel())).toBe('372px')
+        expect(useWorkspaceLayoutStore.getState().front).toBe('right')
+      }
+
+      it('keeps the stored width and the front on a click with no movement', () => {
+        openShrunkAgent()
+        const handle = agentHandle()
+        Object.assign(handle, {
+          setPointerCapture: vi.fn(),
+          hasPointerCapture: () => true,
+          releasePointerCapture: vi.fn()
+        })
+        pointer(handle, 'pointerdown', 372)
+        pointer(handle, 'pointerup', 372)
+
+        expect(useAgentPanelStore.getState().width).toBe(420)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('right')
+        expect(width(agentPanel())).toBe('372px')
+        setWindowWidth(1440)
+        expect(width(agentPanel())).toBe('420px')
+      })
+
+      it('keeps the stored width when ArrowRight cannot widen it, and saves what ArrowLeft narrows', () => {
+        openShrunkAgent()
+        key('ArrowRight')
+        expect(useAgentPanelStore.getState().width).toBe(420)
+
+        key('ArrowLeft')
+        expect(useAgentPanelStore.getState().width).toBe(348)
+        expect(width(agentPanel())).toBe('348px')
+      })
+
+      it('reports the widest it can reach on this window as its maximum', () => {
+        setWindowWidth(1000)
+        renderShell('web', '/projects/web')
+        act(() => button('Agent').click())
+        expect(agentHandle().getAttribute('aria-valuemax')).toBe('444')
+        setWindowWidth(1440)
+        // 1440 − 76 − 480 leaves 884, under the agent's own 900 maximum.
+        expect(agentHandle().getAttribute('aria-valuemax')).toBe('884')
+      })
+    })
   })
 
   it("never shows another workspace's agent panel", () => {

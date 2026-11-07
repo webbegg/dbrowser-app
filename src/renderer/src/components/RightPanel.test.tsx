@@ -615,6 +615,114 @@ describe('RightPanel', () => {
       expect(panel()?.style.width).toBe('352px')
       expect(layout('project-1').width).toBe(376)
     })
+
+    describe('while shrunk for space', () => {
+      function grab(): HTMLElement {
+        const separator = handle()
+        Object.assign(separator, {
+          setPointerCapture: vi.fn(),
+          hasPointerCapture: () => true,
+          releasePointerCapture: vi.fn()
+        })
+        return separator
+      }
+
+      /** Stored 500 in a 1000px window: 1000 − 76 − 480 leaves 444, which is what shows. */
+      function openShrunk(): void {
+        useRightPanelStore.getState().setWidth('project-1', 500)
+        setWindowWidth(1000)
+        openPanel()
+        expect(panel()?.style.width).toBe('444px')
+      }
+
+      it('reports the widest it can reach on this window as its maximum', () => {
+        openShrunk()
+        expect(handle().getAttribute('aria-valuemax')).toBe('444')
+        setWindowWidth(1440)
+        expect(handle().getAttribute('aria-valuemax')).toBe('640')
+      })
+
+      it('keeps the stored width on a click with no movement', () => {
+        openShrunk()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointerup', 1000)
+        expect(layout().width).toBe(500)
+        setWindowWidth(1440)
+        expect(panel()?.style.width).toBe('500px')
+      })
+
+      it('saves nothing on a click when no width was stored', () => {
+        setWindowWidth(1000)
+        openPanel()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointerup', 1000)
+        expect(layout()).not.toHaveProperty('width')
+      })
+
+      it('keeps the stored width when the window loses focus mid-click', () => {
+        openShrunk()
+        act(() => useWorkspaceLayoutStore.getState().bringToFront('agent'))
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        act(() => {
+          window.dispatchEvent(new Event('blur'))
+        })
+        expect(layout().width).toBe(500)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+      })
+
+      it('leaves the panel in front of it alone on a click', () => {
+        useRightPanelStore.getState().setWidth('project-1', 500)
+        openPanel()
+        act(() => useAgentPanelStore.getState().show('project-1'))
+        // 1440 − 76 − 420 − 480 leaves 464 for the right panel opened earlier.
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+        expect(panel()?.style.width).toBe('464px')
+
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointerup', 1000)
+        expect(useWorkspaceLayoutStore.getState().front).toBe('agent')
+        expect(panel()?.style.width).toBe('464px')
+        expect(layout().width).toBe(500)
+      })
+
+      it('keeps the stored width when ArrowLeft cannot widen it any further', () => {
+        openShrunk()
+        key(handle(), 'ArrowLeft')
+        expect(layout().width).toBe(500)
+        expect(panel()?.style.width).toBe('444px')
+      })
+
+      it('saves the narrowed width on ArrowRight', () => {
+        openShrunk()
+        key(handle(), 'ArrowRight')
+        expect(layout().width).toBe(420)
+        expect(panel()?.style.width).toBe('420px')
+      })
+
+      it('saves the width of a drag that narrows it', () => {
+        openShrunk()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointermove', 1044)
+        pointer(separator, 'pointerup', 1044)
+        expect(layout().width).toBe(400)
+        expect(panel()?.style.width).toBe('400px')
+      })
+
+      it('keeps the stored width through a drag that tries to widen it', () => {
+        openShrunk()
+        const separator = grab()
+        pointer(separator, 'pointerdown', 1000)
+        pointer(separator, 'pointermove', 900)
+        pointer(separator, 'pointerup', 900)
+        expect(layout().width).toBe(500)
+        expect(panel()?.style.width).toBe('444px')
+      })
+    })
   })
 
   describe('on a narrow window', () => {

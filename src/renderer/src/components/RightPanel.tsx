@@ -18,21 +18,22 @@
  * for lack of room is not rendered, and the toggle reads off until it is.
  */
 import { useParams } from '@tanstack/react-router'
-import { useEffect, type KeyboardEvent } from 'react'
+import { useEffect } from 'react'
 
 import { DEFAULT_RESOLVED_KEYBINDINGS, shortcutLabelForCommand } from '@shared/keybindings'
 import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useProjectsStore } from '@renderer/projectsStore'
 import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
-import { useResizeDrag } from '@renderer/hooks/useResizeDrag'
+import { usePanelEdgeResize } from '@renderer/hooks/usePanelEdgeResize'
 import { useWorkspaceFit } from '@renderer/hooks/useWorkspaceFit'
 import {
   clampRightPanelWidth,
   MAX_RIGHT_PANEL_WIDTH,
   MIN_RIGHT_PANEL_WIDTH,
-  rightPanelProjectId
+  rightPanelProjectId,
+  rightPanelWidth
 } from '@renderer/rightPanelStore.logic'
-import { maxRenderableWidth, useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
+import { useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
 import { PanelLayoutControls } from './PanelLayoutControls'
 import { PullRequestHeader } from './rightPanel/PullRequestHeader'
 import { RightPanelBottomPanel } from './rightPanel/RightPanelBottomPanel'
@@ -77,44 +78,31 @@ export function RightPanelToggle({ projectId }: { projectId: string | null }): R
   )
 }
 
-const KEYBOARD_RESIZE_STEP = 24
-
 /**
  * The separator on the panel's left edge: drag (or ArrowLeft / ArrowRight)
- * to widen or narrow the panel. The width is saved as it changes, within the
- * bounds and the room the browser leaves; a drag starts from the width shown.
+ * to widen or narrow the panel from the width shown (see `usePanelEdgeResize`).
  */
 function RightPanelResizeHandle({
   projectId,
-  width
+  width,
+  storedWidth
 }: {
   projectId: string
   width: number
+  storedWidth: number
 }): React.JSX.Element {
   const setWidth = useRightPanelStore((state) => state.setWidth)
-
-  /** Saves `next` within the bounds, with the panel in front so the other one gives way. */
-  const apply = (next: number): number => {
-    useWorkspaceLayoutStore.getState().bringToFront('right')
-    const saved = Math.min(
-      clampRightPanelWidth(next),
-      Math.max(MIN_RIGHT_PANEL_WIDTH, maxRenderableWidth('right', projectId))
-    )
-    setWidth(projectId, saved)
-    return saved
-  }
-
-  const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture } =
-    useResizeDrag<HTMLDivElement>(
-      () => ({ width, edge: 'left', resize: apply, finish: () => undefined }),
-      projectId
-    )
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-    event.preventDefault()
-    apply(width + (event.key === 'ArrowLeft' ? KEYBOARD_RESIZE_STEP : -KEYBOARD_RESIZE_STEP))
-  }
+  const { handleProps, reachableMaxWidth } = usePanelEdgeResize<HTMLDivElement>({
+    panel: 'right',
+    projectId,
+    edge: 'left',
+    width,
+    storedWidth,
+    minWidth: MIN_RIGHT_PANEL_WIDTH,
+    maxWidth: MAX_RIGHT_PANEL_WIDTH,
+    clamp: clampRightPanelWidth,
+    save: (next) => setWidth(projectId, next)
+  })
 
   return (
     <div
@@ -123,15 +111,10 @@ function RightPanelResizeHandle({
       aria-label="Resize right panel"
       aria-valuenow={width}
       aria-valuemin={MIN_RIGHT_PANEL_WIDTH}
-      aria-valuemax={MAX_RIGHT_PANEL_WIDTH}
+      aria-valuemax={reachableMaxWidth}
       tabIndex={0}
       className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize outline-none focus-visible:bg-ring/40"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerCancel}
-      onLostPointerCapture={onLostPointerCapture}
-      onKeyDown={onKeyDown}
+      {...handleProps}
     />
   )
 }
@@ -160,7 +143,11 @@ export function RightPanel(): React.JSX.Element | null {
       style={{ width: rightWidth }}
       data-right-panel=""
     >
-      <RightPanelResizeHandle projectId={projectId} width={rightWidth} />
+      <RightPanelResizeHandle
+        projectId={projectId}
+        width={rightWidth}
+        storedWidth={rightPanelWidth(layout)}
+      />
       <PullRequestHeader projectId={projectId} />
       <RightPanelFileTabs
         projectId={projectId}
