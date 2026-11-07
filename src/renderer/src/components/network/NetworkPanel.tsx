@@ -7,7 +7,10 @@
  * filter by resource type or to failed requests, search the URLs, open a
  * request's headers (credential values arrive masked from main), copy its
  * URL, and clear the view. Clearing only hides what the tab showed so far;
- * main keeps its log.
+ * main keeps its log. Unless "Preserve log" is on, a page load also starts the
+ * view over: only the requests since the newest main-frame request show.
+ * URLs on the previewed page's own origin show as a path; the full URL is the
+ * row's hover title.
  *
  * The log is the project's own (`networkLogStore`); the panel's content is
  * keyed by project, so its view state starts fresh per project.
@@ -33,6 +36,8 @@ import {
   networkStatus,
   networkTypeGroup,
   networkTypeLabel,
+  networkUrlLabel,
+  lastNavigationSeq,
   type NetworkTypeGroup
 } from './network.logic'
 
@@ -85,7 +90,13 @@ function NetworkDetail({ entry }: { entry: PreviewNetworkEntry }): React.JSX.Ele
   )
 }
 
-function NetworkRow({ entry }: { entry: PreviewNetworkEntry }): React.JSX.Element {
+function NetworkRow({
+  entry,
+  pageUrl
+}: {
+  entry: PreviewNetworkEntry
+  pageUrl: string
+}): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const failed = isFailedNetworkEntry(entry)
   const status = networkStatus(entry)
@@ -105,7 +116,7 @@ function NetworkRow({ entry }: { entry: PreviewNetworkEntry }): React.JSX.Elemen
         >
           <span className="shrink-0 font-medium font-mono">{entry.method}</span>
           <span className="min-w-0 flex-1 truncate font-mono" title={entry.url} data-network-url>
-            {entry.url}
+            {networkUrlLabel(entry.url, pageUrl)}
           </span>
           <span
             className={cn(
@@ -140,6 +151,7 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
   const loadPreview = usePreviewStore((state) => state.loadPreview)
   const [typeFilter, setTypeFilter] = useState<NetworkTypeFilter>('all')
   const [failedOnly, setFailedOnly] = useState(false)
+  const [preserveLog, setPreserveLog] = useState(false)
   const [query, setQuery] = useState('')
 
   useEffect(() => {
@@ -159,17 +171,25 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
     if (!hasPreview) void loadPreview(projectId)
   }, [hasPreview, loadPreview, projectId])
 
-  const all = useMemo(() => visibleLog(log, () => true), [log])
+  const navigationSeq = useMemo(
+    () => (preserveLog ? 0 : lastNavigationSeq(entries)),
+    [entries, preserveLog]
+  )
+  const all = useMemo(
+    () => visibleLog(log, (entry) => entry.seq >= navigationSeq),
+    [log, navigationSeq]
+  )
   const shown = useMemo(
     () =>
       visibleLog(
         log,
         (entry) =>
+          entry.seq >= navigationSeq &&
           (typeFilter === 'all' || networkTypeGroup(entry.resourceType) === typeFilter) &&
           (!failedOnly || isFailedNetworkEntry(entry)) &&
           matchesLogQuery(query, [entry.url])
       ),
-    [failedOnly, log, query, typeFilter]
+    [failedOnly, log, navigationSeq, query, typeFilter]
   )
 
   if (!preview?.state.attached) {
@@ -183,6 +203,7 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
   }
 
   const nothingRequested = all.entries.length === 0
+  const pageUrl = preview.state.url
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-network-panel>
@@ -194,19 +215,31 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
         clearDisabled={nothingRequested && all.dropped === 0}
         onClear={() => clear(projectId)}
         filters={
-          <ToggleButton
-            size="xs"
-            variant="ghost"
-            className="px-1.5 text-xs"
-            pressed={failedOnly}
-            onPressedChange={setFailedOnly}
-          >
-            Failed only
-          </ToggleButton>
+          <>
+            <ToggleButton
+              size="xs"
+              variant="ghost"
+              className="px-1.5 text-xs"
+              pressed={failedOnly}
+              onPressedChange={setFailedOnly}
+            >
+              Failed only
+            </ToggleButton>
+            <ToggleButton
+              size="xs"
+              variant="ghost"
+              className="px-1.5 text-xs"
+              pressed={preserveLog}
+              onPressedChange={setPreserveLog}
+            >
+              Preserve log
+            </ToggleButton>
+          </>
         }
       />
-      <div className="shrink-0 overflow-x-auto border-border border-b px-2 py-1">
+      <div className="shrink-0 border-border border-b px-2 py-1">
         <ToggleGroup
+          className="flex-wrap"
           aria-label="Resource types"
           value={[typeFilter]}
           onValueChange={(next: string[]) => {
@@ -225,7 +258,7 @@ export function NetworkPanel({ projectId }: { projectId: string }): React.JSX.El
       <LogList
         items={shown.entries}
         itemKey={(entry) => entry.seq}
-        renderItem={(entry) => <NetworkRow entry={entry} />}
+        renderItem={(entry) => <NetworkRow entry={entry} pageUrl={pageUrl} />}
         dropped={shown.dropped}
         empty={
           nothingRequested ? (
