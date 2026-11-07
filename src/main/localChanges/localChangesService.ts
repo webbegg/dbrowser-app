@@ -165,15 +165,19 @@ export function createLocalChangesService(
   }
 
   /**
-   * The empty tree when `HEAD` is unborn (it names a branch with no commit),
-   * else `null`. A failure to resolve `HEAD` that is not an unborn branch
-   * (for example a broken ref) is left to the default-branch lookup.
+   * The empty tree when `HEAD` is unborn, else `null`. Unborn means `HEAD`
+   * names a branch (`symbolic-ref`) whose ref does not exist yet:
+   * `for-each-ref` lists nothing and succeeds, while a ref pointing at a
+   * missing commit makes it fail. Any other failure to resolve `HEAD` (a
+   * broken ref, a bad detached `HEAD`) is left to the default-branch lookup.
    */
   const unbornBase = async (repo: Repository): Promise<DiffBase | null> => {
     const head = await repo.git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
     if (head.code === 0) return null
     const branch = await repo.git(['symbolic-ref', 'HEAD'])
     if (branch.code !== 0) return null
+    const ref = await repo.git(['for-each-ref', '--format=%(refname)', branch.stdout.trim()])
+    if (ref.code !== 0 || ref.stdout.trim() !== '') return null
     const emptyTree = await repo.git(['hash-object', '-t', 'tree', '/dev/null'])
     if (emptyTree.code !== 0) {
       fail('failed', emptyTree.stderr.trim() || 'Git could not read the empty tree.')

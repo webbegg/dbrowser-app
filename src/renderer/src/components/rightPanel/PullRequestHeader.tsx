@@ -38,7 +38,7 @@ import {
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
-import { createPullRequestPrompt } from './agentPrompts.logic'
+import { createPullRequestBase, createPullRequestPrompt } from './agentPrompts.logic'
 import { MergeButton } from './MergeButton'
 import {
   PULL_REQUEST_HEADER_REFRESH_INTERVAL_MS,
@@ -130,7 +130,8 @@ function BranchName({ branch }: { branch: string | null }): React.JSX.Element {
 /**
  * Asks the agent to open a pull request for `branch`. The prompt names the
  * default branch and the merge-base when the local changes read the same
- * branch; otherwise it leaves the base to the repository's default.
+ * branch (`createPullRequestBase`); otherwise it leaves the base to the
+ * repository's default.
  */
 function CreatePullRequestButton({
   projectId,
@@ -142,7 +143,7 @@ function CreatePullRequestButton({
   const response = useLocalChangesStore(
     (state) => selectProjectLocalChanges(state, projectId).response
   )
-  const base = response?.ok && response.branch === branch ? response : null
+  const base = createPullRequestBase(response, branch)
   return (
     <Button
       size="xs"

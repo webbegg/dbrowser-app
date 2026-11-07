@@ -326,6 +326,17 @@ describe.runIf(hasGit())('local changes service with git', { timeout: REAL_GIT_T
 
       expect(await changes(dir)).toMatchObject({ ok: true, noCommits: true, files: [] })
     })
+
+    it('does not mistake a branch whose ref points at a missing commit for one with no commits', async () => {
+      const dir = await unbornRepo()
+      await write(dir, 'a.txt', 'a\n')
+      await write(dir, '.git/refs/heads/main', '0123456789abcdef0123456789abcdef01234567\n')
+
+      const response = await changes(dir)
+
+      expect(response.ok).toBe(false)
+      expect(response).not.toHaveProperty('noCommits')
+    })
   })
 
   it('reports a folder that is not a git repository', async () => {

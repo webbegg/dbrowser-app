@@ -6,7 +6,7 @@
  * same diff the Changes tab shows. Each prompt is one line: the agent panel
  * submits it with Enter (see `agentPromptInput`).
  */
-import type { LocalChanges } from '@shared/contracts/localChanges'
+import type { LocalChanges, LocalChangesResponse } from '@shared/contracts/localChanges'
 
 /** What the prompts need from the local-changes answer. */
 export type AgentPromptBase = Pick<
@@ -24,6 +24,18 @@ export function reviewPrompt(base: AgentPromptBase): string {
     'Report bugs, risks and suggested fixes, grouped by file with line references.',
     'Do not modify any files.'
   ].join(' ')
+}
+
+/**
+ * The base Create PR names: the local changes when they were read for `branch`
+ * and the repository has a commit to compare with, else `null` (the prompt
+ * then leaves the base to the repository's default).
+ */
+export function createPullRequestBase(
+  response: LocalChangesResponse | null,
+  branch: string
+): AgentPromptBase | null {
+  return response?.ok && response.branch === branch && !response.noCommits ? response : null
 }
 
 /** `base` is `null` while the local changes are unknown; the prompt then names no base. */
