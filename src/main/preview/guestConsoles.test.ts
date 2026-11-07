@@ -84,6 +84,20 @@ describe('createGuestConsoles', () => {
     expect(texts(consoles.read('project-1', {}))).toEqual(['from http', 'from nowhere'])
   })
 
+  it('records a styled message without its %c markers and CSS arguments', () => {
+    const { consoles, guests } = setup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    guest.log(
+      'info',
+      '%cReady color: green; font-weight: bold user=ana',
+      3,
+      'https://example.com/app.js'
+    )
+    expect(texts(consoles.read('project-1', {}))).toEqual(['Ready user=ana'])
+  })
+
   it('maps unknown levels to info', () => {
     const { consoles, guests } = setup()
     const guest = new FakeGuest()

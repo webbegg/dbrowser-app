@@ -15,6 +15,7 @@
  * Messages logged before the renderer registers its guest are not seen.
  * Electron's own messages (its security warnings, whose source is
  * `node:electron/…`) are not part of the page's log and are never recorded.
+ * Styled messages are recorded without their `%c` styling (`consoleText.ts`).
  *
  * With `push`, the app windows follow the log live (the Console tab): new
  * entries at or above `push.level` go out in one batch per project per
@@ -40,6 +41,7 @@ import {
   type ConsoleRead,
   type ConsoleReadOptions
 } from './consoleBuffer'
+import { cleanConsoleStyling } from './consoleText'
 import { createThrottledPush } from './throttledPush'
 
 /** How often a project's new entries may be pushed to the windows, at most. */
@@ -143,7 +145,9 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
       if (isElectronInternalMessage(details)) return
       project.buffer.push({
         level: levelOf(details.level),
-        text: typeof details.message === 'string' ? details.message : String(details.message),
+        text: cleanConsoleStyling(
+          typeof details.message === 'string' ? details.message : String(details.message)
+        ),
         source: typeof details.sourceId === 'string' ? details.sourceId : '',
         line: typeof details.lineNumber === 'number' ? details.lineNumber : 0,
         timestamp: now()
