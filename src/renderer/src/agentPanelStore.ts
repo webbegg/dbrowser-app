@@ -12,6 +12,9 @@
  * - Switching workspace ends the session in main with the workspace's other
  *   shells; showing the panel for another workspace starts over.
  * - Only the width is kept across launches: a relaunch never starts the agent.
+ * - Showing the panel (any way) brings it to the front of the window's panels
+ *   (`workspaceLayoutStore`); toggling a panel that is shown but hidden for
+ *   lack of room brings it forward instead of hiding it.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
@@ -29,6 +32,11 @@ import {
   splitTerminalWrite,
   type TerminalTab
 } from './terminalStore.logic'
+import {
+  isPanelHiddenForSpace,
+  registerWorkspacePanel,
+  useWorkspaceLayoutStore
+} from './workspaceLayoutStore'
 
 export type AgentPanelBridge = Pick<
   DesktopBridge,
@@ -179,12 +187,15 @@ export function createAgentPanelStore(
       width: readSavedWidth(),
 
       toggle: (projectId) => {
-        if (get().openFor === projectId) get().hide()
-        else get().show(projectId)
+        if (get().openFor !== projectId) get().show(projectId)
+        else if (isPanelHiddenForSpace('agent', projectId)) {
+          useWorkspaceLayoutStore.getState().bringToFront('agent')
+        } else get().hide()
       },
 
       show: (projectId) => {
         ensureSubscribed()
+        useWorkspaceLayoutStore.getState().bringToFront('agent')
         const { openFor, session } = get()
         // Another workspace's agent, or one that ended (a workspace switch
         // ends it with the other shells), is replaced by a fresh one.
@@ -295,3 +306,10 @@ function readDesktopBridge(): Partial<AgentPanelBridge> | undefined {
 }
 
 export const useAgentPanelStore = createAgentPanelStore(readDesktopBridge)
+
+registerWorkspacePanel('agent', (projectId) => ({
+  open: useAgentPanelStore.getState().openFor === projectId,
+  width: useAgentPanelStore.getState().width,
+  minWidth: MIN_AGENT_PANEL_WIDTH,
+  maxWidth: MAX_AGENT_PANEL_WIDTH
+}))

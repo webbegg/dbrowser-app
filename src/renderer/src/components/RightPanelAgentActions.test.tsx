@@ -113,6 +113,8 @@ let getLocalChanges: ReturnType<typeof vi.fn<() => Promise<LocalChangesResponse>
 
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  // Wide enough for the agent panel beside the right panel (jsdom's 1024px is not).
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
   window.localStorage.clear()
   opens = []
   writeTerminal = vi.fn()

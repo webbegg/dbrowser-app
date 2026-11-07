@@ -7,6 +7,7 @@
 import { isRightPanelBottomTabShown } from './rightPanelStore.logic'
 import { selectProjectRightPanel, useRightPanelStore } from './rightPanelStore'
 import { useTerminalStore } from './terminalStore'
+import { isPanelHiddenForSpace, useWorkspaceLayoutStore } from './workspaceLayoutStore'
 
 /** Opens a new terminal and shows it on the Terminal tab (the panel's **+**). */
 export function openNewTerminal(projectId: string): void {
@@ -23,10 +24,18 @@ export function showTerminals(projectId: string): void {
   useTerminalStore.getState().ensureTerminal(projectId)
 }
 
-/** The terminal toggle: hides the panel when it shows the Terminal tab, else shows the terminals. */
+/**
+ * The terminal toggle: hides the panel when it shows the Terminal tab, else
+ * shows the terminals. A panel on the Terminal tab that is hidden for lack of
+ * room is brought forward instead.
+ */
 export function toggleTerminals(projectId: string): void {
   const layout = selectProjectRightPanel(useRightPanelStore.getState(), projectId)
   if (isRightPanelBottomTabShown(layout, 'terminal')) {
+    if (isPanelHiddenForSpace('right', projectId)) {
+      useWorkspaceLayoutStore.getState().bringToFront('right')
+      return
+    }
     useRightPanelStore.getState().close(projectId)
     return
   }

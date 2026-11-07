@@ -26,14 +26,20 @@ import { useActiveWorkspaceStore } from '@renderer/activeWorkspaceStore'
 import { useAgentPanelStore } from '@renderer/agentPanelStore'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useActiveWorkspaceBusy } from '@renderer/hooks/useActiveWorkspaceBusy'
+import { useWorkspaceFit } from '@renderer/hooks/useWorkspaceFit'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
 import { useProjectTitle } from '@renderer/projectsStore'
 import { selectProjectRightPanel, useRightPanelStore } from '@renderer/rightPanelStore'
 import { isRightPanelBottomTabShown } from '@renderer/rightPanelStore.logic'
 import { showTerminals, toggleTerminals } from '@renderer/rightPanelTerminals'
+import { WORKSPACE_RAIL_WIDTH } from '@renderer/workspaceLayout.logic'
+import { useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
 
-const WORKSPACE_RAIL_WIDTH = 76
+/** The widths the panels render at: a panel hidden for space reads as not shown. */
+function useShownWorkspaceFit(): ReturnType<typeof useWorkspaceFit> {
+  return useWorkspaceFit(useWorkspaceLayoutStore((state) => state.rightProjectId))
+}
 
 type Navigate = UseNavigateResult<string>
 
@@ -190,10 +196,11 @@ function TerminalButton({
       activeProjectId !== null &&
       isRightPanelBottomTabShown(selectProjectRightPanel(state, activeProjectId), 'terminal')
   )
+  const { rightWidth } = useShownWorkspaceFit()
   return (
     <RailButton
       label="Terminal"
-      pressed={activeProjectId !== null && onBrowser && terminalsShown}
+      pressed={activeProjectId !== null && onBrowser && terminalsShown && rightWidth !== null}
       disabled={activeProjectId === null}
       onClick={() => {
         if (activeProjectId === null) return
@@ -216,13 +223,14 @@ function AgentButton({
 }: {
   readonly activeProjectId: string | null
 }): React.JSX.Element {
-  const shown = useAgentPanelStore(
+  const open = useAgentPanelStore(
     (state) => activeProjectId !== null && state.openFor === activeProjectId
   )
+  const { agentWidth } = useShownWorkspaceFit()
   return (
     <RailButton
       label="Agent"
-      pressed={shown}
+      pressed={open && agentWidth !== null}
       disabled={activeProjectId === null}
       onClick={() => {
         if (activeProjectId !== null) useAgentPanelStore.getState().toggle(activeProjectId)

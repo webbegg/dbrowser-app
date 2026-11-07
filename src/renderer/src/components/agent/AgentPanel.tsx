@@ -3,83 +3,94 @@
  * in the active workspace's folder (see `agentPanelStore`). Its header sits
  * in the titlebar strip; its right edge resizes it. Hiding it keeps the
  * session running; once the shell exits, the panel offers a restart.
+ *
+ * It renders the width the shell fits it to (`width`, see `useWorkspaceFit`),
+ * which is its stored width unless the window has less room; dragging the
+ * edge starts from the width shown and saves the new stored width.
  */
 import { BotIcon, RotateCcwIcon, XIcon } from 'lucide-react'
-import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useMemo, type KeyboardEvent } from 'react'
 
-import { clampAgentPanelWidth, useAgentPanelStore } from '@renderer/agentPanelStore'
+import {
+  clampAgentPanelWidth,
+  MAX_AGENT_PANEL_WIDTH,
+  MIN_AGENT_PANEL_WIDTH,
+  useAgentPanelStore
+} from '@renderer/agentPanelStore'
 import { useXtermTheme } from '@renderer/components/terminal/useXtermTheme'
 import { XtermPane, type XtermSessionSource } from '@renderer/components/terminal/XtermPane'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { useResizeDrag } from '@renderer/hooks/useResizeDrag'
 import { isElectron } from '@renderer/lib/env'
 import { cn } from '@renderer/lib/utils'
+import { maxRenderableWidth, useWorkspaceLayoutStore } from '@renderer/workspaceLayoutStore'
 
 const KEYBOARD_RESIZE_STEP = 24
 
-/** Drag (or arrow keys) on the right edge resizes the panel; the width is saved on release. */
-function usePanelResize(): {
+/**
+ * Drag (or arrow keys) on the right edge resizes the panel from `width`, the
+ * width shown. The stored width is saved as it changes, within the bounds and
+ * the room the browser leaves.
+ */
+function usePanelResize(
+  projectId: string,
   width: number
-  handleProps: {
-    onPointerDown: (event: PointerEvent<HTMLDivElement>) => void
-    onPointerMove: (event: PointerEvent<HTMLDivElement>) => void
-    onPointerUp: (event: PointerEvent<HTMLDivElement>) => void
-    onPointerCancel: (event: PointerEvent<HTMLDivElement>) => void
+): {
+  handleProps: Omit<ReturnType<typeof useResizeDrag<HTMLDivElement>>, 'refresh'> & {
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
   }
 } {
-  const savedWidth = useAgentPanelStore((state) => state.width)
   const setWidth = useAgentPanelStore((state) => state.setWidth)
-  const [dragWidth, setDragWidth] = useState<number | null>(null)
-  const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
-  const width = clampAgentPanelWidth(dragWidth ?? savedWidth)
 
-  const end = (event: PointerEvent<HTMLDivElement>, commit: boolean): void => {
-    const active = drag.current
-    if (!active || active.pointerId !== event.pointerId) return
-    drag.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    document.body.style.removeProperty('user-select')
-    if (commit && dragWidth !== null) setWidth(width)
-    setDragWidth(null)
+  /** Saves `next` within the bounds, with the panel in front so the other one gives way. */
+  const apply = (next: number): number => {
+    useWorkspaceLayoutStore.getState().bringToFront('agent')
+    const saved = Math.min(
+      clampAgentPanelWidth(next),
+      Math.max(MIN_AGENT_PANEL_WIDTH, maxRenderableWidth('agent', projectId))
+    )
+    setWidth(saved)
+    return saved
   }
 
+  const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture } =
+    useResizeDrag<HTMLDivElement>(
+      () => ({ width, edge: 'right', resize: apply, finish: () => undefined }),
+      projectId
+    )
+
   return {
-    width,
     handleProps: {
-      onPointerDown: (event) => {
-        if (event.button !== 0) return
-        event.preventDefault()
-        event.currentTarget.setPointerCapture(event.pointerId)
-        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: width }
-        document.body.style.setProperty('user-select', 'none')
-      },
-      onPointerMove: (event) => {
-        const active = drag.current
-        if (!active || active.pointerId !== event.pointerId) return
-        setDragWidth(active.startWidth + (event.clientX - active.startX))
-      },
-      onPointerUp: (event) => end(event, true),
-      onPointerCancel: (event) => end(event, false),
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel,
+      onLostPointerCapture,
       onKeyDown: (event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         event.preventDefault()
-        setWidth(
-          width + (event.key === 'ArrowRight' ? KEYBOARD_RESIZE_STEP : -KEYBOARD_RESIZE_STEP)
-        )
+        apply(width + (event.key === 'ArrowRight' ? KEYBOARD_RESIZE_STEP : -KEYBOARD_RESIZE_STEP))
       }
     }
   }
 }
 
-export function AgentPanel({ projectId }: { projectId: string }): React.JSX.Element | null {
+export function AgentPanel({
+  projectId,
+  width: fittedWidth
+}: {
+  projectId: string
+  /** The width to render, from the window's fit; the stored width without one. */
+  width?: number
+}): React.JSX.Element | null {
   const session = useAgentPanelStore((state) => state.session)
+  const savedWidth = useAgentPanelStore((state) => state.width)
   const hide = useAgentPanelStore((state) => state.hide)
   const restart = useAgentPanelStore((state) => state.restart)
   const xtermTheme = useXtermTheme()
-  const { width, handleProps } = usePanelResize()
+  const width = fittedWidth ?? clampAgentPanelWidth(savedWidth)
+  const { handleProps } = usePanelResize(projectId, width)
   const source = useMemo<XtermSessionSource>(
     () => ({
       attach: (size, view) => useAgentPanelStore.getState().attach({ projectId, ...size }, view),
@@ -155,6 +166,8 @@ export function AgentPanel({ projectId }: { projectId: string }): React.JSX.Elem
         aria-orientation="vertical"
         aria-label="Resize agent panel"
         aria-valuenow={width}
+        aria-valuemin={MIN_AGENT_PANEL_WIDTH}
+        aria-valuemax={MAX_AGENT_PANEL_WIDTH}
         tabIndex={0}
         className="absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize outline-none focus-visible:bg-ring/40"
         {...handleProps}
