@@ -40,4 +40,27 @@ describe('cleanConsoleStyling', () => {
   it('drops a bare %c that has no CSS argument', () => {
     expect(cleanConsoleStyling('100%c done')).toBe('100 done')
   })
+
+  // A page controls these strings and the main process cleans them synchronously, so the
+  // inputs that made the first version quadratic (seconds for 80k characters) must stay fast.
+  it('cleans huge or crafted messages in linear time', () => {
+    const crafted = [
+      '%c' + ' '.repeat(200_000) + 'x',
+      '%c' + 'color:a( '.repeat(50_000),
+      '%c' + 'color: '.repeat(50_000),
+      '%c' + 'padding: 1px '.repeat(50_000)
+    ]
+    for (const text of crafted) {
+      const started = performance.now()
+      cleanConsoleStyling(text)
+      expect(performance.now() - started).toBeLessThan(250)
+    }
+  })
+
+  it('cleans only the start of a huge message and keeps the rest as logged', () => {
+    const tail = ' color: red;'.repeat(2_000)
+    const cleaned = cleanConsoleStyling('%cHi color: red;' + 'x'.repeat(20_000) + tail)
+    expect(cleaned.startsWith('Hi xxx')).toBe(true)
+    expect(cleaned.endsWith(tail)).toBe(true)
+  })
 })
