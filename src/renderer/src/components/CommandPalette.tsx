@@ -1065,18 +1065,6 @@ function OpenCommandPaletteDialog(props: {
           : null
   const SourcePreviewIcon = gitUrlFlow !== null ? LinkIcon : FolderGit2Icon
 
-  const footerSecondaryAction =
-    isBrowsing && submitState.footerAddLabel !== undefined
-      ? {
-          shortcutLabel: submitState.addShortcutLabel,
-          label: isNewProjectLocationStep
-            ? NEW_PROJECT_CREATE_LABEL
-            : isGitUrlDestinationStep
-              ? GIT_URL_CLONE_LABEL
-              : submitState.footerAddLabel
-        }
-      : undefined
-
   return (
     <CommandPaletteContent
       // Remounting when folder rows appear or vanish resets Base UI's highlight,
@@ -1089,7 +1077,6 @@ function OpenCommandPaletteDialog(props: {
       footerActionLabel={
         isTextStep ? 'Continue' : isBrowsing ? submitState.footerActionLabel : 'Select'
       }
-      {...(footerSecondaryAction ? { footerSecondaryAction } : {})}
       footerTrailing={footerTrailing}
       inputAccessory={inputAccessory}
       inputProps={{

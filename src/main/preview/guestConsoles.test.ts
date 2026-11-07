@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createGuestConsoles, type ConsoleBatch } from './guestConsoles'
+import { createGuestConsoles, isElectronInternalMessage, type ConsoleBatch } from './guestConsoles'
 
 class FakeGuest extends EventEmitter {
   destroyed = false
@@ -29,6 +29,19 @@ function setup(): {
 
 const texts = (read: { entries: ReadonlyArray<{ text: string }> }): string[] =>
   read.entries.map((entry) => entry.text)
+
+const ELECTRON_SOURCE = 'node:electron/js2c/sandbox_bundle'
+
+describe('isElectronInternalMessage', () => {
+  it('is true only for a source id under node:electron/', () => {
+    expect(isElectronInternalMessage({ sourceId: ELECTRON_SOURCE })).toBe(true)
+    expect(isElectronInternalMessage({ sourceId: 'http://127.0.0.1:5173/app.js' })).toBe(false)
+    expect(isElectronInternalMessage({ sourceId: 'https://example.com/' })).toBe(false)
+    expect(isElectronInternalMessage({ sourceId: '' })).toBe(false)
+    expect(isElectronInternalMessage({ sourceId: 7 })).toBe(false)
+    expect(isElectronInternalMessage({})).toBe(false)
+  })
+})
 
 describe('createGuestConsoles', () => {
   it('records a registered guest’s console messages with level, source and time', () => {
@@ -58,6 +71,31 @@ describe('createGuestConsoles', () => {
         timestamp: 42
       }
     ])
+  })
+
+  it('does not record Electron’s own warnings, only the page’s messages', () => {
+    const { consoles, guests } = setup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    guest.log('warning', 'Electron Security Warning', 1, ELECTRON_SOURCE)
+    guest.log('info', 'from http', 3, 'https://example.com/app.js')
+    guest.log('info', 'from nowhere', 0, '')
+    expect(texts(consoles.read('project-1', {}))).toEqual(['from http', 'from nowhere'])
+  })
+
+  it('records a styled message without its %c markers and CSS arguments', () => {
+    const { consoles, guests } = setup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    guest.log(
+      'info',
+      '%cReady color: green; font-weight: bold user=ana',
+      3,
+      'https://example.com/app.js'
+    )
+    expect(texts(consoles.read('project-1', {}))).toEqual(['Ready user=ana'])
   })
 
   it('maps unknown levels to info', () => {
@@ -185,6 +223,26 @@ describe('createGuestConsoles push', () => {
     vi.advanceTimersByTime(100)
     expect(batches.at(-1)?.entries.map((entry) => entry.text)).toEqual(['again'])
     expect(batches).toHaveLength(2)
+  })
+
+  it('pushes the page’s warnings but never Electron’s own', () => {
+    const { consoles, guests, batches } = pushSetup()
+    const guest = new FakeGuest()
+    guests.set('project-1', guest)
+    consoles.guestChanged('project-1')
+    vi.advanceTimersByTime(100)
+    batches.length = 0
+
+    guest.log('warning', 'Electron Security Warning', 1, ELECTRON_SOURCE)
+    guest.log('warning', 'from http', 3, 'https://example.com/app.js')
+    guest.log('error', 'from nowhere', 0, '')
+    vi.advanceTimersByTime(100)
+    expect(batches).toHaveLength(1)
+    expect(batches[0]?.entries.map((entry) => entry.text)).toEqual(['from http', 'from nowhere'])
+    expect(batches[0]?.cursor).toBe(2)
+    expect(
+      batches.flatMap((batch) => batch.entries).some((entry) => entry.source === ELECTRON_SOURCE)
+    ).toBe(false)
   })
 
   it('pushes nothing for messages below the level', () => {

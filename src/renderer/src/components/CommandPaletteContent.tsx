@@ -1,5 +1,4 @@
 // Adapted from t3code (https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc. MIT License — see LICENSES/t3code-MIT.txt.
-// dbrowser change: optional second footer hint (`footerSecondaryAction`).
 import { ArrowDownIcon, ArrowUpIcon } from 'lucide-react'
 import { type ComponentProps, type ReactNode, useLayoutEffect, useRef } from 'react'
 
@@ -10,8 +9,6 @@ type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, 'children
   readonly children: ReactNode
   readonly escapeLabel?: ReactNode
   readonly footerActionLabel?: ReactNode
-  /** A second Enter-based hint after the action, e.g. "⌘ Enter Add as project". */
-  readonly footerSecondaryAction?: { readonly shortcutLabel: ReactNode; readonly label: ReactNode }
   readonly footerTrailing?: ReactNode
   readonly inputAccessory?: ReactNode
   readonly inputProps: ComponentProps<typeof CommandInput>
@@ -33,7 +30,6 @@ export function CommandPaletteContent({
   children,
   escapeLabel = 'Close',
   footerActionLabel,
-  footerSecondaryAction,
   footerTrailing,
   inputAccessory,
   inputProps,
@@ -84,12 +80,6 @@ export function CommandPaletteContent({
               <KbdGroup>
                 <Kbd>Enter</Kbd>
                 <span>{footerActionLabel}</span>
-              </KbdGroup>
-            ) : null}
-            {footerSecondaryAction ? (
-              <KbdGroup>
-                <Kbd>{footerSecondaryAction.shortcutLabel}</Kbd>
-                <span>{footerSecondaryAction.label}</span>
               </KbdGroup>
             ) : null}
             {showBackHint ? (

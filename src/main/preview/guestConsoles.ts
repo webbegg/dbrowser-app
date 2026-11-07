@@ -13,6 +13,9 @@
  * the same guest keep the log, so the errors that led to a reload or a
  * redirect stay readable; readers page with `since` or clear explicitly.
  * Messages logged before the renderer registers its guest are not seen.
+ * Electron's own messages (its security warnings, whose source is
+ * `node:electron/…`) are not part of the page's log and are never recorded.
+ * Styled messages are recorded without their `%c` styling (`consoleText.ts`).
  *
  * With `push`, the app windows follow the log live (the Console tab): new
  * entries at or above `push.level` go out in one batch per project per
@@ -38,6 +41,7 @@ import {
   type ConsoleRead,
   type ConsoleReadOptions
 } from './consoleBuffer'
+import { cleanConsoleStyling } from './consoleText'
 import { createThrottledPush } from './throttledPush'
 
 /** How often a project's new entries may be pushed to the windows, at most. */
@@ -104,6 +108,11 @@ interface ProjectConsole {
   unsentDropped: number
 }
 
+/** Whether Electron itself logged the message (its source is `node:electron/…`), not the page. */
+export function isElectronInternalMessage(details: ConsoleMessageDetails): boolean {
+  return typeof details.sourceId === 'string' && details.sourceId.startsWith('node:electron/')
+}
+
 function levelOf(value: unknown): ConsoleLevel {
   return isConsoleLevel(value) ? value : 'info'
 }
@@ -133,9 +142,12 @@ export function createGuestConsoles(options: GuestConsolesOptions): GuestConsole
 
   const attach = (projectId: string, project: ProjectConsole, contents: WebContents): void => {
     const onMessage = (details: ConsoleMessageDetails): void => {
+      if (isElectronInternalMessage(details)) return
       project.buffer.push({
         level: levelOf(details.level),
-        text: typeof details.message === 'string' ? details.message : String(details.message),
+        text: cleanConsoleStyling(
+          typeof details.message === 'string' ? details.message : String(details.message)
+        ),
         source: typeof details.sourceId === 'string' ? details.sourceId : '',
         line: typeof details.lineNumber === 'number' ? details.lineNumber : 0,
         timestamp: now()
