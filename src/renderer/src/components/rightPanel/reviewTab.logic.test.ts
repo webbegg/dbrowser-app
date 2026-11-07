@@ -64,4 +64,19 @@ describe('reviewTabView', () => {
       reason: 'IPC failed.'
     })
   })
+
+  it('offers no review before the first commit, when there is no branch to review against', () => {
+    const unborn: LocalChangesResponse = {
+      ...CHANGES,
+      branch: 'master',
+      defaultBranch: '',
+      defaultBranchRef: '',
+      mergeBase: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+      noCommits: true
+    }
+    expect(reviewTabView({ ...EMPTY_LOCAL_CHANGES, response: unborn })).toEqual({
+      kind: 'unavailable',
+      reason: 'No commits yet: commit once to review changes against it.'
+    })
+  })
 })
