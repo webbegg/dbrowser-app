@@ -30,7 +30,7 @@ import {
 import { selectProjectLocalChanges, useLocalChangesStore } from '@renderer/localChangesStore'
 import type { RightPanelChangesView } from '@renderer/rightPanelStore'
 import { ChangedFilePath, ChangeStatusBadge } from './ChangedFileParts'
-import { changesView } from './changesTab.logic'
+import { changesView, NO_COMMITS_TITLE } from './changesTab.logic'
 import { FileTree } from './FileTree'
 
 // The diff viewer and its worker load when a file is first opened, as the
@@ -178,12 +178,18 @@ export function ChangesTab({
     )
   }
   const files = entry.response?.ok ? entry.response.files : []
+  const noCommits = entry.response?.ok === true && entry.response.noCommits === true
   const open = (file: LocalChangedFile): void => {
     listScrollTop.current = list.current?.scrollTop ?? 0
     setOpenFile(file)
   }
   return (
     <div ref={list} className="min-h-0 flex-1 overflow-auto" data-changes-list="">
+      {noCommits ? (
+        <p className="px-3 pt-2 text-muted-foreground text-xs" data-changes-notice="">
+          {NO_COMMITS_TITLE}
+        </p>
+      ) : null}
       {layout === 'tree' ? (
         <ChangesTree
           files={files}

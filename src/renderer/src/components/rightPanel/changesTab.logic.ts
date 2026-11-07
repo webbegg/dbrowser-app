@@ -43,6 +43,9 @@ export type ChangesView =
 
 const READ_FAILED_TITLE = 'Could not read changes'
 
+/** A repository with no commits yet has no branch to compare with. */
+export const NO_COMMITS_TITLE = 'No commits yet'
+
 function errorTitle(kind: LocalChangesErrorKind): string {
   return kind === 'no_default_branch'
     ? 'No default branch'
@@ -72,6 +75,13 @@ export function changesView(entry: ProjectLocalChanges): ChangesView {
     }
   }
   if (response.files.length === 0) {
+    if (response.noCommits === true) {
+      return {
+        kind: 'empty',
+        title: NO_COMMITS_TITLE,
+        description: 'Changes appear here once there are files to commit.'
+      }
+    }
     return {
       kind: 'empty',
       title: 'No changes',

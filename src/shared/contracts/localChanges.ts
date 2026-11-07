@@ -51,6 +51,12 @@ export interface LocalChanges {
   readonly defaultBranchRef: string
   /** The merge-base commit of `HEAD` and the default branch. */
   readonly mergeBase: string
+  /**
+   * The repository has no commits yet (an unborn `HEAD`): there is no default
+   * branch to compare with, so `defaultBranch` and `defaultBranchRef` are `''`
+   * and `mergeBase` is the empty tree, which makes every file added.
+   */
+  readonly noCommits?: boolean
   /** Sorted by path. */
   readonly files: readonly LocalChangedFile[]
 }
