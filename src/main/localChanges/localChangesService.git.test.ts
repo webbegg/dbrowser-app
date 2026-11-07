@@ -258,6 +258,87 @@ describe.runIf(hasGit())('local changes service with git', { timeout: REAL_GIT_T
     })
   })
 
+  describe('a repository with no commits yet', () => {
+    async function unbornRepo(): Promise<string> {
+      const dir = join(root, 'unborn')
+      await mkdir(dir)
+      git(dir, ['init', '-q', '-b', 'main'])
+      return dir
+    }
+
+    it('lists untracked and staged files as added, and the status still counts them', async () => {
+      const dir = await unbornRepo()
+      await write(dir, 'src/new.ts', 'a\nb\nc')
+      await write(dir, 'staged.txt', 'x\ny\n')
+      git(dir, ['add', 'staged.txt'])
+
+      const response = await changes(dir)
+
+      expect(response).toMatchObject({
+        ok: true,
+        branch: 'main',
+        defaultBranch: '',
+        defaultBranchRef: '',
+        noCommits: true
+      })
+      expect(files(response)).toEqual([
+        {
+          path: 'src/new.ts',
+          previousPath: null,
+          status: 'added',
+          additions: 3,
+          deletions: 0,
+          binary: false
+        },
+        {
+          path: 'staged.txt',
+          previousPath: null,
+          status: 'added',
+          additions: 2,
+          deletions: 0,
+          binary: false
+        }
+      ])
+      expect(await service(dir).status({ projectId: 'project-1' })).toMatchObject({
+        ok: true,
+        branch: 'main',
+        uncommittedFiles: 2
+      })
+    })
+
+    it('shows a file’s patch against the empty tree', async () => {
+      const dir = await unbornRepo()
+      await write(dir, 'staged.txt', 'x\ny\n')
+      git(dir, ['add', 'staged.txt'])
+      await write(dir, 'loose.txt', 'z\n')
+
+      const staged = await service(dir).filePatch({ projectId: 'project-1', path: 'staged.txt' })
+      const loose = await service(dir).filePatch({ projectId: 'project-1', path: 'loose.txt' })
+
+      expect(staged).toMatchObject({ ok: true, status: 'added', binary: false })
+      expect(staged.ok && staged.patch).toContain('+x\n+y')
+      expect(loose).toMatchObject({ ok: true, status: 'added', binary: false })
+      expect(loose.ok && loose.patch).toContain('+z')
+    })
+
+    it('answers an empty list for an empty repository', async () => {
+      const dir = await unbornRepo()
+
+      expect(await changes(dir)).toMatchObject({ ok: true, noCommits: true, files: [] })
+    })
+
+    it('does not mistake a branch whose ref points at a missing commit for one with no commits', async () => {
+      const dir = await unbornRepo()
+      await write(dir, 'a.txt', 'a\n')
+      await write(dir, '.git/refs/heads/main', '0123456789abcdef0123456789abcdef01234567\n')
+
+      const response = await changes(dir)
+
+      expect(response.ok).toBe(false)
+      expect(response).not.toHaveProperty('noCommits')
+    })
+  })
+
   it('reports a folder that is not a git repository', async () => {
     const dir = join(root, 'plain')
     await mkdir(dir)

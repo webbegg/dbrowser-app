@@ -6,7 +6,9 @@
  *
  * The default branch comes from the remote's HEAD (`origin/HEAD`), then a
  * local `main`, then a local `master`; when none resolves the answer is a
- * typed `no_default_branch` error instead of a guess.
+ * typed `no_default_branch` error instead of a guess. A repository with no
+ * commits yet has no `HEAD` to compare, so its base is the empty tree and
+ * every file shows as added (`noCommits`).
  *
  * Git runs hardened in the project's folder (`openProjectGit`: no shell, no
  * prompts, the C locale, a timeout, after the login-shell PATH), with no
@@ -109,6 +111,7 @@ interface DiffBase {
   readonly defaultBranch: string
   readonly defaultBranchRef: string
   readonly mergeBase: string
+  readonly noCommits?: true
 }
 
 /**
@@ -161,7 +164,36 @@ export function createLocalChangesService(
     fail('no_default_branch', 'No default branch: no origin/HEAD, main or master.')
   }
 
+  /**
+   * The empty tree when `HEAD` is unborn, else `null`. Unborn means `HEAD`
+   * names a branch (`symbolic-ref`) whose ref does not exist yet:
+   * `for-each-ref` lists nothing and succeeds, while a ref pointing at a
+   * missing commit makes it fail. Any other failure to resolve `HEAD` (a
+   * broken ref, a bad detached `HEAD`) is left to the default-branch lookup.
+   */
+  const unbornBase = async (repo: Repository): Promise<DiffBase | null> => {
+    const head = await repo.git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+    if (head.code === 0) return null
+    const branch = await repo.git(['symbolic-ref', 'HEAD'])
+    if (branch.code !== 0) return null
+    const ref = await repo.git(['for-each-ref', '--format=%(refname)', branch.stdout.trim()])
+    if (ref.code !== 0 || ref.stdout.trim() !== '') return null
+    const emptyTree = await repo.git(['hash-object', '-t', 'tree', '/dev/null'])
+    if (emptyTree.code !== 0) {
+      fail('failed', emptyTree.stderr.trim() || 'Git could not read the empty tree.')
+    }
+    return {
+      branch: await currentBranch(repo.git),
+      defaultBranch: '',
+      defaultBranchRef: '',
+      mergeBase: emptyTree.stdout.trim(),
+      noCommits: true
+    }
+  }
+
   const resolveBase = async (repo: Repository): Promise<DiffBase> => {
+    const unborn = await unbornBase(repo)
+    if (unborn !== null) return unborn
     const defaultBranch = await resolveDefaultBranch(repo)
     const mergeBase = await repo.git(['merge-base', 'HEAD', defaultBranch.ref])
     if (mergeBase.code !== 0) {

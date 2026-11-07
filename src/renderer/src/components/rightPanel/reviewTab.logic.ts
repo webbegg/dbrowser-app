@@ -1,8 +1,9 @@
 /**
  * What the right panel's Review tab offers: a review of the project's
  * changes by the agent, against the merge-base with the default branch the
- * local-changes service resolved. Until those changes are known, or when
- * there are none, the tab says why instead of offering the review.
+ * local-changes service resolved. Until those changes are known, when there
+ * are none, or before the first commit (no branch to review against), the tab
+ * says why instead of offering the review.
  */
 import type { ProjectLocalChanges } from '@renderer/localChangesStore'
 import type { AgentPromptBase } from './agentPrompts.logic'
@@ -24,6 +25,12 @@ export function reviewTabView(entry: ProjectLocalChanges): ReviewTabView {
     return { kind: 'unavailable', reason: entry.loadError ?? 'Reading changes…' }
   }
   if (!response.ok) return { kind: 'unavailable', reason: response.error.message }
+  if (response.noCommits) {
+    return {
+      kind: 'unavailable',
+      reason: 'No commits yet: commit once to review changes against it.'
+    }
+  }
   const { branch, defaultBranch, defaultBranchRef, mergeBase, files } = response
   if (files.length === 0) {
     return { kind: 'unavailable', reason: `No changes against ${defaultBranch} to review.` }

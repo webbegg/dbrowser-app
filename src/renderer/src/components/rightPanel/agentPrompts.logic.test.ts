@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { createPullRequestPrompt, reviewPrompt } from './agentPrompts.logic'
+import type { LocalChangesResponse } from '@shared/contracts/localChanges'
+import { createPullRequestBase, createPullRequestPrompt, reviewPrompt } from './agentPrompts.logic'
 
 const BASE = {
   branch: 'feat/header',
@@ -8,6 +9,36 @@ const BASE = {
   defaultBranchRef: 'origin/main',
   mergeBase: '0123456789abcdef0123456789abcdef01234567'
 }
+
+describe('createPullRequestBase', () => {
+  const changes: LocalChangesResponse = {
+    ok: true,
+    ...BASE,
+    files: [],
+    fetchedAt: '2026-11-07T00:00:00.000Z'
+  }
+
+  it('uses the local changes read for the same branch', () => {
+    expect(createPullRequestBase(changes, 'feat/header')).toBe(changes)
+  })
+
+  it('names no base for another branch, an unknown or failed read, or no commits yet', () => {
+    expect(createPullRequestBase(changes, 'other')).toBeNull()
+    expect(createPullRequestBase(null, 'feat/header')).toBeNull()
+    expect(
+      createPullRequestBase(
+        { ok: false, error: { kind: 'no_default_branch', message: 'No default branch.' } },
+        'feat/header'
+      )
+    ).toBeNull()
+    expect(
+      createPullRequestBase(
+        { ...changes, defaultBranch: '', defaultBranchRef: '', noCommits: true },
+        'feat/header'
+      )
+    ).toBeNull()
+  })
+})
 
 describe('reviewPrompt', () => {
   it('asks for a review of the diff against the merge-base with the default branch', () => {
