@@ -91,6 +91,19 @@ function setAttached(projectId: string, attached: boolean): void {
   }))
 }
 
+/** The page the project's browser shows, which the URL column is relative to. */
+function setPageUrl(projectId: string, url: string): void {
+  usePreviewStore.setState((state) => ({
+    projects: {
+      ...state.projects,
+      [projectId]: {
+        state: { ...detachedPreviewState(projectId), attached: true, url },
+        error: null
+      }
+    }
+  }))
+}
+
 async function render(projectId: string): Promise<void> {
   await act(async () => root.render(<NetworkPanel key={projectId} projectId={projectId} />))
 }
@@ -319,6 +332,116 @@ describe('NetworkPanel', () => {
     expect(urls()).toEqual(['http://localhost:5173/new'])
     expect(bridge.readPreviewNetwork).toHaveBeenCalledTimes(1)
     expect(Object.keys(bridge).filter((name) => /clear/i.test(name))).toEqual([])
+  })
+
+  it("shows the path for the page's own origin, with the full URL on hover and when copied", async () => {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    useBridge(
+      fakeBridge({
+        'project-1': [
+          request(1, 'http://localhost:5173/api/todos?page=2'),
+          request(2, 'https://cdn.example.com/lib.js')
+        ]
+      })
+    )
+    setPageUrl('project-1', 'http://localhost:5173/dashboard')
+    await render('project-1')
+
+    expect(urls()).toEqual(['/api/todos?page=2', 'https://cdn.example.com/lib.js'])
+    const titles = [...container.querySelectorAll('[data-network-url]')].map((element) =>
+      element.getAttribute('title')
+    )
+    expect(titles).toEqual([
+      'http://localhost:5173/api/todos?page=2',
+      'https://cdn.example.com/lib.js'
+    ])
+
+    await act(async () => button('Copy URL', row('/api/todos?page=2')).click())
+    expect(writeText).toHaveBeenCalledWith('http://localhost:5173/api/todos?page=2')
+
+    act(() =>
+      row('/api/todos?page=2').querySelector<HTMLButtonElement>('[data-network-summary]')?.click()
+    )
+    expect(row('/api/todos?page=2').querySelector('[data-network-detail]')?.textContent).toContain(
+      'http://localhost:5173/api/todos?page=2'
+    )
+  })
+
+  it('lets the resource type chips wrap instead of scrolling sideways', async () => {
+    useBridge(fakeBridge())
+    await render('project-1')
+    const group = container.querySelector('[aria-label="Resource types"]')
+    expect(group?.className).toContain('flex-wrap')
+    expect(group?.parentElement?.className).not.toContain('overflow-x-auto')
+  })
+
+  describe('Preserve log', () => {
+    const reloaded = (): Record<string, PreviewNetworkEntry[]> => ({
+      'project-1': [
+        request(1, 'http://localhost:5173/', { resourceType: 'mainFrame' }),
+        request(2, 'http://localhost:5173/old.js', { resourceType: 'script' }),
+        request(3, 'http://localhost:5173/', { resourceType: 'mainFrame' }),
+        request(4, 'http://localhost:5173/new.js', { resourceType: 'script' }),
+        request(5, 'http://localhost:5173/frame', { resourceType: 'subFrame' })
+      ]
+    })
+
+    it('is off by default: only the requests since the last page load show', async () => {
+      useBridge(fakeBridge(reloaded()))
+      await render('project-1')
+      expect(urls()).toEqual([
+        'http://localhost:5173/',
+        'http://localhost:5173/new.js',
+        'http://localhost:5173/frame'
+      ])
+      expect(button('Preserve log').getAttribute('aria-pressed')).toBe('false')
+
+      act(() => button('JS').click())
+      expect(urls()).toEqual(['http://localhost:5173/new.js'])
+    })
+
+    it('shows every request while on, and cuts again when turned off', async () => {
+      useBridge(fakeBridge(reloaded()))
+      await render('project-1')
+
+      act(() => button('Preserve log').click())
+      expect(button('Preserve log').getAttribute('aria-pressed')).toBe('true')
+      expect(urls()).toHaveLength(5)
+
+      act(() => button('Preserve log').click())
+      expect(urls()).toHaveLength(3)
+    })
+
+    it('hides the earlier page when a navigation arrives', async () => {
+      useBridge(fakeBridge({ 'project-1': [request(1, 'http://localhost:5173/a.js')] }))
+      await render('project-1')
+      act(() =>
+        bridge.push({
+          projectId: 'project-1',
+          entries: [request(2, 'http://localhost:5173/', { resourceType: 'mainFrame' })]
+        })
+      )
+      expect(urls()).toEqual(['http://localhost:5173/'])
+    })
+
+    it('still clears on top of the navigation cut, with the log preserved or not', async () => {
+      useBridge(fakeBridge(reloaded()))
+      await render('project-1')
+
+      act(() => button('Clear requests').click())
+      expect(urls()).toEqual([])
+      act(() => button('Preserve log').click())
+      expect(urls()).toEqual([])
+
+      act(() =>
+        bridge.push({
+          projectId: 'project-1',
+          entries: [request(6, 'http://localhost:5173/later')]
+        })
+      )
+      expect(urls()).toEqual(['http://localhost:5173/later'])
+    })
   })
 
   it("never shows another project's requests", async () => {

@@ -47,6 +47,39 @@ export function networkTypeLabel(resourceType: string): string {
   return NETWORK_TYPE_LABELS[networkTypeGroup(resourceType)]
 }
 
+function parseUrl(value: string): URL | null {
+  try {
+    return new URL(value)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The URL column's text: the path, query and hash for a request on the previewed
+ * page's own origin, the full URL for any other origin or when the page URL is
+ * empty or not a URL.
+ */
+export function networkUrlLabel(url: string, pageUrl: string): string {
+  const page = parseUrl(pageUrl)
+  const target = parseUrl(url)
+  if (page === null || target === null || page.origin === 'null') return url
+  if (target.origin !== page.origin) return url
+  return `${target.pathname}${target.search}${target.hash}`
+}
+
+/**
+ * The seq of the newest main-frame request, where the current page load began;
+ * 0 when there is none. Sub-frame requests are not navigations of the page.
+ */
+export function lastNavigationSeq(entries: readonly PreviewNetworkEntry[]): number {
+  let seq = 0
+  for (const entry of entries) {
+    if (entry.resourceType === 'mainFrame' && entry.seq > seq) seq = entry.seq
+  }
+  return seq
+}
+
 /** The status column: the HTTP status, the network error, or "Pending". */
 export function networkStatus(entry: PreviewNetworkEntry): string {
   if (entry.error !== null) return entry.error
