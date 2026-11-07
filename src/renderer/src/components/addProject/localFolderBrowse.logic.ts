@@ -148,10 +148,11 @@ export function getBrowseSubmitState(input: {
   /** The path the modifier + Enter adds does not exist; adding it fails. */
   readonly isMissingPath: boolean
   readonly addShortcutLabel: string
-  /** The footer's Enter hint; `undefined` hides it (Enter has nothing to open). */
+  /**
+   * The footer's Enter hint; `undefined` hides it (Enter has nothing to open).
+   * The modifier + Enter add has no footer hint: the input's Add button shows it.
+   */
   readonly footerActionLabel: 'Select' | 'Open' | undefined
-  /** The footer's modifier + Enter hint; `undefined` hides it. */
-  readonly footerAddLabel: 'Add as project' | undefined
 } {
   const canSubmitBrowsePath = input.isBrowsing && !input.relativePathNeedsActiveProject
   const isMissingPath =
@@ -170,8 +171,7 @@ export function getBrowseSubmitState(input: {
       ? 'Select'
       : input.highlightedRowKind !== null
         ? 'Open'
-        : undefined,
-    footerAddLabel: canSubmitBrowsePath ? 'Add as project' : undefined
+        : undefined
   }
 }
 

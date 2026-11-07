@@ -59,21 +59,21 @@ describe('getBrowseSubmitState', () => {
     isMac: true
   } as const
 
+  // The add action lives only in the input's Add button: a footer hint repeated it and
+  // pushed "Open in Finder" out of the footer.
   it('adds the listed folder with the modifier and has nothing to open without rows', () => {
     expect(getBrowseSubmitState(base)).toEqual({
       canSubmitBrowsePath: true,
       isMissingPath: false,
       addShortcutLabel: '\u2318 Enter',
-      footerActionLabel: undefined,
-      footerAddLabel: 'Add as project'
+      footerActionLabel: undefined
     })
   })
 
   it('flags a typed folder that does not exist, never offering to create it', () => {
     expect(getBrowseSubmitState({ ...base, hasBrowseResult: false })).toMatchObject({
       isMissingPath: true,
-      canSubmitBrowsePath: true,
-      footerAddLabel: 'Add as project'
+      canSubmitBrowsePath: true
     })
     expect(getBrowseSubmitState({ ...base, query: '~/projects/new-app' })).toMatchObject({
       isMissingPath: true
@@ -116,16 +116,14 @@ describe('getBrowseSubmitState', () => {
     expect(getBrowseSubmitState({ ...base, relativePathNeedsActiveProject: true })).toMatchObject({
       canSubmitBrowsePath: false,
       isMissingPath: false,
-      footerActionLabel: undefined,
-      footerAddLabel: undefined
+      footerActionLabel: undefined
     })
   })
 
   it('selects outside browse mode', () => {
     expect(getBrowseSubmitState({ ...base, isBrowsing: false })).toMatchObject({
       canSubmitBrowsePath: false,
-      footerActionLabel: 'Select',
-      footerAddLabel: undefined
+      footerActionLabel: 'Select'
     })
   })
 })
